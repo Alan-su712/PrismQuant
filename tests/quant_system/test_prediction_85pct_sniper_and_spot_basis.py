@@ -73,9 +73,9 @@ def test_spot_klines_preferred_and_futures_ws_basis_cannot_corrupt_spot_price() 
 
 def test_three_judge_jury_blocks_contrarian_lotteries_and_passes_high_win_snipes() -> None:
     """3-Judge Jury 必须拦截 16c/35c 逆势彩票与动量背离，仅放行 85%+ 高确信顺势狙击。"""
-    # 1) 动态 Taker 费率在 50c 处最高，85c 处显著降低
+    # 1) 统一权威动态 Taker 费率在 50c 处峰值 1.5625% (0.0625 * 0.5 * 0.5)，85c 处显著降低
     assert polymarket_dynamic_taker_fee_prob(0.50) > polymarket_dynamic_taker_fee_prob(0.85)
-    assert abs(polymarket_dynamic_taker_fee_prob(0.50) - 0.005) < 1e-5
+    assert abs(polymarket_dynamic_taker_fee_prob(0.50) - 0.015625) < 1e-6
 
     # 2) 逆势买 16c / 35c 彩票：必须拦截
     bad_lottery = evaluate_three_judge_jury(
@@ -165,7 +165,7 @@ def test_prediction_ledger_reset_and_csrf_endpoint(tmp_path: Path, monkeypatch) 
         )
         try:
             urllib.request.urlopen(req_bad, timeout=5)
-            assert False, "缺少 CSRF 不应允许重置账本"
+            raise AssertionError("缺少 CSRF 不应允许重置账本")
         except urllib.error.HTTPError as err:
             assert err.code == 403
 

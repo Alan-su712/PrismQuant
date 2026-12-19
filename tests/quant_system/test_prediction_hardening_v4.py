@@ -75,7 +75,19 @@ def test_arb_rejects_expired_and_previously_settled_and_separates_pnl(tmp_path: 
         extra_leg_penalty_bps=5.0,
     )
     assert ok_res["ok"] is True
-    settled = lg.settle_expired_arb_baskets(now=now + timedelta(days=6))
+    cash_after_open = lg.state["cash_usd"]
+    # 无官方结算映射时严禁盲结记盈，仅标记 PENDING_OFFICIAL_RESOLUTION
+    blind = lg.settle_expired_arb_baskets(now=now + timedelta(days=6))
+    assert blind == []
+    assert lg.state["arb_baskets"][0]["status"] == "PENDING_OFFICIAL_RESOLUTION"
+    assert lg.state["cash_usd"] == cash_after_open
+    assert lg.state["arb_realized_pnl_usd"] == 0.0
+
+    # 传入官方核验兑付后正式结算，再重复同 arb_id 建仓永久拒绝
+    settled = lg.settle_expired_arb_baskets(
+        now=now + timedelta(days=6),
+        official_payouts={"cs_yes_valid_1": 50.0},
+    )
     assert len(settled) == 1
     assert lg.state["arb_realized_pnl_usd"] > 0.0
     assert lg.state["directional_realized_pnl_usd"] == 0.0

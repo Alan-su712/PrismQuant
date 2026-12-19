@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
+import time
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
@@ -59,6 +61,14 @@ def simulate_clob_fill(
     if not isinstance(book, dict):
         return {"ok": False, "book_source": "NONE", "depth_ok": False, "depth_usd": 0.0, "slippage_bps": 0.0}
 
+    try:
+        stake_f = float(stake_usd if stake_usd is not None else 25.0)
+        shares_f = float(shares if shares is not None else 0.0)
+    except (TypeError, ValueError):
+        return {"ok": False, "book_source": "NON_FINITE_INPUT", "depth_ok": False, "depth_usd": 0.0, "slippage_bps": 0.0}
+    if not (math.isfinite(stake_f) and math.isfinite(shares_f)) or stake_f < 0.0 or shares_f < 0.0:
+        return {"ok": False, "book_source": "NON_FINITE_INPUT", "depth_ok": False, "depth_usd": 0.0, "slippage_bps": 0.0}
+
     raw_bids = book.get("bids") or []
     raw_asks = book.get("asks") or []
 
@@ -73,7 +83,7 @@ def simulate_clob_fill(
                 sz = to_float(lv[1], 0.0)
             else:
                 continue
-            if 0.005 <= px <= 0.995 and sz > 0.0:
+            if math.isfinite(px) and math.isfinite(sz) and 0.005 <= px <= 0.995 and sz > 0.0:
                 out.append((px, sz))
         out.sort(key=lambda x: x[0], reverse=reverse)
         return out
@@ -84,7 +94,7 @@ def simulate_clob_fill(
     best_ask = asks[0][0] if asks else to_float(book.get("best_ask"), 1.0)
 
     if side_u == "BUY":
-        target_usd = max(1.0, float(stake_usd or 25.0))
+        target_usd = max(1.0, stake_f if stake_f > 0.0 else 25.0)
         if not asks:
             return {
                 "ok": False,
@@ -130,7 +140,7 @@ def simulate_clob_fill(
         }
 
     # SELL（盘中提前平仓砸 bids）
-    target_sh = max(0.01, float(shares or 0.0))
+    target_sh = max(0.01, shares_f)
     if not bids:
         return {
             "ok": False,
@@ -183,12 +193,19 @@ class PolymarketClient:
         gamma_url: str = DEFAULT_POLYMARKET_GAMMA_URL,
         clob_url: str = DEFAULT_POLYMARKET_CLOB_URL,
         private_key: str = "",
+        secrets_path: Path | None = None,
+        allow_env_key_for_test: bool = False,
         timeout: float = 10.0,
         transport: TransportFn | None = None,
     ) -> None:
+        if str(private_key or "").strip():
+            raise ValueError(
+                "安全红线：禁止将明文 Polygon 私钥常驻 PolymarketClient 实例内存，请托管于 PrismVault/加密密钥库并按需局部加载。"
+            )
         self.gamma_url = str(gamma_url or DEFAULT_POLYMARKET_GAMMA_URL).strip().rstrip("/")
         self.clob_url = str(clob_url or DEFAULT_POLYMARKET_CLOB_URL).strip().rstrip("/")
-        self._private_key = str(private_key or "").strip()
+        self._secrets_path: Path | None = secrets_path
+        self._allow_env_key_for_test: bool = bool(allow_env_key_for_test)
         self.timeout = max(1.0, float(timeout))
         self._has_custom_transport = transport is not None
         self._instance_short_cache: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -199,16 +216,37 @@ class PolymarketClient:
         cls,
         *,
         secrets_path: Path | None = None,
+        allow_env_key_for_test: bool = False,
         timeout: float = 10.0,
         transport: TransportFn | None = None,
     ) -> PolymarketClient:
-        from quant_system.secrets_store import get_secret
+        # 不提前将私钥加载常驻在客户端对象中，仅保留密钥库句柄按需局部读取并立即清理
+        return cls(
+            secrets_path=secrets_path,
+            allow_env_key_for_test=allow_env_key_for_test,
+            timeout=timeout,
+            transport=transport,
+        )
 
-        pk = get_secret("polymarket_private_key", env_var="POLYMARKET_PRIVATE_KEY", path=secrets_path)
-        return cls(private_key=pk, timeout=timeout, transport=transport)
+    def _load_ephemeral_private_key(self, *, allow_env_key_for_test: bool | None = None) -> str:
+        """按需局部读取 Polygon 私钥：默认禁止未启用 PrismVault 时静默回退明文环境变量 POLYMARKET_PRIVATE_KEY。"""
+        from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 
-    def has_live_credentials(self) -> bool:
-        return bool(self._private_key)
+        allow_env = self._allow_env_key_for_test if allow_env_key_for_test is None else bool(allow_env_key_for_test)
+        vault = get_vault_for_secrets_path(self._secrets_path)
+        if vault.is_enrolled():
+            return get_secret("polymarket_private_key", env_var=None, path=self._secrets_path)
+        env_name = "POLYMARKET_PRIVATE_KEY" if allow_env else None
+        return get_secret("polymarket_private_key", env_var=env_name, path=self._secrets_path)
+
+    def has_live_credentials(self, *, allow_env_key_for_test: bool | None = None) -> bool:
+        pk = ""
+        try:
+            pk = self._load_ephemeral_private_key(allow_env_key_for_test=allow_env_key_for_test)
+            return bool(pk)
+        finally:
+            pk = ""
+            del pk
 
     def fetch_crypto_updown_markets(
         self,
@@ -556,7 +594,9 @@ class PolymarketClient:
                 else:
                     far_markets.append(item)
 
-        rank_key = lambda m: (-(m["volume_usd"] * 0.5 + m["liquidity_usd"]), abs(m["market_prob_yes"] - 0.5))
+        def rank_key(m: dict[str, Any]) -> tuple[float, float]:
+            return (-(m["volume_usd"] * 0.5 + m["liquidity_usd"]), abs(m["market_prob_yes"] - 0.5))
+
         near_markets.sort(key=rank_key)
         far_markets.sort(key=rank_key)
 
@@ -581,13 +621,13 @@ class PolymarketClient:
             if isinstance(lv, dict):
                 px = to_float(lv.get("price"), -1.0)
                 sz = to_float(lv.get("size"), 0.0)
-                if 0.005 <= px <= 0.995 and sz > 0.0:
+                if math.isfinite(px) and math.isfinite(sz) and 0.005 <= px <= 0.995 and sz > 0.0:
                     bids.append({"price": round(px, 4), "size": round(sz, 4)})
         for lv in raw_asks:
             if isinstance(lv, dict):
                 px = to_float(lv.get("price"), -1.0)
                 sz = to_float(lv.get("size"), 0.0)
-                if 0.005 <= px <= 0.995 and sz > 0.0:
+                if math.isfinite(px) and math.isfinite(sz) and 0.005 <= px <= 0.995 and sz > 0.0:
                     asks.append({"price": round(px, 4), "size": round(sz, 4)})
         bids.sort(key=lambda x: x["price"], reverse=True)
         asks.sort(key=lambda x: x["price"])
@@ -595,8 +635,12 @@ class PolymarketClient:
             return {}
         best_bid = bids[0]["price"] if bids else 0.0
         best_ask = asks[0]["price"] if asks else 1.0
+        if best_bid > 0.0 and best_ask < 1.0 and best_bid >= best_ask:
+            return {}
         mid = (best_bid + best_ask) / 2.0 if (best_bid > 0 and best_ask < 1.0) else (best_bid or best_ask)
         spread = max(0.0, best_ask - best_bid) if (best_bid > 0 and best_ask < 1.0) else 0.04
+        raw_tick = to_float(book.get("tick_size") or book.get("minimum_tick_size"), 0.01)
+        tick_size = raw_tick if (math.isfinite(raw_tick) and 0.0001 <= raw_tick <= 0.1) else 0.01
         return {
             "token_id": tid,
             "bids": bids[:10],
@@ -605,6 +649,8 @@ class PolymarketClient:
             "best_ask": round(best_ask, 4),
             "midpoint": round(mid, 4),
             "spread": round(spread, 4),
+            "tick_size": tick_size,
+            "fetched_at_ts": round(time.time(), 3),
             "bid_depth_usd": round(sum(x["price"] * x["size"] for x in bids[:5]), 2),
             "ask_depth_usd": round(sum(x["price"] * x["size"] for x in asks[:5]), 2),
             "book_source": "CLOB_L2",
@@ -787,27 +833,50 @@ class PolymarketClient:
         price: float,
         stake_usd: float,
         dry_run: bool = True,
+        order_type: str = "LIMIT",
+        post_only: bool = True,
     ) -> dict[str, Any]:
-        """Polymarket CLOB 小额实盘限价适配器：硬锁单事件下注 <= $50；默认空跑或校验 EIP-712 钱包密钥。"""
-        if float(stake_usd) <= 0.0 or float(stake_usd) > PREDICTION_LIVE_SINGLE_ORDER_CAP_USD:
+        """Polymarket CLOB 小额实盘限价适配器：硬锁单事件下注 <= $50；非 dry_run 强制经统一实盘安全闸口。"""
+        try:
+            stk = float(stake_usd)
+            px = float(price)
+        except (TypeError, ValueError) as err:
+            raise BrokerError("rejected", "预测下单参数必须为有效数值") from err
+        if not (math.isfinite(stk) and math.isfinite(px)):
+            raise BrokerError("rejected", "预测实盘风控拦截：下单金额与限价必须为有限实数")
+        if str(order_type or "LIMIT").strip().upper() == "MARKET" or not bool(post_only):
+            raise BrokerError("rejected", "预测实盘风控拦截：严禁市价单 (MARKET) 或非 Post-Only 吃单")
+        if stk <= 0.0 or stk > PREDICTION_LIVE_SINGLE_ORDER_CAP_USD:
             raise BrokerError(
                 "rejected",
-                f"预测实盘风控拦截：单事件下单金额 ${stake_usd:.2f} 必须落在 (0, ${PREDICTION_LIVE_SINGLE_ORDER_CAP_USD:.2f}] 范围内",
+                f"预测实盘风控拦截：单事件下单金额 ${stk:.2f} 必须落在 (0, ${PREDICTION_LIVE_SINGLE_ORDER_CAP_USD:.2f}] 范围内",
             )
-        if not (0.02 <= float(price) <= 0.98):
-            raise BrokerError("rejected", f"限价赔率 {price} 超出二元合约合法区间 [0.02, 0.98]")
-        shares = round(float(stake_usd) / float(price), 2)
+        if not (0.02 <= px <= 0.98):
+            raise BrokerError("rejected", f"限价赔率 {px} 超出二元合约合法区间 [0.02, 0.98]")
+        shares = round(stk / px, 2)
         if dry_run:
             return {
                 "ok": True,
                 "mode": "DRY_RUN",
                 "token_id": token_id,
                 "side": side,
-                "limit_price": round(float(price), 4),
+                "limit_price": round(px, 4),
                 "shares": shares,
-                "stake_usd": round(float(stake_usd), 2),
+                "stake_usd": round(stk, 2),
                 "message": "已完成盘前 EIP-712 参数校验（当前处于安全 DRY_RUN 模式，未向链上广播签名交易）",
             }
+        from quant_system.prediction.clob_live_executor import enforce_prediction_live_order_guard
+
+        guard = enforce_prediction_live_order_guard(
+            stake_usd=stk,
+            order_type=order_type,
+            post_only=post_only,
+            provider="polymarket",
+            secrets_path=self._secrets_path,
+            allow_env_key_for_test=self._allow_env_key_for_test,
+        )
+        if not guard.get("ok"):
+            raise BrokerError("rejected", str(guard.get("error") or "预测实盘安全闸口拦截"))
         if not self.has_live_credentials():
             raise BrokerError("auth", "未配置 Polygon 私钥 / Polymarket CLOB API 凭证，无法发送实盘 EIP-712 签名订单")
         raise BrokerError(

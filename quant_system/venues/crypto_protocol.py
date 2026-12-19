@@ -98,6 +98,11 @@ def encode_query_params(params: list[tuple[str, Any]] | dict[str, Any] | None) -
 # ---------------------------------------------------------------------------
 
 
+def sha256_hex(text: str) -> str:
+    """计算 UTF-8 字符串的 SHA-256 十六进制小写摘要（供客户端幂等键复用，避免重复导入 hashlib）。"""
+    return hashlib.sha256(str(text).encode("utf-8")).hexdigest()
+
+
 def sign_binance_hmac_sha256(query_string: str, api_secret: str) -> str:
     """计算 Binance 标准 HMAC-SHA256 十六进制小写签名。"""
     return hmac.new(str(api_secret).encode("utf-8"), str(query_string).encode("utf-8"), hashlib.sha256).hexdigest()

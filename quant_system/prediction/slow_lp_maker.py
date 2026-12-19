@@ -73,6 +73,21 @@ def _extract_daily_lp_reward_usd(mk: dict[str, Any]) -> float:
     return round(total, 2)
 
 
+def _extract_tick_size(mk: dict[str, Any] | None, bk: dict[str, Any] | None = None) -> float:
+    """动态提取市场最小变动价位 tick_size（优先 CLOB 实时盘口，其次 Gamma 市场字段，默认兜底 0.01）。"""
+    for src, keys in (
+        (bk, ("tick_size", "minimum_tick_size", "min_tick_size")),
+        (mk, ("orderPriceMinTickSize", "minimum_tick_size", "tick_size", "minTickSize")),
+    ):
+        if not isinstance(src, dict):
+            continue
+        for k in keys:
+            val = to_float(src.get(k), 0.0)
+            if 0.0001 <= val <= 0.05:
+                return round(val, 6)
+    return 0.01
+
+
 def _extract_best_bid_ask(
     bk: Any,
     *,
@@ -166,7 +181,7 @@ def compute_slow_lp_quote(
     """计算慢速事件盘双边 Post-Only 0 费率挂单与官方二次方 LP 积分率。"""
     mb = float(market_bid)
     ma = float(market_ask)
-    tk = max(0.001, min(0.05, float(tick_size)))
+    tk = max(0.0001, min(0.05, float(tick_size)))
     if not (0.05 <= mb < ma <= 0.95):
         return {
             "bid_active": False,
@@ -220,6 +235,7 @@ def compute_slow_lp_quote(
         "bid_price": bid_px if bid_active else None,
         "ask_price": ask_px if ask_active else None,
         "mid_price": round(mid, 4),
+        "tick_size": tk,
         "spread_cents": round((ask_px - bid_px) * 100.0, 2) if (bid_active and ask_active) else None,
         "lp_score_norm": round(lp_score_norm, 4),
         "reason": "TWO_SIDED_LP_ACTIVE" if (bid_active and ask_active) else "SINGLE_SIDED_REDUCE",
@@ -229,6 +245,7 @@ def compute_slow_lp_quote(
 def _default_slow_lp_state(now_iso: str = "") -> dict[str, Any]:
     return {
         "schema_version": 1,
+        "shadow_estimate_only": True,
         "updated_utc": now_iso,
         "cycles": 0,
         "total_fills": 0,
@@ -312,6 +329,7 @@ def step_slow_lp_paper_engine(
         liq = to_float(mk.get("liquidityNum", mk.get("liquidity")), 20_000.0)
         max_sp_c = to_float(mk.get("rewardsMaxSpread"), 3.5)
         min_sz = to_float(mk.get("rewardsMinSize"), 50.0)
+        mk_tick = _extract_tick_size(mk, None)
         yield_density = (daily_rew if daily_rew > 0 else 10.0) / max(15_000.0, liq)
         candidates.append({
             "market_id": mid_id,
@@ -323,6 +341,8 @@ def step_slow_lp_paper_engine(
             "rewards_daily_usd": daily_rew,
             "rewards_max_spread_cents": round(max_sp_c, 2),
             "rewards_min_size": round(min_sz, 1),
+            "tick_size": mk_tick,
+            "raw_market": mk,
             "clob_token_yes": toks[0],
             "yield_density": yield_density,
             "fallback_bid": to_float(mk.get("bestBid"), 0.0),
@@ -512,10 +532,12 @@ def step_slow_lp_paper_engine(
             p_rec["shares"] = round(inv, 4)
             p_rec["cash_usd"] = round(cash, 4)
 
-            # 官方二次方 LP 奖励保守核算（双边均在 v 内享全额二次方得分，单边在 v 内按官方规则计 1/3）
+            # 官方二次方 LP 奖励保守核算（强制校验 rewards_min_size：quote_shares < rewards_min_size 时模拟奖励恒为 0.0）
             daily_pool = float(p_rec.get("rewards_daily_usd") or 0.0)
             v_prob = max(0.01, float(p_rec.get("rewards_max_spread_cents") or 3.5) / 100.0)
-            if daily_pool > 0.0 and (prev_q.get("bid_active") or prev_q.get("ask_active")):
+            min_rew_size = float(prev_q.get("rewards_min_size") or p_rec.get("rewards_min_size") or 0.0)
+            meets_min_size = bool(q_shares >= min_rew_size - 1e-9) if min_rew_size > 0.0 else True
+            if daily_pool > 0.0 and meets_min_size and (prev_q.get("bid_active") or prev_q.get("ask_active")):
                 s_b = max(0.0, cur_mid - float(prev_q["bid_price"])) if (prev_q.get("bid_active") and prev_q.get("bid_price") is not None) else 9.0
                 s_a = max(0.0, float(prev_q["ask_price"]) - cur_mid) if (prev_q.get("ask_active") and prev_q.get("ask_price") is not None) else 9.0
                 sc_b = ((v_prob - s_b) / v_prob) ** 2 if s_b < v_prob else 0.0
@@ -545,8 +567,10 @@ def step_slow_lp_paper_engine(
             if not (0.05 <= m_bid < m_ask <= 0.95):
                 continue
             mid_px = 0.5 * (m_bid + m_ask)
+            eff_tick = _extract_tick_size(c.get("raw_market"), bk)
             q_shares = round(max(5.0, float(quote_notional_usd) / max(0.15, mid_px)), 2)
             max_inv_sh = round(max(q_shares * 2.0, float(max_inventory_usd) / max(0.15, mid_px)), 2)
+            rewards_eligible = bool(q_shares >= float(c["rewards_min_size"]) - 1e-9)
 
             p_rec = positions.setdefault(
                 mid_id,
@@ -560,6 +584,8 @@ def step_slow_lp_paper_engine(
                     "last_mid": round(mid_px, 4),
                     "rewards_daily_usd": c["rewards_daily_usd"],
                     "rewards_max_spread_cents": c["rewards_max_spread_cents"],
+                    "rewards_min_size": c["rewards_min_size"],
+                    "tick_size": eff_tick,
                     "liquidity_usd": c["liquidity_usd"],
                     "resting_quote": None,
                 },
@@ -567,6 +593,8 @@ def step_slow_lp_paper_engine(
             p_rec["last_mid"] = round(mid_px, 4)
             p_rec["rewards_daily_usd"] = c["rewards_daily_usd"]
             p_rec["rewards_max_spread_cents"] = c["rewards_max_spread_cents"]
+            p_rec["rewards_min_size"] = c["rewards_min_size"]
+            p_rec["tick_size"] = eff_tick
             p_rec["liquidity_usd"] = c["liquidity_usd"]
 
             cd_until = _parse_iso_utc(p_rec.get("toxic_cooldown_until"))
@@ -582,6 +610,10 @@ def step_slow_lp_paper_engine(
                     "liquidity_usd": c["liquidity_usd"],
                     "rewards_daily_usd": c["rewards_daily_usd"],
                     "rewards_max_spread_cents": c["rewards_max_spread_cents"],
+                    "rewards_min_size": c["rewards_min_size"],
+                    "rewards_eligible": False,
+                    "tick_size": eff_tick,
+                    "shadow_estimate_only": True,
                     "market_bid": round(m_bid, 4),
                     "market_ask": round(m_ask, 4),
                     "inventory_shares": round(float(p_rec.get("shares") or 0.0), 2),
@@ -601,11 +633,15 @@ def step_slow_lp_paper_engine(
                 rewards_max_spread_cents=c["rewards_max_spread_cents"],
                 inventory_shares=float(p_rec.get("shares") or 0.0),
                 max_inventory_shares=max_inv_sh,
+                tick_size=eff_tick,
             )
             resting = {
                 **q,
                 "quote_shares": q_shares,
                 "max_inv_shares": max_inv_sh,
+                "rewards_min_size": c["rewards_min_size"],
+                "rewards_eligible": rewards_eligible,
+                "tick_size": eff_tick,
                 "posted_utc": ts_iso,
             }
             p_rec["resting_quote"] = resting
@@ -616,6 +652,9 @@ def step_slow_lp_paper_engine(
                 "liquidity_usd": c["liquidity_usd"],
                 "rewards_daily_usd": c["rewards_daily_usd"],
                 "rewards_max_spread_cents": c["rewards_max_spread_cents"],
+                "rewards_min_size": c["rewards_min_size"],
+                "rewards_eligible": rewards_eligible,
+                "shadow_estimate_only": True,
                 "market_bid": round(m_bid, 4),
                 "market_ask": round(m_ask, 4),
                 "inventory_shares": round(float(p_rec.get("shares") or 0.0), 2),
@@ -644,6 +683,7 @@ def step_slow_lp_paper_engine(
         for p_rec in positions.values():
             pure_pnl += float(p_rec.get("cash_usd") or 0.0) + float(p_rec.get("shares") or 0.0) * float(p_rec.get("last_mid") or 0.5)
 
+        state["shadow_estimate_only"] = True
         state["cycles"] = int(state.get("cycles") or 0) + 1
         state["updated_utc"] = ts_iso
         state["pure_spread_pnl_usd"] = round(pure_pnl, 4)
@@ -676,6 +716,7 @@ def step_slow_lp_paper_engine(
 
         return {
             "ok": True,
+            "shadow_estimate_only": True,
             "updated_utc": ts_iso,
             "cycles": state["cycles"],
             "active_markets_count": len(active_quotes),

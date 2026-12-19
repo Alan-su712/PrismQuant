@@ -4848,6 +4848,40 @@ function setPredEngineTab(tab) {
   if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
 }
 
+const _predArchiveState = {
+  selectedFile: '',
+  loading: false,
+  cache: {},
+  error: '',
+};
+
+async function loadPredArchiveDetail(filename, force = false) {
+  const fname = String(filename || '').trim();
+  if (!fname) return;
+  _predArchiveState.selectedFile = fname;
+  _predArchiveState.error = '';
+  if (!force && _predArchiveState.cache[fname]) {
+    if (_predictionCache && _predLedgerTab === 'archives') renderPredictionLedgerPanel(_predictionCache, true);
+    return;
+  }
+  _predArchiveState.loading = true;
+  if (_predictionCache && _predLedgerTab === 'archives') renderPredictionLedgerPanel(_predictionCache, true);
+  try {
+    const res = await fetch(`/api/prediction/ledger/archive?file=${encodeURIComponent(fname)}`, { cache: 'no-store' });
+    const d = await readJsonSafe(res);
+    if (!res.ok || !d || !d.ok) {
+      _predArchiveState.error = (d && d.error) ? String(d.error) : `HTTP ${res.status}`;
+    } else {
+      _predArchiveState.cache[fname] = d;
+    }
+  } catch (err) {
+    _predArchiveState.error = String(err && err.message ? err.message : err);
+  } finally {
+    _predArchiveState.loading = false;
+    if (_predictionCache && _predLedgerTab === 'archives') renderPredictionLedgerPanel(_predictionCache, true);
+  }
+}
+
 function setPredLedgerTab(tab) {
   if (tab === 'autopilot') {
     openAutopilotModal();
@@ -4857,11 +4891,18 @@ function setPredLedgerTab(tab) {
     setPredEngineTab(tab);
     return;
   }
-  const allowed = ['positions', 'settled', 'autolog'];
+  const allowed = ['positions', 'settled', 'autolog', 'archives'];
   _predLedgerTab = allowed.includes(tab) ? tab : 'positions';
   document.querySelectorAll('#predLedgerTabs button').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.tab === _predLedgerTab);
   });
+  if (_predLedgerTab === 'archives' && _predictionCache) {
+    const archList = Array.isArray(_predictionCache.archived_ledgers) ? _predictionCache.archived_ledgers : [];
+    const targetFile = _predArchiveState.selectedFile || (archList[0] && archList[0].filename) || '';
+    if (targetFile && !_predArchiveState.cache[targetFile]) {
+      loadPredArchiveDetail(targetFile, false);
+    }
+  }
   if (_predictionCache) renderPredictionLedgerPanel(_predictionCache, true);
 }
 
@@ -6272,6 +6313,20 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
   const elSetC = document.getElementById('predTabSetCount');
   const elLogC = document.getElementById('predTabLogCount');
   const elArbC = document.getElementById('predTabArbCount');
+  const archList = Array.isArray(d.archived_ledgers) ? d.archived_ledgers : [];
+  const tabsBar = document.getElementById('predLedgerTabs');
+  if (tabsBar && !tabsBar.querySelector('button[data-tab="archives"]')) {
+    const abtn = document.createElement('button');
+    abtn.type = 'button';
+    abtn.dataset.tab = 'archives';
+    abtn.innerHTML = `<span id="predTabArchLabel">${loc('历史归档', 'Archives')}</span> <span id="predTabArchCount">(0)</span>`;
+    abtn.addEventListener('click', () => setPredLedgerTab('archives'));
+    tabsBar.appendChild(abtn);
+  }
+  const elArchLbl = document.getElementById('predTabArchLabel');
+  const elArchC = document.getElementById('predTabArchCount');
+  if (elArchLbl) elArchLbl.textContent = loc('历史归档', 'Archives');
+  if (elArchC) elArchC.textContent = `(${archList.length})`;
   const arbOps = (d.arb_scan && Array.isArray(d.arb_scan.opportunities)) ? d.arb_scan.opportunities : [];
   if (elPosC) elPosC.textContent = `(${pPos.length})`;
   if (elSetC) elSetC.textContent = `(${pSettled.length})`;
@@ -6281,6 +6336,38 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
 
   const posBox = document.getElementById('predLedgerBox');
   if (!posBox) return;
+
+  if (_predLedgerTab === 'archives') {
+    if (!archList.length) { pqSetHtml(posBox, `<div class="empty">${loc('暂无历史归档账本（archive/ 目录为空）。', 'No archived prediction ledgers found.')}</div>`); return; }
+    const selFile = (_predArchiveState.selectedFile && archList.some(a => a.filename === _predArchiveState.selectedFile)) ? _predArchiveState.selectedFile : archList[0].filename;
+    if (!_predArchiveState.cache[selFile] && !_predArchiveState.loading && !_predArchiveState.error) loadPredArchiveDetail(selFile, false);
+    const detail = _predArchiveState.cache[selFile] || null;
+    const sum = (detail && detail.summary) || archList.find(a => a.filename === selFile) || archList[0];
+    const optsHtml = archList.map(a => `<option value="${escapeHtml(a.filename)}"${a.filename === selFile ? ' selected' : ''}>${escapeHtml(`${a.filename} · ${a.settled_count}${loc('结', ' closed')} / ${a.open_count}${loc('持', ' open')} · ${fmtSignedUsd(a.realized_pnl_usd)}`)}</option>`).join('');
+    let ah = `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-bottom:8px;border:1px solid var(--border);border-radius:8px;background:var(--sub-bg);"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span class="pill pill-mute">${loc('只读历史归档 · 不计入 V2 校准与实盘门禁', 'READ-ONLY ARCHIVE · EXCLUDED FROM V2')}</span><select id="predArchiveSelect" class="input" style="max-width:420px;padding:4px 8px;font-size:12px;">${optsHtml}</select></div><div style="display:flex;gap:12px;font-size:12px;color:var(--muted);"><span>${loc('账面已结', 'Realized')}: <b class="${Number(sum.realized_pnl_usd || 0) >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(sum.realized_pnl_usd)}</b></span><span>${loc('已结', 'Settled')}: <b>${Number(sum.settled_count || 0)}</b> (${loc('胜', 'W')} ${Number(sum.win_count || 0)})</span><span>${loc('归档持仓', 'Open')}: <b>${Number(sum.open_count || 0)}</b></span><span>${loc('套利篮', 'Arbs')}: <b>${Number(sum.arb_count || 0)}</b></span></div></div>`;
+    if (_predArchiveState.loading && !detail) ah += `<div class="empty">${loc('正在加载历史归档明细…', 'Loading archive...')}</div>`;
+    else if (_predArchiveState.error && !detail) ah += `<div class="empty">${escapeHtml(_predArchiveState.error)}</div>`;
+    else if (detail) {
+      const aSettled = Array.isArray(detail.settled) ? detail.settled : [], aPos = Array.isArray(detail.positions) ? detail.positions : [];
+      if (!aSettled.length && !aPos.length) ah += `<div class="empty">${loc('该归档文件无交易明细。', 'No records in this archive.')}</div>`;
+      else {
+        ah += `<div class="table-box pred-ledger-scroll" data-scroll-id="pred-arch"><table class="pred-macro-table"><thead><tr><th>${loc('历史事件（只读）', 'Archived Event')}</th><th class="ctr">${loc('状态 / 方向', 'Status / Side')}</th><th class="num">${loc('进场 → 退出/现价', 'Entry → Exit')}</th><th class="num">${loc('本金', 'Stake')}</th><th class="num">${loc('账面盈亏', 'PnL')}</th><th class="num">${loc('时间 (UTC)', 'Time')}</th></tr></thead><tbody>`;
+        for (const p of aPos) {
+          const ep = Number(p.entry_prob || 0.5), cp = Number(p.current_prob || ep), upnl = Number(p.unrealized_pnl_usd ?? (Number(p.shares || 0) * cp - Number(p.stake_usd || 0)));
+          ah += `<tr><td class="pred-q-cell"><div class="pred-q-zh">${escapeHtml(String(p.question || p.market_id || ''))}</div><div class="pred-q-en">${escapeHtml(String(p.strategy_pillar || 'LEGACY'))}</div></td><td class="ctr"><span class="pill pill-info">${loc('归档时未平', 'OPEN')}</span> <span class="pill ${p.side === 'YES' ? 'pill-gain' : 'pill-loss'}">${escapeHtml(String(p.side || ''))}</span></td><td class="num">${(ep * 100).toFixed(1)}¢ → ${(cp * 100).toFixed(1)}¢</td><td class="num">${fmtUsd(p.stake_usd)}</td><td class="num ${upnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(upnl)}</td><td class="num">${escapeHtml(String(p.opened_utc || '').slice(0, 16).replace('T', ' '))}</td></tr>`;
+        }
+        for (const s of aSettled.slice(0, 100)) {
+          const ep = Number(s.entry_prob || 0.5), xp = s.exit_prob != null ? Number(s.exit_prob) : (s.outcome_won ? 1.0 : 0.0), pnl = Number(s.pnl_usd || 0), stLbl = s.settlement_type === 'EARLY_EXIT' ? loc('早退', 'EARLY') : (s.outcome_won ? loc('胜出', 'WON') : loc('未中', 'LOST'));
+          ah += `<tr><td class="pred-q-cell"><div class="pred-q-zh">${escapeHtml(String(s.question || s.market_id || ''))}</div><div class="pred-q-en">${escapeHtml(String(s.strategy_pillar || 'LEGACY'))}</div></td><td class="ctr"><span class="pill ${pnl >= 0 ? 'pill-gain' : 'pill-loss'}">${escapeHtml(stLbl)}</span> <span class="pill pill-mute">${escapeHtml(String(s.side || ''))}</span></td><td class="num">${(ep * 100).toFixed(1)}¢ → ${(xp * 100).toFixed(1)}¢</td><td class="num">${fmtUsd(s.stake_usd)}</td><td class="num ${pnl >= 0 ? 'gain' : 'loss'}" style="font-weight:700">${fmtSignedUsd(pnl)}</td><td class="num">${escapeHtml(String(s.settled_utc || '').slice(0, 16).replace('T', ' '))}</td></tr>`;
+        }
+        ah += '</tbody></table></div>';
+      }
+    }
+    pqSetHtml(posBox, ah); posBox.classList.remove('empty');
+    const selEl = document.getElementById('predArchiveSelect');
+    if (selEl) selEl.addEventListener('change', (ev) => { const nextF = String(ev.target && ev.target.value ? ev.target.value : '').trim(); if (nextF) loadPredArchiveDetail(nextF, false); });
+    return;
+  }
 
   if (_predLedgerTab === 'positions') {
     if (pPos.length === 0) {

@@ -388,6 +388,7 @@ class ConvexityExecutionFSM:
         allow_high_leverage_sandbox: bool = False,
         asset_class: str = "CRYPTO_PERP",
         max_tradfi_slots: int | None = None,
+        max_slots_override: int | None = None,
         maker_entry: bool | None = None,
         funding_interval_sec: int = 28_800,
         now: datetime | None = None,
@@ -477,7 +478,12 @@ class ConvexityExecutionFSM:
                 return {"ok": False, "reason": f"{sig.symbol} 刚触发硬止损冷却保护中，防反手连打"}
 
         eff_eq = min(raw_eq, self.capital_cap_usd) if self.capital_cap_usd is not None else raw_eq
-        max_slots = 1 if recovery_probe else (2 if eff_eq < 200.0 else 3)
+        base_slots = (
+            2
+            if eff_eq < 200.0
+            else (max(1, min(12, int(max_slots_override))) if max_slots_override is not None else 3)
+        )
+        max_slots = 1 if recovery_probe else base_slots
         if sig.symbol in positions or len(positions) >= max_slots:
             return {"ok": False, "reason": f"并发持仓槽位受限 ({len(positions)}/{max_slots})"}
 

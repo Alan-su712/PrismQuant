@@ -423,7 +423,7 @@ def test_no_recursive_double_calibration_and_as_of_utc_blocks_early_exit_lookahe
             "brier_available_utc": t_avail,
         })
     # 再追加 10 笔在 10:21 提前平仓但真实到期在 10:35 的 EARLY_EXIT 回填记录（回放时刻 10:25 绝不可偷看它们！）
-    for j in range(10):
+    for _j in range(10):
         settled.append({
             "settlement_type": "EARLY_EXIT",
             "raw_model_prob_side": 0.92,
@@ -518,15 +518,18 @@ def test_calendar_monotonicity_blocks_european_close_above_and_allows_barrier_to
     )
     assert res_euro["monotonicity_count"] == 0
 
-    # 2) 美式单触及（reach before date）：3月底前触及 $100k 严格蕴含 6月底前触及 $100k -> 放行！
+    # 2) 美式单触及（reach before date）：观察起始窗口严格嵌套（start_b <= start_a），3月底前触及严格蕴含 6月底前触及 -> 放行！
     ev_touch = [
         {
             "id": "t1",
             "title": "BTC Reach March",
             "closed": False,
+            "startDate": "2026-01-01T00:00:00Z",
             "markets": [{
                 "id": "m_t_mar",
                 "question": "Will Bitcoin reach $100,000 before March 31?",
+                "startDate": "2026-01-01T00:00:00Z",
+                "eventStartTime": "2026-01-01T00:00:00Z",
                 "endDate": "2026-03-31T23:59:00Z",
                 "outcomePrices": '["0.70","0.30"]',
                 "bestAsk": 0.70,
@@ -537,9 +540,12 @@ def test_calendar_monotonicity_blocks_european_close_above_and_allows_barrier_to
             "id": "t2",
             "title": "BTC Reach June",
             "closed": False,
+            "startDate": "2026-01-01T00:00:00Z",
             "markets": [{
                 "id": "m_t_jun",
                 "question": "Will Bitcoin reach $100,000 before June 30?",
+                "startDate": "2026-01-01T00:00:00Z",
+                "eventStartTime": "2026-01-01T00:00:00Z",
                 "endDate": "2026-06-30T23:59:00Z",
                 "outcomePrices": '["0.50","0.50"]',
                 "bestAsk": 0.50,
@@ -561,7 +567,7 @@ def test_calendar_monotonicity_blocks_european_close_above_and_allows_barrier_to
     assert res_touch["monotonicity_count"] == 1
     assert res_touch["executable_count"] == 1
 
-    # 3) 验证套利篮子到期后 settle_expired_arb_baskets 自动归还现金并记录已实现收益
+    # 3) 验证套利篮子到期后无官方结果绝不盲结记盈（仅标 PENDING_OFFICIAL_RESOLUTION），传入官方核验兑付后才释放现金
     lg = PredictionPaperLedger(ledger_path=tmp_path / "arb_lg.json", initial_capital=1000.0)
     op = res_touch["opportunities"][0]
     t_open = datetime(2026, 3, 1, 0, 0, tzinfo=timezone.utc)
@@ -575,8 +581,18 @@ def test_calendar_monotonicity_blocks_european_close_above_and_allows_barrier_to
         now=t_open,
     )
     assert placed["ok"] is True
-    assert lg.state["cash_usd"] < 1000.0
-    settled_list = lg.settle_expired_arb_baskets(now=datetime(2026, 7, 1, 0, 5, tzinfo=timezone.utc))
+    cash_after_open = lg.state["cash_usd"]
+    assert cash_after_open < 1000.0
+    t_settle = datetime(2026, 7, 1, 0, 5, tzinfo=timezone.utc)
+    blind_settled = lg.settle_expired_arb_baskets(now=t_settle)
+    assert blind_settled == []
+    assert lg.state["arb_baskets"][0]["status"] == "PENDING_OFFICIAL_RESOLUTION"
+    assert lg.state["cash_usd"] == cash_after_open
+
+    settled_list = lg.settle_expired_arb_baskets(
+        now=t_settle,
+        official_payouts={op["arb_id"]: 50.0},
+    )
     assert len(settled_list) == 1
     assert lg.state["arb_baskets"] == []
     assert lg.state["cash_usd"] > 1000.0

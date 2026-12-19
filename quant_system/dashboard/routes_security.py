@@ -1344,7 +1344,10 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
     if path == "/api/prediction/live-mode":
         try:
             from quant_system.prediction.auto_runner import get_prediction_auto_runner
-            from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
+            from quant_system.prediction.clob_live_executor import (
+                HARD_SINGLE_ORDER_CAP_USD,
+                evaluate_prediction_live_gate,
+            )
             from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
 
             req_mode = str(body.get("mode") or "paper").strip().lower()
@@ -1415,8 +1418,19 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 except (TypeError, ValueError):
                     handler._send_json({"ok": False, "error": "预测单笔实盘上限必须为有效数字"}, 400)
                     return True
-                if not math.isfinite(parsed_pred_cap) or parsed_pred_cap < 1.0:
-                    handler._send_json({"ok": False, "error": "预测单笔实盘上限必须 >= $1"}, 400)
+                if (
+                    not math.isfinite(parsed_pred_cap)
+                    or parsed_pred_cap < 1.0
+                    or parsed_pred_cap > HARD_SINGLE_ORDER_CAP_USD
+                ):
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "code": "PREDICTION_STAKE_CAP_EXCEEDED",
+                            "error": f"预测单笔实盘上限必须落在 [$1, ${HARD_SINGLE_ORDER_CAP_USD:.0f}] 之间（超额已硬性拒绝）",
+                        },
+                        400,
+                    )
                     return True
 
             p_ledger = load_prediction_paper_ledger(initial_capital=rt_cfg.prediction_paper_capital_usd)
@@ -1498,7 +1512,10 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
 
             def _pred_live_mut(cfg) -> None:
                 if parsed_pred_cap is not None:
-                    cfg.prediction_max_stake_usd = round(max(1.0, parsed_pred_cap), 2)
+                    cfg.prediction_max_stake_usd = round(
+                        min(HARD_SINGLE_ORDER_CAP_USD, max(1.0, parsed_pred_cap)),
+                        2,
+                    )
                 cfg.prediction_live_provider = effective_prov
                 cfg.prediction_live_enabled = True
                 cfg.live_manual_acknowledged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -1517,7 +1534,7 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                         "source": "/api/prediction/live-mode",
                         "prediction_live_provider": saved_pcfg.prediction_live_provider,
                         "prediction_max_stake_usd": saved_pcfg.prediction_max_stake_usd,
-                        "advisory_passed": bool(live_gate.get("live_unlocked")),
+                        "live_gate_unlocked": bool(live_gate.get("live_unlocked")),
                     },
                 )
             except Exception:  # noqa: BLE001

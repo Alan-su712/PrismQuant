@@ -1,0 +1,17 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:sty="using:FluentAvalonia.Styling"
+             x:Class="PrismQuantDesktop.App"
+             RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceInclude Source="avares://PrismQuant/Themes/FluentIcons.axaml" />
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+  <Application.Styles>
+    <sty:FluentAvaloniaTheme PreferUserAccentColor="False" CustomAccentColor="#3B82F6" />
+    <StyleInclude Source="avares://PrismQuant/Themes/WorkstationStyles.axaml" />
+  </Application.Styles>
+</Application>

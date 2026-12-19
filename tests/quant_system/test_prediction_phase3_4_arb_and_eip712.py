@@ -81,7 +81,8 @@ def test_complete_set_dutch_book_long_yes_and_short_no_detection() -> None:
     no_arb = next(a for a in arbs if a["arb_type"] == "COMPLETE_SET_NO")
     assert yes_arb["executable"] is True
     assert abs(yes_arb["cost_per_unit"] - 0.94) < 1e-4
-    assert yes_arb["guaranteed_roi_pct"] > 5.0
+    # 统一真实 Taker 费率 0.0625*p*(1-p) 扣费后仍具正净收益且低于 6% 毛利
+    assert 1.5 < yes_arb["guaranteed_roi_pct"] < 6.0
     assert yes_arb["clob_leg_count"] == 3
     assert yes_arb["capacity_usd"] > 400.0
     # Short NO: 0.72 + 0.52 + 0.68 = 1.92 < 2.00
@@ -100,6 +101,7 @@ def test_strike_and_calendar_monotonicity_violation_detection() -> None:
                 {
                     "id": "m-120k-jun",
                     "question": "Will Bitcoin reach $120,000 by June 30?",
+                    "eventStartTime": "2026-01-01T00:00:00Z",
                     "endDate": "2026-06-30T23:59:59Z",
                     "outcomePrices": '["0.62", "0.38"]',
                     "bestBid": 0.61,
@@ -110,6 +112,7 @@ def test_strike_and_calendar_monotonicity_violation_detection() -> None:
                 {
                     "id": "m-100k-jun",
                     "question": "Will Bitcoin reach $100,000 by June 30?",
+                    "eventStartTime": "2026-01-01T00:00:00Z",
                     "endDate": "2026-06-30T23:59:59Z",
                     "outcomePrices": '["0.52", "0.48"]',
                     "bestBid": 0.51,
@@ -120,6 +123,7 @@ def test_strike_and_calendar_monotonicity_violation_detection() -> None:
                 {
                     "id": "m-100k-sep",
                     "question": "Will Bitcoin reach $100,000 by September 30?",
+                    "eventStartTime": "2026-01-01T00:00:00Z",
                     "endDate": "2026-09-30T23:59:59Z",
                     "outcomePrices": '["0.44", "0.56"]',
                     "bestBid": 0.43,
@@ -169,9 +173,11 @@ def test_paper_arb_basket_atomic_execution_and_rollback(tmp_path: Path) -> None:
         guaranteed_payout_per_unit=1.0,
     )
     assert ok["ok"] is True
-    assert ok["basket"]["cost_usd"] == 94.0
-    assert ok["basket"]["locked_profit_usd"] == 6.0
-    assert lg.state["cash_usd"] == 906.0
+    # V2 真实会计：三腿成本包含名义 94.0 + 真实 Taker 费与 Polygon Gas
+    assert 94.0 < ok["basket"]["cost_usd"] < 100.0
+    assert ok["basket"]["locked_profit_usd"] == round(100.0 - ok["basket"]["cost_usd"], 2)
+    assert ok["basket"]["locked_profit_usd"] > 0.0
+    assert lg.state["cash_usd"] == round(1000.0 - ok["basket"]["cost_usd"], 2)
     assert lg.state["equity_usd"] == 1000.0
 
     # 重复建仓同 arb_id 拦截
@@ -200,17 +206,24 @@ def test_eip712_maker_post_only_pricing_and_five_layer_live_gate(tmp_path: Path,
     assert mq_sell["maker_limit_price"] == 0.50
     assert mq_sell["maker_limit_price"] > 0.47
 
+    import time as _time
+    from decimal import Decimal
+
     eip = build_clob_eip712_order_typed_data(
         token_id="123456789",
         side="BUY",
         limit_price=0.48,
         stake_usd=10.0,
+        maker_address="0x1111111111111111111111111111111111111111",
     )
     td = eip["typed_data"]
     assert td["domain"]["chainId"] == POLYGON_CHAIN_ID
     assert td["primaryType"] == "Order"
     assert len(td["types"]["Order"]) == 12
-    assert td["message"]["makerAmount"] == "10000000"  # $10 * 1e6 USDC
+    # 按 Polymarket CLOB 动态 tick_size=0.01 与 0.01 shares 精度量化：20.83 * 0.48 = $9.9984
+    assert td["message"]["makerAmount"] == "9998400"
+    assert td["message"]["takerAmount"] == "20830000"
+    assert Decimal(td["message"]["makerAmount"]) / Decimal(td["message"]["takerAmount"]) == Decimal("0.48")
     assert eip["payload_sha256"].startswith("0x")
 
     # 样本不足 100 笔时：DRY_RUN 允许预览，但 dry_run=False 必须被 5 重门禁硬阻断！
@@ -239,6 +252,8 @@ def test_eip712_maker_post_only_pricing_and_five_layer_live_gate(tmp_path: Path,
         side="BUY",
         best_bid=0.48,
         best_ask=0.52,
+        book_fetched_at_ts=_time.time(),
+        book_depth_usd=500.0,
         stake_usd=10.0,
         dry_run=False,
         ledger_state={"settled": [], "realized_pnl_usd": 0.0},
@@ -330,7 +345,7 @@ def test_dashboard_arb_scan_and_clob_preview_endpoints_csrf_protected(tmp_path: 
             )
             try:
                 urllib.request.urlopen(req_bad, timeout=5)
-                assert False, f"{ep} 缺少 CSRF 不应通过"
+                raise AssertionError(f"{ep} 缺少 CSRF 不应通过")
             except urllib.error.HTTPError as err:
                 assert err.code == 403
 
@@ -340,7 +355,15 @@ def test_dashboard_arb_scan_and_clob_preview_endpoints_csrf_protected(tmp_path: 
         assert d_arb["ok"] is True
         assert d_arb["executable_count"] >= 1
 
-        with urllib.request.urlopen(urllib.request.Request(f"{base}/api/prediction/clob-preview", data=b'{"stake_usd":10}', headers=hdr, method="POST"), timeout=10) as resp:
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                f"{base}/api/prediction/clob-preview",
+                data=b'{"stake_usd":10,"token_id":"123456","best_bid":0.48,"best_ask":0.52}',
+                headers=hdr,
+                method="POST",
+            ),
+            timeout=10,
+        ) as resp:
             d_pv = json.loads(resp.read().decode("utf-8"))
         assert d_pv["ok"] is True
         assert d_pv["mode"] == "DRY_RUN_PREVIEW"

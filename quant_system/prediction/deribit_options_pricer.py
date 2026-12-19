@@ -26,7 +26,6 @@ from typing import Any
 
 from quant_system.io_utils import atomic_write_json
 from quant_system.paths import PREDICTION_DERIBIT_SCAN_PATH
-from quant_system.prediction.logit_market_maker import polymarket_dynamic_taker_fee
 from quant_system.prediction.polymarket_client import (
     PolymarketClient,
     _parse_json_list,
@@ -36,7 +35,10 @@ from quant_system.prediction.risk_gates import (
     audit_rule_and_oracle_risk,
     evaluate_risk_free_hurdle,
 )
-from quant_system.prediction.superforecaster import binary_fractional_kelly
+from quant_system.prediction.superforecaster import (
+    binary_fractional_kelly,
+    compute_polymarket_taker_fee_rate,
+)
 from quant_system.venues.base import TransportFn, decode_transport_result, make_json_transport, to_float
 
 # re-exports restored after lint autofix
@@ -46,9 +48,12 @@ BINANCE_KLINES_API = "https://api.binance.com/api/v3/klines"
 _DERIBIT_DEFAULT_TX: TransportFn = make_json_transport(venue_label="Deribit Public")
 _BINANCE_RV_DEFAULT_TX: TransportFn = make_json_transport(venue_label="Binance RV Klines")
 
+# Broadie-Glasserman-Kou (1997) 离散监控修正系数 beta = -zeta(1/2) / sqrt(2*pi)
+BGK_DISCRETE_MONITORING_BETA: float = 0.582597
+
 _SURFACE_CACHE_LOCK = threading.Lock()
 _SURFACE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
-_RV_CACHE: dict[str, tuple[float, float]] = {}
+_RV_CACHE: dict[tuple[str, int], tuple[float, float]] = {}
 
 _CRYPTO_STRIKE_RE = re.compile(
     r"\b(?P<asset>bitcoin|btc|ethereum|eth)\b.*?"
@@ -56,10 +61,37 @@ _CRYPTO_STRIKE_RE = re.compile(
     r".*?\$(?P<num>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>[kmb])?\b",
     flags=re.IGNORECASE,
 )
+_RANGE_QUESTION_RE = re.compile(
+    r"\bbetween\s+\$?\d[\d,]*(?:\.\d+)?[kmb]?\s+and\s+\$?\d[\d,]*(?:\.\d+)?[kmb]?\b"
+    r"|\$\d[\d,]*(?:\.\d+)?[kmb]?\s*(?:-|–|—|to)\s*\$\d[\d,]*(?:\.\d+)?[kmb]?",
+    flags=re.IGNORECASE,
+)
+_RACE_QUESTION_RE = re.compile(
+    r"\b(?:reach|hit|touch|dip\s+to|drop\s+to|fall\s+to|above|below)\s+\$\d[\d,]*(?:\.\d+)?[kmb]?\b"
+    r".*?\bbefore\b.*?"
+    r"(?:\$\d[\d,]*(?:\.\d+)?[kmb]?|\b(?:reaches?|hits?|touches?|dips?|drops?|falls?)\b)"
+    r"|\bwhich\s+(?:comes?|happens?|hits?|reaches?)\s+first\b",
+    flags=re.IGNORECASE,
+)
 
 
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(float(x) / math.sqrt(2.0)))
+
+
+def _scaled_norm_cdf(exponent: float, z: float) -> float:
+    """数值稳定计算 exp(exponent) * Phi(z)，彻底避免正漂移时 exp(2*mu*b/sigma^2) 上溢。"""
+    if z >= -6.0 and exponent <= 30.0:
+        return math.exp(max(-700.0, exponent)) * _norm_cdf(z)
+    if z < -6.0:
+        log_arg = exponent - 0.5 * z * z
+        if log_arg < -700.0:
+            return 0.0
+        # Mills ratio asymptotic expansion for Phi(z) when z << 0
+        inv_z2 = 1.0 / (z * z)
+        mills = (1.0 - inv_z2 + 3.0 * inv_z2 * inv_z2) / (math.sqrt(2.0 * math.pi) * abs(z))
+        return math.exp(min(30.0, log_arg)) * max(0.0, mills)
+    return min(1.0, math.exp(min(30.0, exponent)) * _norm_cdf(z))
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -88,9 +120,17 @@ def _black76_call_undiscounted(F: float, K: float, iv: float, T: float) -> float
 
 
 def parse_crypto_strike_question(question: str, end_date: str) -> dict[str, Any] | None:
-    """解析 Polymarket 加密价格门槛盘：(asset, payoff_type, strike_usd, end_dt)。严禁匹配 5m/15m Up/Down 盘。"""
+    """解析 Polymarket 加密价格门槛盘：(asset, payoff_type, strike_usd, end_dt)。
+
+    显式拦截：
+    - 5m/15m Up or Down 短盘；
+    - 区间盘（between $X and $Y / $X-$Y）；
+    - 先后竞速盘（hit/reach $X before $Y）。
+    """
     q = str(question or "").strip()
     if not q or "up or down" in q.lower():
+        return None
+    if _RANGE_QUESTION_RE.search(q) or _RACE_QUESTION_RE.search(q):
         return None
     m = _CRYPTO_STRIKE_RE.search(q)
     if not m:
@@ -133,35 +173,127 @@ def parse_crypto_strike_question(question: str, end_date: str) -> dict[str, Any]
     }
 
 
+def _is_zombie_option_row(row: dict[str, Any]) -> bool:
+    """过滤真正无流动性的僵尸期权合约：
+    - 显式给出 best_bid / bid_price 且 <= 0 或非有限数 → 剔除（无做市买盘）
+    - 显式给出 mark_iv 且 <= 0 或非有限数 → 剔除
+    - 仅当 open_interest 与 volume 同时 <= 0（或仅提供其一且 <= 0）时剔除；
+      允许有真实持仓 open_interest > 0 且存在做市买盘 best_bid > 0 的远月/OTM 零 24h 成交合约保留。
+    """
+    for bid_key in ("best_bid", "bid_price"):
+        if bid_key in row and row[bid_key] is not None:
+            val = to_float(row.get(bid_key), -1.0)
+            if (not math.isfinite(val)) or val <= 0.0:
+                return True
+
+    if "mark_iv" in row and row["mark_iv"] is not None:
+        iv_v = to_float(row.get("mark_iv"), -1.0)
+        if (not math.isfinite(iv_v)) or iv_v <= 0.0:
+            return True
+
+    has_oi = "open_interest" in row and row["open_interest"] is not None
+    has_vol = "volume" in row and row["volume"] is not None
+    if has_oi and has_vol:
+        oi_v = to_float(row.get("open_interest"), -1.0)
+        vol_v = to_float(row.get("volume"), -1.0)
+        oi_ok = math.isfinite(oi_v) and oi_v > 0.0
+        vol_ok = math.isfinite(vol_v) and vol_v > 0.0
+        if (not oi_ok) and (not vol_ok):
+            return True
+    elif has_oi:
+        oi_v = to_float(row.get("open_interest"), -1.0)
+        if (not math.isfinite(oi_v)) or oi_v <= 0.0:
+            return True
+    elif has_vol:
+        vol_v = to_float(row.get("volume"), -1.0)
+        if (not math.isfinite(vol_v)) or vol_v <= 0.0:
+            return True
+
+    return False
+
+
+def _filter_monotone_convex_points(
+    fwd: float,
+    t_yr: float,
+    pts: list[tuple[float, float]],
+) -> tuple[list[tuple[float, float]], int]:
+    """对单到期日微笑节点做轻量单调/凸性无套利核查，返回 (points, violation_count)。"""
+    if len(pts) < 2 or fwd <= 0.0 or t_yr <= 0.0:
+        return pts, 0
+    violations = 0
+    calls = [_black76_call_undiscounted(fwd, k, iv, t_yr) for k, iv in pts]
+    for i in range(len(pts) - 1):
+        dk = pts[i + 1][0] - pts[i][0]
+        if dk <= 0.0:
+            continue
+        slope = (calls[i + 1] - calls[i]) / dk
+        if slope > 1e-6 or slope < -1.0 - 1e-6:
+            violations += 1
+    for i in range(1, len(pts) - 1):
+        k0, k1, k2 = pts[i - 1][0], pts[i][0], pts[i + 1][0]
+        if k1 <= k0 or k2 <= k1:
+            continue
+        s_left = (calls[i] - calls[i - 1]) / (k1 - k0)
+        s_right = (calls[i + 1] - calls[i]) / (k2 - k1)
+        if s_right < s_left - 1e-4:
+            violations += 1
+    return pts, violations
+
+
 def build_deribit_surface_from_rows(
     currency: str,
     rows: list[dict[str, Any]],
     *,
     now: datetime | None = None,
+    spot_price_override: float | None = None,
 ) -> dict[str, Any]:
-    """将 Deribit 期权摘要原始列表构造成按到期日分组的波动率曲面结构。"""
+    """将 Deribit 期权摘要原始列表构造成按到期日分组的波动率曲面结构。
+
+    净化规则：
+    1. 过滤僵尸合约（显式提供 open_interest / volume / best_bid / bid_price 且 <= 0）；
+    2. 优先使用 OTM 期权（K < F 用 Put，K >= F 用 Call），无 OTM 时才回退 ITM；
+    3. 现货价 S_0 优先采用 Deribit index_price / spot_price（绝不用远月期货冒充现货）；
+    4. 无法提取有效 ATM IV 时显式返回 None（Fail-Closed，绝不静默回退 0.55）。
+    """
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     ccy = str(currency or "BTC").strip().upper()
     by_expiry: dict[str, dict[str, Any]] = {}
-    spot_est = 0.0
-    min_spot_t = 1e9
+    near_fwd_est = 0.0
+    min_fwd_t = 1e9
+    index_spots: list[float] = []
+    filtered_zombie_count = 0
 
     for r in rows or []:
         if not isinstance(r, dict):
+            continue
+        for sp_key in ("index_price", "spot_price"):
+            sp_val = to_float(r.get(sp_key), 0.0)
+            if math.isfinite(sp_val) and sp_val > 0.0:
+                index_spots.append(sp_val)
+                break
+        if _is_zombie_option_row(r):
+            filtered_zombie_count += 1
             continue
         name = str(r.get("instrument_name") or "").strip()
         parts = name.split("-")
         if len(parts) != 4:
             continue
         _, exp_s, k_s, cp = parts
+        cp_u = cp.strip().upper()
+        if cp_u not in {"C", "P"}:
+            continue
         iv_pct = to_float(r.get("mark_iv"), 0.0)
         up = to_float(r.get("underlying_price"), 0.0)
-        if iv_pct <= 5.0 or iv_pct >= 400.0 or up <= 0.0:
+        if (not math.isfinite(iv_pct)) or (not math.isfinite(up)):
+            continue
+        if iv_pct < 5.0 or iv_pct > 300.0 or up <= 0.0:
             continue
         try:
             exp_dt = datetime.strptime(exp_s, "%d%b%y").replace(hour=8, minute=0, tzinfo=timezone.utc)
             strike = float(k_s)
         except ValueError:
+            continue
+        if not math.isfinite(strike) or strike <= 0.0:
             continue
         t_yr = (exp_dt - ref_now).total_seconds() / (365.0 * 86400.0)
         if t_yr <= 0.0002:
@@ -177,41 +309,68 @@ def build_deribit_surface_from_rows(
             },
         )
         bucket["forward_price"] = up
-        st_list = bucket["strikes"].setdefault(strike, [])
-        st_list.append(iv_pct / 100.0)
-        if t_yr < min_spot_t:
-            min_spot_t = t_yr
-            spot_est = up
+        strike_slot = bucket["strikes"].setdefault(strike, {"otm": [], "itm": []})
+        is_otm = (cp_u == "P" and strike < up) or (cp_u == "C" and strike >= up)
+        strike_slot["otm" if is_otm else "itm"].append(iv_pct / 100.0)
+        if t_yr < min_fwd_t:
+            min_fwd_t = t_yr
+            near_fwd_est = up
 
-    # 规整每个到期日的行权价数组（去重求均）
+    # 规整每个到期日的行权价数组（优先 OTM 期权，缺 OTM 时再回退 ITM）
     expiries_sorted: list[dict[str, Any]] = []
+    arb_violation_count = 0
     for item in sorted(by_expiry.values(), key=lambda x: x["t_yr"]):
-        pts = sorted(
-            (float(k), sum(vals) / len(vals))
-            for k, vals in item["strikes"].items()
-            if vals
-        )
-        if pts:
+        pts_raw: list[tuple[float, float]] = []
+        for k, slot in sorted(item["strikes"].items()):
+            vals = slot["otm"] if slot["otm"] else slot["itm"]
+            if vals:
+                pts_raw.append((float(k), sum(vals) / len(vals)))
+        if pts_raw:
+            pts_checked, v_cnt = _filter_monotone_convex_points(
+                float(item["forward_price"]),
+                float(item["t_yr"]),
+                pts_raw,
+            )
+            arb_violation_count += v_cnt
             expiries_sorted.append({
                 "expiry_utc": item["expiry_utc"],
                 "t_yr": float(item["t_yr"]),
                 "forward_price": float(item["forward_price"]),
-                "points": pts,
+                "points": pts_checked,
+                "no_arbitrage_ok": v_cnt == 0,
             })
 
-    # 提取 3-14 天最近平值 ATM IV 作为 VRP 参考基准
-    atm_iv = 0.55
+    # 现货价 S_0 优先级：显式 override > Deribit index_price 中位数 > 近月远期兜底
+    spot_source = "MISSING"
+    spot_est = 0.0
+    if spot_price_override is not None and math.isfinite(float(spot_price_override)) and float(spot_price_override) > 0.0:
+        spot_est = float(spot_price_override)
+        spot_source = "EXPLICIT_SPOT_OVERRIDE"
+    elif index_spots:
+        index_spots.sort()
+        spot_est = index_spots[len(index_spots) // 2]
+        spot_source = "DERIBIT_INDEX_PRICE"
+    elif near_fwd_est > 0.0:
+        spot_est = near_fwd_est
+        spot_source = "NEAR_FORWARD_FALLBACK"
+
+    # 提取 3-14 天最近平值 ATM IV 作为参考基准；缺失时 Fail-Closed 返回 None（严禁静默 0.55）
+    atm_iv: float | None = None
     if expiries_sorted and spot_est > 0.0:
         ref_exp = min(expiries_sorted, key=lambda e: abs(e["t_yr"] - (7.0 / 365.0)))
         atm_pt = min(ref_exp["points"], key=lambda kv: abs(kv[0] - ref_exp["forward_price"]))
-        atm_iv = float(atm_pt[1])
+        atm_iv = round(float(atm_pt[1]), 4)
 
     return {
         "currency": ccy,
         "as_of_utc": ref_now.isoformat(timespec="seconds"),
         "spot_price": round(spot_est, 4),
-        "atm_iv": round(atm_iv, 4),
+        "forward_price": round(near_fwd_est, 4) if near_fwd_est > 0.0 else round(spot_est, 4),
+        "spot_source": spot_source,
+        "atm_iv": atm_iv,
         "options_count": len(rows or []),
+        "filtered_zombie_count": filtered_zombie_count,
+        "arbitrage_violation_count": arb_violation_count,
         "expiries": expiries_sorted,
     }
 
@@ -224,10 +383,10 @@ def fetch_deribit_option_surface(
     transport: TransportFn | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """免费免密钥拉取 Deribit 公共期权全链并构建波动率曲面（带 60s 内存缓存）。"""
+    """免费免密钥拉取 Deribit 公共期权全链与现货指数价并构建波动率曲面（带 60s 内存缓存）。"""
     ccy = str(currency or "BTC").strip().upper()
     now_mono = time.monotonic()
-    if transport is None and cache_ttl_sec > 0:
+    if transport is None and now is None and cache_ttl_sec > 0:
         with _SURFACE_CACHE_LOCK:
             cached = _SURFACE_CACHE.get(ccy)
             if cached is not None and (now_mono - cached[0]) <= cache_ttl_sec:
@@ -241,13 +400,108 @@ def fetch_deribit_option_surface(
         rows = data.get("result") if isinstance(data, dict) else None
         if not isinstance(rows, list) or not rows:
             return None
-        surf = build_deribit_surface_from_rows(ccy, rows, now=now)
-        if not surf.get("expiries"):
+
+        spot_override: float | None = None
+        has_row_index = any(
+            isinstance(r, dict) and to_float(r.get("index_price") or r.get("spot_price"), 0.0) > 0.0
+            for r in rows
+        )
+        if not has_row_index and transport is None:
+            try:
+                idx_qs = urllib.parse.urlencode({"index_name": f"{ccy.lower()}_usd"})
+                idx_raw = fn("GET", f"{DERIBIT_PUBLIC_API}/get_index_price?{idx_qs}", {}, None, min(float(timeout), 4.0))
+                idx_data = decode_transport_result(idx_raw, f"Deribit {ccy} Index")
+                idx_res = idx_data.get("result") if isinstance(idx_data, dict) else None
+                if isinstance(idx_res, dict):
+                    ip = to_float(idx_res.get("index_price"), 0.0)
+                    if math.isfinite(ip) and ip > 0.0:
+                        spot_override = ip
+            except Exception:  # noqa: BLE001
+                spot_override = None
+
+        surf = build_deribit_surface_from_rows(ccy, rows, now=now, spot_price_override=spot_override)
+        if not surf.get("expiries") or surf.get("atm_iv") is None:
             return None
-        if transport is None:
+        if transport is None and now is None:
             with _SURFACE_CACHE_LOCK:
                 _SURFACE_CACHE[ccy] = (now_mono, surf)
         return surf
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _select_vrp_window_days(expiry_days: float) -> int:
+    """按目标合约到期天数匹配对应 VRP 期限窗口（7d / 14d / 30d）。"""
+    d = float(expiry_days)
+    if d <= 10.0:
+        return 7
+    if d <= 21.0:
+        return 14
+    return 30
+
+
+def estimate_causal_realized_vol(
+    currency: str,
+    *,
+    window_days: int = 7,
+    timeout: float = 6.0,
+    cache_ttl_sec: float = 300.0,
+    transport: TransportFn | None = None,
+    now: datetime | None = None,
+) -> float | None:
+    """严格因果计算指定期限窗口（7d/14d/30d）已闭合 1h K 线年化已实现波动率（显式传 endTime 支持历史回放）。"""
+    ccy = str(currency or "BTC").strip().upper()
+    sym = f"{ccy}USDT"
+    win_d = max(3, min(60, int(window_days)))
+    cache_key = (ccy, win_d)
+    now_mono = time.monotonic()
+    if transport is None and now is None and cache_ttl_sec > 0:
+        with _SURFACE_CACHE_LOCK:
+            cached = _RV_CACHE.get(cache_key)
+            if cached is not None and (now_mono - cached[0]) <= cache_ttl_sec:
+                return cached[1]
+
+    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    end_ms = int(ref_now.timestamp() * 1000)
+    limit_bars = min(1000, max(30, win_d * 24 + 2))
+    fn = transport or _BINANCE_RV_DEFAULT_TX
+    qs = urllib.parse.urlencode({
+        "symbol": sym,
+        "interval": "1h",
+        "limit": limit_bars,
+        "endTime": end_ms,
+    })
+    try:
+        raw = fn("GET", f"{BINANCE_KLINES_API}?{qs}", {}, None, float(timeout))
+        rows = decode_transport_result(raw, f"Binance 1h Klines {sym}")
+        if not isinstance(rows, list) or len(rows) < 24:
+            return None
+        # 严格过滤已闭合 K 线 (close_ms <= end_ms)
+        closes: list[float] = []
+        for bar in rows:
+            if not isinstance(bar, (list, tuple)) or len(bar) < 7:
+                continue
+            close_ms = float(bar[6])
+            c_px = float(bar[4])
+            if close_ms <= float(end_ms) and math.isfinite(c_px) and c_px > 0.0:
+                closes.append(c_px)
+        if len(closes) < 24:
+            return None
+        # 严格截取目标窗口内最近 win_d * 24 根闭合 K 线
+        max_keep = win_d * 24 + 1
+        if len(closes) > max_keep:
+            closes = closes[-max_keep:]
+        rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes)) if closes[i - 1] > 0]
+        if len(rets) < 20:
+            return None
+        mean_r = sum(rets) / len(rets)
+        var_1h = sum((r - mean_r) ** 2 for r in rets) / max(1, len(rets) - 1)
+        rv_ann = math.sqrt(max(1e-9, var_1h) * 24.0 * 365.0)
+        rv_clamped = max(0.15, min(2.20, rv_ann))
+        if transport is None and now is None:
+            with _SURFACE_CACHE_LOCK:
+                _RV_CACHE[cache_key] = (now_mono, rv_clamped)
+        return rv_clamped
     except Exception:  # noqa: BLE001
         return None
 
@@ -260,58 +514,27 @@ def estimate_causal_realized_vol_7d(
     transport: TransportFn | None = None,
     now: datetime | None = None,
 ) -> float | None:
-    """严格因果计算近 7 日已闭合 1h K 线年化已实现波动率 RV_7d（绝不包含当前未收盘残缺 K 线）。"""
-    ccy = str(currency or "BTC").strip().upper()
-    sym = f"{ccy}USDT"
-    now_mono = time.monotonic()
-    if transport is None and cache_ttl_sec > 0:
-        with _SURFACE_CACHE_LOCK:
-            cached = _RV_CACHE.get(ccy)
-            if cached is not None and (now_mono - cached[0]) <= cache_ttl_sec:
-                return cached[1]
-
-    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    now_ms = ref_now.timestamp() * 1000.0
-    fn = transport or _BINANCE_RV_DEFAULT_TX
-    qs = urllib.parse.urlencode({"symbol": sym, "interval": "1h", "limit": 170})
-    try:
-        raw = fn("GET", f"{BINANCE_KLINES_API}?{qs}", {}, None, float(timeout))
-        rows = decode_transport_result(raw, f"Binance 1h Klines {sym}")
-        if not isinstance(rows, list) or len(rows) < 24:
-            return None
-        # 严格过滤已闭合 K 线 (close_ms <= now_ms)
-        closes: list[float] = []
-        for bar in rows:
-            if not isinstance(bar, (list, tuple)) or len(bar) < 7:
-                continue
-            close_ms = float(bar[6])
-            c_px = float(bar[4])
-            if close_ms <= now_ms and c_px > 0.0:
-                closes.append(c_px)
-        if len(closes) < 24:
-            return None
-        rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes)) if closes[i - 1] > 0]
-        if len(rets) < 20:
-            return None
-        mean_r = sum(rets) / len(rets)
-        var_1h = sum((r - mean_r) ** 2 for r in rets) / max(1, len(rets) - 1)
-        rv_ann = math.sqrt(max(1e-9, var_1h) * 24.0 * 365.0)
-        rv_clamped = max(0.15, min(2.20, rv_ann))
-        if transport is None:
-            with _SURFACE_CACHE_LOCK:
-                _RV_CACHE[ccy] = (now_mono, rv_clamped)
-        return rv_clamped
-    except Exception:  # noqa: BLE001
-        return None
+    """严格因果计算近 7 日已闭合 1h K 线年化已实现波动率 RV_7d（兼容包装，内部传 endTime）。"""
+    return estimate_causal_realized_vol(
+        currency,
+        window_days=7,
+        timeout=timeout,
+        cache_ttl_sec=cache_ttl_sec,
+        transport=transport,
+        now=now,
+    )
 
 
 def _normalize_deribit_surface(surface: dict[str, Any] | None) -> dict[str, Any]:
-    """统一规整 Deribit 期权曲面（兼容标准 expiries 列表或测试/外部扁平 points 列表，补齐缺失元字段）。"""
+    """统一规整 Deribit 期权曲面（缺失 t_yr/atm_iv 一律 Fail-Closed 跳过，严禁静默回退 0.04/0.55）。"""
     if not isinstance(surface, dict):
-        return {"spot_price": 0.0, "atm_iv": 0.55, "options_count": 0, "expiries": []}
+        return {"spot_price": 0.0, "forward_price": 0.0, "atm_iv": None, "options_count": 0, "expiries": []}
 
-    spot_fb = float(surface.get("spot_price") or surface.get("forward_price") or 0.0)
-    fwd_fb = float(surface.get("forward_price") or spot_fb or 0.0)
+    raw_spot = to_float(surface.get("spot_price"), 0.0)
+    raw_fwd = to_float(surface.get("forward_price"), 0.0)
+    spot_fb = raw_spot if (math.isfinite(raw_spot) and raw_spot > 0.0) else (raw_fwd if (math.isfinite(raw_fwd) and raw_fwd > 0.0) else 0.0)
+    fwd_fb = raw_fwd if (math.isfinite(raw_fwd) and raw_fwd > 0.0) else spot_fb
+
     raw_exps = surface.get("expiries")
     exps_out: list[dict[str, Any]] = []
 
@@ -319,8 +542,15 @@ def _normalize_deribit_surface(surface: dict[str, Any] | None) -> dict[str, Any]
         for exp in raw_exps:
             if not isinstance(exp, dict):
                 continue
-            t_yr = max(1e-4, float(exp.get("t_yr") or 0.04))
-            fwd_e = float(exp.get("forward_price") or fwd_fb)
+            raw_t = exp.get("t_yr")
+            if raw_t is None:
+                continue
+            t_yr = to_float(raw_t, -1.0)
+            if (not math.isfinite(t_yr)) or t_yr <= 0.0:
+                continue
+            fwd_e = to_float(exp.get("forward_price"), fwd_fb)
+            if (not math.isfinite(fwd_e)) or fwd_e <= 0.0:
+                continue
             by_k: dict[float, list[float]] = {}
             for pt in exp.get("points") or []:
                 if isinstance(pt, dict):
@@ -332,8 +562,8 @@ def _normalize_deribit_surface(surface: dict[str, Any] | None) -> dict[str, Any]
                     continue
                 if k_v is None or iv_v is None:
                     continue
-                kf, ivf = float(k_v), float(iv_v)
-                if kf > 0.0 and ivf > 0.0:
+                kf, ivf = to_float(k_v, -1.0), to_float(iv_v, -1.0)
+                if math.isfinite(kf) and math.isfinite(ivf) and kf > 0.0 and 0.05 <= ivf <= 3.0:
                     by_k.setdefault(kf, []).append(ivf)
             pts_sorted = sorted((k, sum(vs) / len(vs)) for k, vs in by_k.items())
             if pts_sorted:
@@ -350,41 +580,46 @@ def _normalize_deribit_surface(surface: dict[str, Any] | None) -> dict[str, Any]
             if isinstance(pt, dict):
                 k_v = pt.get("strike")
                 iv_v = pt.get("iv")
-                t_v = max(1e-4, float(pt.get("t_yr") or surface.get("t_yr") or 0.04))
+                raw_t = pt.get("t_yr") if pt.get("t_yr") is not None else surface.get("t_yr")
             elif isinstance(pt, (list, tuple)) and len(pt) >= 2:
                 k_v, iv_v = pt[0], pt[1]
-                t_v = max(1e-4, float(surface.get("t_yr") or 0.04))
+                raw_t = surface.get("t_yr")
             else:
                 continue
-            if k_v is None or iv_v is None:
+            if k_v is None or iv_v is None or raw_t is None:
                 continue
-            kf, ivf = float(k_v), float(iv_v)
-            if kf > 0.0 and ivf > 0.0:
-                buckets.setdefault(round(t_v, 6), {}).setdefault(kf, []).append(ivf)
-        for t_yr, by_k in sorted(buckets.items(), key=lambda kv: kv[0]):
-            pts_sorted = sorted((k, sum(vs) / len(vs)) for k, vs in by_k.items())
-            if pts_sorted:
-                exps_out.append({
-                    "t_yr": float(t_yr),
-                    "forward_price": fwd_fb,
-                    "points": pts_sorted,
-                })
+            t_v = to_float(raw_t, -1.0)
+            kf, ivf = to_float(k_v, -1.0), to_float(iv_v, -1.0)
+            if not (math.isfinite(t_v) and t_v > 0.0 and math.isfinite(kf) and kf > 0.0 and math.isfinite(ivf) and 0.05 <= ivf <= 3.0):
+                continue
+            buckets.setdefault(round(t_v, 6), {}).setdefault(kf, []).append(ivf)
+        if fwd_fb > 0.0:
+            for t_yr, by_k in sorted(buckets.items(), key=lambda kv: kv[0]):
+                pts_sorted = sorted((k, sum(vs) / len(vs)) for k, vs in by_k.items())
+                if pts_sorted:
+                    exps_out.append({
+                        "t_yr": float(t_yr),
+                        "forward_price": fwd_fb,
+                        "points": pts_sorted,
+                    })
 
     total_pts = sum(len(e.get("points") or []) for e in exps_out)
-    atm_iv = surface.get("atm_iv")
-    if atm_iv is None:
-        if exps_out and fwd_fb > 0.0:
-            ref_e = min(exps_out, key=lambda e: abs(float(e["t_yr"]) - 7.0 / 365.0))
-            atm_pt = min(ref_e["points"], key=lambda kv: abs(kv[0] - float(ref_e.get("forward_price") or fwd_fb)))
-            atm_iv = float(atm_pt[1])
-        else:
-            atm_iv = 0.55
+    raw_atm = surface.get("atm_iv")
+    atm_iv: float | None = None
+    if raw_atm is not None:
+        atm_f = to_float(raw_atm, -1.0)
+        if math.isfinite(atm_f) and 0.05 <= atm_f <= 3.0:
+            atm_iv = atm_f
+    if atm_iv is None and exps_out and fwd_fb > 0.0:
+        ref_e = min(exps_out, key=lambda e: abs(float(e["t_yr"]) - 7.0 / 365.0))
+        atm_pt = min(ref_e["points"], key=lambda kv: abs(kv[0] - float(ref_e.get("forward_price") or fwd_fb)))
+        atm_iv = float(atm_pt[1])
 
     return {
         **surface,
         "spot_price": spot_fb,
         "forward_price": fwd_fb,
-        "atm_iv": float(atm_iv),
+        "atm_iv": atm_iv,
         "options_count": int(surface.get("options_count") if surface.get("options_count") is not None else total_pts),
         "expiries": exps_out,
     }
@@ -446,47 +681,79 @@ def price_crypto_strike_from_surface(
     payoff_type: str,
     target_t_yr: float,
     vrp_ratio: float = 0.90,
+    spot_price: float | None = None,
+    monitoring_interval_hours: float = 1.0,
 ) -> dict[str, Any] | None:
-    """按 Breeden-Litzenberger 数字价差（欧式）或 GBM 反射原理（美式单触及）计算 P 测度公允概率。"""
-    iv_q, fwd = interpolate_surface_iv_and_forward(surface, strike_usd, target_t_yr)
-    if iv_q is None or fwd <= 0.0 or strike_usd <= 0.0 or target_t_yr <= 0.0:
+    """按 Breeden-Litzenberger 数字价差（欧式）或真实现货+漂移+BGK离散修正 GBM 反射（美式单触及）计算 P 测度公允概率。"""
+    norm_surf = _normalize_deribit_surface(surface)
+    if not norm_surf.get("expiries") or norm_surf.get("atm_iv") is None:
+        return None
+    if not (math.isfinite(float(strike_usd)) and math.isfinite(float(target_t_yr)) and math.isfinite(float(vrp_ratio))):
+        return None
+    iv_q, fwd = interpolate_surface_iv_and_forward(norm_surf, strike_usd, target_t_yr)
+    if iv_q is None or (not math.isfinite(iv_q)) or fwd <= 0.0 or strike_usd <= 0.0 or target_t_yr <= 0.0:
         return None
 
     vrp = max(0.78, min(1.02, float(vrp_ratio)))
-    iv_p = max(0.10, min(3.0, iv_q * vrp))
+    iv_p = max(0.05, min(3.0, iv_q * vrp))
     pt = str(payoff_type or "EURO_ABOVE").strip().upper()
 
+    spot = float(spot_price) if (spot_price is not None and math.isfinite(float(spot_price)) and float(spot_price) > 0.0) else float(norm_surf.get("spot_price") or 0.0)
+    if not (math.isfinite(spot) and spot > 0.0):
+        return None
+
+    r_minus_q = max(-1.5, min(1.5, math.log(fwd / spot) / max(1e-6, target_t_yr)))
+    bgk_eff_strike: float | None = None
+
     if pt in {"EURO_ABOVE", "EURO_BELOW"}:
-        # Breeden-Litzenberger 精确数字看涨价差：自动包含波动率微笑斜率 d(sigma)/dK * Vega
+        # Breeden-Litzenberger 精确数字看涨价差：自动包含波动率微笑斜率，并强制校验单调与凸性（防负密度）
         dk = max(1.0, strike_usd * 0.005)
         k_lo = max(1.0, strike_usd - dk)
         k_hi = strike_usd + dk
-        iv_lo_q, _ = interpolate_surface_iv_and_forward(surface, k_lo, target_t_yr)
-        iv_hi_q, _ = interpolate_surface_iv_and_forward(surface, k_hi, target_t_yr)
-        iv_lo_p = max(0.10, (iv_lo_q or iv_q) * vrp)
-        iv_hi_p = max(0.10, (iv_hi_q or iv_q) * vrp)
+        iv_lo_q, _ = interpolate_surface_iv_and_forward(norm_surf, k_lo, target_t_yr)
+        iv_hi_q, _ = interpolate_surface_iv_and_forward(norm_surf, k_hi, target_t_yr)
+        iv_lo_p = max(0.05, min(3.0, (iv_lo_q if iv_lo_q is not None else iv_q) * vrp))
+        iv_hi_p = max(0.05, min(3.0, (iv_hi_q if iv_hi_q is not None else iv_q) * vrp))
         c_lo = _black76_call_undiscounted(fwd, k_lo, iv_lo_p, target_t_yr)
+        c_mid = _black76_call_undiscounted(fwd, strike_usd, iv_p, target_t_yr)
         c_hi = _black76_call_undiscounted(fwd, k_hi, iv_hi_p, target_t_yr)
-        p_above = max(0.005, min(0.995, (c_lo - c_hi) / max(1e-9, k_hi - k_lo)))
+
+        # 单调性 & 蝶式凸性（Breeden-Litzenberger 非负概率密度）Fail-Closed 护栏
+        if c_lo < c_mid - 1e-9 or c_mid < c_hi - 1e-9:
+            return None
+        butterfly = c_lo - 2.0 * c_mid + c_hi
+        if butterfly < -1e-4 * max(1.0, dk):
+            return None
+        raw_p_above = (c_lo - c_hi) / max(1e-9, k_hi - k_lo)
+        if raw_p_above < -1e-6 or raw_p_above > 1.0 + 1e-6:
+            return None
+        p_above = max(0.005, min(0.995, raw_p_above))
         prob_yes = p_above if pt == "EURO_ABOVE" else (1.0 - p_above)
         method = "BREEDEN_LITZENBERGER_SMILE"
     else:
-        # 美式单触及障碍期权：GBM 反射原理闭式公式
+        # 美式单触及障碍期权：严格基于真实现货价 S_0 + 远期基差漂移 (r - q) + Broadie-Glasserman-Kou 离散监控修正
         is_up = pt == "TOUCH_UP"
-        if (is_up and fwd >= strike_usd) or ((not is_up) and fwd <= strike_usd):
+        if (is_up and spot >= strike_usd) or ((not is_up) and spot <= strike_usd):
             prob_yes = 0.995
+            bgk_eff_strike = strike_usd
         else:
+            mon_h = max(0.0, float(monitoring_interval_hours)) if math.isfinite(float(monitoring_interval_hours)) else 1.0
+            dt_yr = mon_h / (24.0 * 365.0)
+            bgk_shift = BGK_DISCRETE_MONITORING_BETA * iv_p * math.sqrt(dt_yr)
+            h_eff = strike_usd * math.exp(bgk_shift if is_up else -bgk_shift)
+            bgk_eff_strike = h_eff
+
             s = iv_p * math.sqrt(target_t_yr)
-            mu = -0.5 * iv_p * iv_p
-            b = math.log(strike_usd / fwd)
+            mu = r_minus_q - 0.5 * iv_p * iv_p
+            b = math.log(h_eff / spot)
             if is_up:
                 d1 = (-b + mu * target_t_yr) / max(1e-9, s)
                 d2 = (-b - mu * target_t_yr) / max(1e-9, s)
             else:
                 d1 = (b - mu * target_t_yr) / max(1e-9, s)
                 d2 = (b + mu * target_t_yr) / max(1e-9, s)
-            exponent = max(-40.0, min(40.0, 2.0 * mu * b / max(1e-9, iv_p * iv_p)))
-            raw_p = _norm_cdf(d1) + math.exp(exponent) * _norm_cdf(d2)
+            exponent = 2.0 * mu * b / max(1e-9, iv_p * iv_p)
+            raw_p = _norm_cdf(d1) + _scaled_norm_cdf(exponent, d2)
             prob_yes = max(0.005, min(0.995, raw_p))
         method = "GBM_REFLECTION_ONE_TOUCH"
 
@@ -496,7 +763,10 @@ def price_crypto_strike_from_surface(
         "iv_q_pct": round(iv_q * 100.0, 2),
         "iv_p_pct": round(iv_p * 100.0, 2),
         "vrp_ratio": round(vrp, 3),
+        "spot_price": round(spot, 2),
         "forward_price": round(fwd, 2),
+        "r_minus_q": round(r_minus_q, 4),
+        "bgk_effective_strike": round(bgk_eff_strike, 2) if bgk_eff_strike is not None else None,
         "pricing_method": method,
     }
 
@@ -517,21 +787,31 @@ def build_deribit_shadow_hedge(
     ccy = str(norm_surf.get("currency") or "BTC").strip().upper()
     default_step = 1000.0 if ccy == "BTC" else 50.0
     exps = list(norm_surf.get("expiries") or [])
+    if not exps or norm_surf.get("atm_iv") is None:
+        return {
+            "shadow_only": True,
+            "available": False,
+            "reason": "MISSING_DERIBIT_SURFACE",
+            "settlement_basis_risk": "UNKNOWN_SURFACE",
+            "poly_notional_usd": round(float(stake_usd), 2),
+        }
     k_lo_near = strike_usd - default_step
     k_hi_near = strike_usd + default_step
-    if exps:
-        ref_exp = min(exps, key=lambda e: abs(float(e.get("t_yr") or 0.0) - max(1e-4, float(target_t_yr))))
-        pts_k = sorted({float(k) for k, _ in (ref_exp.get("points") or [])})
-        below_ks = [k for k in pts_k if k < strike_usd]
-        above_ks = [k for k in pts_k if k > strike_usd]
-        if below_ks:
-            k_lo_near = below_ks[-1]
-        if above_ks:
-            k_hi_near = above_ks[0]
+    ref_exp = min(exps, key=lambda e: abs(float(e.get("t_yr") or 0.0) - max(1e-4, float(target_t_yr))))
+    pts_k = sorted({float(k) for k, _ in (ref_exp.get("points") or [])})
+    below_ks = [k for k in pts_k if k < strike_usd]
+    above_ks = [k for k in pts_k if k > strike_usd]
+    if below_ks:
+        k_lo_near = below_ks[-1]
+    if above_ks:
+        k_hi_near = above_ks[0]
+
+    atm_fb = float(norm_surf["atm_iv"])
 
     def _call_px(k_val: float) -> tuple[float, float]:
         iv_q, fwd = interpolate_surface_iv_and_forward(norm_surf, max(1.0, k_val), max(1e-4, float(target_t_yr)))
-        c_val = _black76_call_undiscounted(max(1.0, fwd), max(1.0, k_val), max(0.10, float(iv_q or 0.55)), max(1e-4, float(target_t_yr)))
+        eff_iv = max(0.05, min(3.0, float(iv_q if iv_q is not None else atm_fb)))
+        c_val = _black76_call_undiscounted(max(1.0, fwd), max(1.0, k_val), eff_iv, max(1e-4, float(target_t_yr)))
         return c_val, max(1.0, fwd)
 
     c_lo, fwd_px = _call_px(k_lo_near)
@@ -602,9 +882,28 @@ def scan_deribit_crypto_strike_opportunities(
     pclient = client or PolymarketClient(timeout=10.0)
     errors: list[str] = []
 
-    # 1) 构建 BTC / ETH 期权曲面与因果 VRP 校准比
+    # 1) 构建 BTC / ETH 期权曲面与期限匹配因果 VRP 校准比（缺失 expiries/atm_iv 一律 Fail-Closed 跳过）
     surfaces: dict[str, dict[str, Any]] = {}
     vrp_ratios: dict[str, float] = {}
+    vrp_tenor_cache: dict[tuple[str, int], float] = {}
+
+    def _get_tenor_vrp(ccy_code: str, win_days: int) -> float:
+        key = (ccy_code, win_days)
+        if key in vrp_tenor_cache:
+            return vrp_tenor_cache[key]
+        surf_c = surfaces[ccy_code]
+        t_win = float(win_days) / 365.0
+        spot_c = float(surf_c.get("spot_price") or surf_c.get("forward_price") or 0.0)
+        iv_tenor, _ = interpolate_surface_iv_and_forward(surf_c, max(1.0, spot_c), t_win)
+        ref_iv = iv_tenor if (iv_tenor is not None and iv_tenor > 0.05) else surf_c.get("atm_iv")
+        rv_val = estimate_causal_realized_vol(ccy_code, window_days=win_days, transport=kline_transport, now=ref_now)
+        if rv_val is not None and ref_iv is not None and float(ref_iv) > 0.05:
+            ratio = round(max(0.78, min(1.02, rv_val / float(ref_iv))), 3)
+        else:
+            ratio = 0.90
+        vrp_tenor_cache[key] = ratio
+        return ratio
+
     for ccy in ("BTC", "ETH"):
         if surfaces_override is not None:
             surf = surfaces_override.get(ccy)
@@ -614,13 +913,11 @@ def scan_deribit_crypto_strike_opportunities(
             errors.append(f"Deribit {ccy} 期权曲面暂不可用")
             continue
         surf = _normalize_deribit_surface(surf)
+        if not surf.get("expiries") or surf.get("atm_iv") is None or float(surf.get("spot_price") or 0.0) <= 0.0:
+            errors.append(f"Deribit {ccy} 期权曲面缺少有效期限/ATM IV（Fail-Closed 已跳过）")
+            continue
         surfaces[ccy] = surf
-        rv_7d = estimate_causal_realized_vol_7d(ccy, transport=kline_transport, now=ref_now)
-        atm_iv = float(surf.get("atm_iv") or 0.55)
-        if rv_7d is not None and atm_iv > 0.05:
-            vrp_ratios[ccy] = round(max(0.78, min(1.02, rv_7d / atm_iv)), 3)
-        else:
-            vrp_ratios[ccy] = 0.90
+        vrp_ratios[ccy] = _get_tenor_vrp(ccy, 7)
 
     if not surfaces:
         out_empty = {
@@ -737,12 +1034,14 @@ def scan_deribit_crypto_strike_opportunities(
                 depth_ok_n = False
 
         ccy = sem["asset"]
+        vrp_win_days = _select_vrp_window_days(rem_days)
+        vrp_eff = _get_tenor_vrp(ccy, vrp_win_days)
         priced = price_crypto_strike_from_surface(
             surface=surfaces[ccy],
             strike_usd=sem["strike_usd"],
             payoff_type=sem["payoff_type"],
             target_t_yr=rem_days / 365.0,
-            vrp_ratio=vrp_ratios.get(ccy, 0.90),
+            vrp_ratio=vrp_eff,
         )
         if priced is None:
             continue
@@ -753,8 +1052,8 @@ def scan_deribit_crypto_strike_opportunities(
         cal_no = round(1.0 - cal_yes, 4)
 
         fees_enabled = bool(mk.get("feesEnabled", True))
-        fee_y = polymarket_dynamic_taker_fee(vwap_y) if fees_enabled else 0.0
-        fee_n = polymarket_dynamic_taker_fee(vwap_n) if fees_enabled else 0.0
+        fee_y = compute_polymarket_taker_fee_rate(vwap_y) if fees_enabled else 0.0
+        fee_n = compute_polymarket_taker_fee_rate(vwap_n) if fees_enabled else 0.0
 
         edge_y = (cal_yes - vwap_y - fee_y) * 100.0 if depth_ok_y else -99.0
         edge_n = (cal_no - vwap_n - fee_n) * 100.0 if depth_ok_n else -99.0
@@ -829,10 +1128,12 @@ def scan_deribit_crypto_strike_opportunities(
             "strike_usd": sem["strike_usd"],
             "end_date": sem["end_dt"].isoformat(timespec="seconds"),
             "expiry_days": round(rem_days, 2),
+            "spot_price": priced["spot_price"],
             "forward_price": priced["forward_price"],
             "deribit_iv_q_pct": priced["iv_q_pct"],
             "deribit_iv_p_pct": priced["iv_p_pct"],
             "vrp_ratio": priced["vrp_ratio"],
+            "vrp_window_days": vrp_win_days,
             "pricing_method": priced["pricing_method"],
             "deribit_prob_yes": p_deribit_yes,
             "market_prob_yes": round(m_yes, 4),
@@ -849,6 +1150,10 @@ def scan_deribit_crypto_strike_opportunities(
             "liquidity_usd": round(to_float(mk.get("liquidityNum", mk.get("liquidity")), 0.0), 2),
             "clob_token_yes": tok_y,
             "clob_token_no": tok_n,
+            "clob_bids_yes": list((bk_y or {}).get("bids") or [])[:5] if isinstance(bk_y, dict) else [],
+            "clob_asks_yes": list((bk_y or {}).get("asks") or [])[:5] if isinstance(bk_y, dict) else [],
+            "clob_bids_no": list((bk_n or {}).get("bids") or [])[:5] if isinstance(bk_n, dict) else [],
+            "clob_asks_no": list((bk_n or {}).get("asks") or [])[:5] if isinstance(bk_n, dict) else [],
             "rule_risk_tier": rule_audit["tier"],
             "net_apy_pct": hurdle["net_apy_pct"],
             "excess_apy_pct": hurdle["excess_apy_pct"],
@@ -865,7 +1170,9 @@ def scan_deribit_crypto_strike_opportunities(
         "surfaces": {
             ccy: {
                 "spot_price": float(s.get("spot_price") or 0.0),
-                "atm_iv_pct": round(float(s.get("atm_iv") or 0.55) * 100.0, 2),
+                "forward_price": float(s.get("forward_price") or 0.0),
+                "spot_source": str(s.get("spot_source") or ""),
+                "atm_iv_pct": round(float(s["atm_iv"]) * 100.0, 2),
                 "vrp_ratio": vrp_ratios.get(ccy, 0.90),
                 "options_count": int(s.get("options_count") or 0),
                 "expiries_count": len(s.get("expiries") or []),
@@ -873,6 +1180,10 @@ def scan_deribit_crypto_strike_opportunities(
             for ccy, s in surfaces.items()
         },
         "vrp_ratios": vrp_ratios,
+        "vrp_ratios_by_tenor": {
+            ccy: {f"{w}d": vrp_tenor_cache[(ccy, w)] for (c, w) in sorted(vrp_tenor_cache) if c == ccy}
+            for ccy in surfaces
+        },
         "matched_count": len(rows),
         "actionable_count": len(actionable),
         "rows": rows,

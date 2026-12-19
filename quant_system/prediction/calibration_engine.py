@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import random
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,11 @@ from quant_system.prediction.crypto_short_pricer import (
     compute_student_t_jump_up_probability,
     estimate_parkinson_ewma_vol,
     fetch_binance_1m_klines,
+)
+from quant_system.prediction.prediction_ledger import (
+    DIRECTIONAL_PILLARS,
+    NON_DIRECTIONAL_PILLARS,
+    infer_record_pillar,
 )
 
 
@@ -68,34 +74,89 @@ def _binary_log_loss(prob: float, outcome: float) -> float:
     return -(y * math.log(p) + (1.0 - y) * math.log(1.0 - p))
 
 
-def fit_online_temperature_and_pooling(
+def _extract_causal_pillar_rows(
     ledger_state: dict[str, Any] | None,
     *,
     as_of_utc: datetime | str | None = None,
-) -> dict[str, Any]:
-    """零未来函数在线一维对数几率校准：按 brier_available_utc<=as_of_utc 过滤，并在 raw vs mid 上拟合唯一 kappa。"""
+    strategy_pillar: str | None = None,
+) -> tuple[list[dict[str, Any]], str, dict[str, int]]:
+    """严格按 brier_available_utc 因果排序并按 strategy_pillar 物理隔离，绝不混洗 5m/Deribit/LLM。"""
     as_of_dt = _parse_iso_dt(as_of_utc)
     settled = list((ledger_state or {}).get("settled") or [])
-    brier_rows: list[dict[str, Any]] = []
-    for s in settled:
+    req_pillar = str(strategy_pillar or "").strip().upper()
+
+    valid_rows: list[tuple[datetime, int, str, dict[str, Any]]] = []
+    min_dt = datetime.min.replace(tzinfo=timezone.utc)
+    for idx, s in enumerate(settled):
         if not isinstance(s, dict):
             continue
         if s.get("model_brier") is None or s.get("market_brier") is None:
             continue
+        avail_dt = _row_brier_available_dt(s)
         if as_of_dt is not None:
-            avail_dt = _row_brier_available_dt(s)
             if avail_dt is None or avail_dt > as_of_dt:
                 continue
-        brier_rows.append(s)
+        pillar = infer_record_pillar(s)
+        valid_rows.append((avail_dt or min_dt, idx, pillar, s))
 
-    if as_of_dt is not None:
-        brier_rows.sort(key=lambda r: (_row_brier_available_dt(r) or datetime.min.replace(tzinfo=timezone.utc)))
+    # 无论 as_of_utc 是否为 None，均严格按 brier_available_utc 因果升序排序
+    valid_rows.sort(key=lambda item: (item[0], item[1]))
+
+    by_pillar: dict[str, list[dict[str, Any]]] = {}
+    for _, _, pillar, rec in valid_rows:
+        by_pillar.setdefault(pillar, []).append(rec)
+
+    per_pillar_counts = {p: len(rs) for p, rs in by_pillar.items()}
+
+    if req_pillar:
+        return list(by_pillar.get(req_pillar) or []), req_pillar, per_pillar_counts
+
+    if not by_pillar:
+        return [], "UNSPECIFIED", {}
+
+    # 默认按方向性支柱隔离：排除 TAIL_CARRY/COMB_ARB 等非方向性支柱，若存在多支柱则绝不混洗
+    dir_pillars = [p for p in by_pillar if p not in NON_DIRECTIONAL_PILLARS]
+    cand_pillars = dir_pillars if dir_pillars else list(by_pillar.keys())
+    if len(cand_pillars) == 1:
+        active_pillar = cand_pillars[0]
+    else:
+        # 优先选取最新一条可观测记录所属支柱；若时间相同则优先 DERIBIT_SURFACE，其次样本数最多者
+        latest_dt_by_p: dict[str, datetime] = {}
+        for avail_dt, _, pillar, _ in valid_rows:
+            if pillar in cand_pillars:
+                latest_dt_by_p[pillar] = avail_dt
+        active_pillar = max(
+            cand_pillars,
+            key=lambda p: (
+                latest_dt_by_p.get(p, min_dt),
+                1 if p == "DERIBIT_SURFACE" else 0,
+                len(by_pillar[p]),
+            ),
+        )
+    return list(by_pillar[active_pillar]), active_pillar, per_pillar_counts
+
+
+def fit_online_temperature_and_pooling(
+    ledger_state: dict[str, Any] | None,
+    *,
+    as_of_utc: datetime | str | None = None,
+    strategy_pillar: str | None = None,
+) -> dict[str, Any]:
+    """零未来函数在线一维对数几率校准：按 strategy_pillar 严格隔离且无条件按 brier_available_utc 因果排序。"""
+    brier_rows, active_pillar, per_pillar_counts = _extract_causal_pillar_rows(
+        ledger_state,
+        as_of_utc=as_of_utc,
+        strategy_pillar=strategy_pillar,
+    )
 
     sample = brier_rows[-60:]
     n = len(sample)
     if n < 12:
         return {
             "fitted": False,
+            "strategy_pillar": active_pillar,
+            "isolated_by_pillar": True,
+            "per_pillar_counts": per_pillar_counts,
             "sample_count": n,
             "kappa": 0.70,
             "temperature": 1.07,
@@ -147,6 +208,9 @@ def fit_online_temperature_and_pooling(
     compat_temp = round(compat_pool / best_k, 2)
     return {
         "fitted": True,
+        "strategy_pillar": active_pillar,
+        "isolated_by_pillar": True,
+        "per_pillar_counts": per_pillar_counts,
         "sample_count": n,
         "kappa": round(best_k, 2),
         "temperature": compat_temp,
@@ -161,23 +225,20 @@ def compute_online_brier_guard(
     ledger_state: dict[str, Any] | None,
     *,
     as_of_utc: datetime | str | None = None,
+    strategy_pillar: str | None = None,
 ) -> dict[str, Any]:
-    """根据已到期结算样本的 Brier 技能分（BSS）计算在线自适应风控参数（凯利缩仓乘数 & Edge 门槛惩罚）。"""
-    as_of_dt = _parse_iso_dt(as_of_utc)
-    settled = list((ledger_state or {}).get("settled") or [])
-    brier_rows: list[dict[str, Any]] = []
-    for s in settled:
-        if not isinstance(s, dict):
-            continue
-        if s.get("model_brier") is None or s.get("market_brier") is None:
-            continue
-        if as_of_dt is not None:
-            avail_dt = _row_brier_available_dt(s)
-            if avail_dt is None or avail_dt > as_of_dt:
-                continue
-        brier_rows.append(s)
+    """根据已到期结算样本的 Brier 技能分（BSS）计算按支柱隔离的在线自适应风控参数与自动熔断门禁。"""
+    brier_rows, active_pillar, per_pillar_counts = _extract_causal_pillar_rows(
+        ledger_state,
+        as_of_utc=as_of_utc,
+        strategy_pillar=strategy_pillar,
+    )
     n_total = len(brier_rows)
-    online_cal = fit_online_temperature_and_pooling(ledger_state, as_of_utc=as_of_utc)
+    online_cal = fit_online_temperature_and_pooling(
+        ledger_state,
+        as_of_utc=as_of_utc,
+        strategy_pillar=active_pillar if active_pillar != "UNSPECIFIED" else strategy_pillar,
+    )
 
     # 构造 5 档概率分桶（面向真实在线样本）
     buckets_acc: list[dict[str, float]] = [
@@ -207,6 +268,10 @@ def compute_online_brier_guard(
         return {
             "status": "WARMUP",
             "status_label": "冷启动积累样本中 (<10笔)",
+            "strategy_pillar": active_pillar,
+            "isolated_by_pillar": True,
+            "per_pillar_counts": per_pillar_counts,
+            "circuit_breaker_tripped": False,
             "sample_count": 0,
             "recent_window": 0,
             "model_brier": None,
@@ -232,6 +297,11 @@ def compute_online_brier_guard(
         label = f"样本校准积累中 ({n_total}/10 笔 · 当前 BSS {bss:+.3f})"
         kelly_mult = 1.0
         edge_pen = 0.0
+    elif n_total >= 20 and bss <= -0.10:
+        status = "CIRCUIT_BREAKER_HALT"
+        label = f"模型严重劣化自动熔断停机 (n={n_total}, BSS {bss:+.3f} <= -0.10) · 强制 0.0× 凯利"
+        kelly_mult = 0.0
+        edge_pen = 99.0
     elif bss < -0.05:
         status = "DEFENSIVE_THROTTLE"
         label = f"模型落后市场基线 (BSS {bss:+.3f}) · 已自动缩仓 0.5× 并抬升门槛 +2.5%"
@@ -272,6 +342,10 @@ def compute_online_brier_guard(
     return {
         "status": status,
         "status_label": label,
+        "strategy_pillar": active_pillar,
+        "isolated_by_pillar": True,
+        "per_pillar_counts": per_pillar_counts,
+        "circuit_breaker_tripped": bool(kelly_mult == 0.0),
         "sample_count": n_total,
         "recent_window": len(recent),
         "model_brier": round(rec_mb, 4),
@@ -285,6 +359,143 @@ def compute_online_brier_guard(
         "calibrated_brier_est": online_cal["calibrated_brier"],
         "symbol_stats": sym_list,
         "buckets": buckets,
+    }
+
+
+def _record_cluster_key(rec: dict[str, Any], idx: int) -> str:
+    """提取配对 Brier 检验的事件簇 / 日期簇键，阻止同日高相关连单被误当作独立样本。"""
+    for k in ("event_cluster", "event_id", "cluster_id"):
+        val = str(rec.get(k) or "").strip()
+        if val:
+            return f"event:{val}"
+    dt = _row_brier_available_dt(rec) or _parse_iso_dt(rec.get("end_date"))
+    if dt is not None:
+        return f"day:{dt.strftime('%Y-%m-%d')}"
+    return f"row:{idx}"
+
+
+def compute_paired_skill_significance(
+    rows: list[dict[str, Any]],
+    *,
+    n_boot: int = 400,
+    seed: int = 42,
+    strategy_pillar: str | None = None,
+    min_clusters: int = 5,
+) -> dict[str, Any]:
+    """按日/事件簇 Block Bootstrap 配对 Brier 显著性检验（并彻底修复 std_d < 1e-12 误赋 p=0.0 漏洞）。"""
+    req_pillar = str(strategy_pillar or "").strip().upper()
+    dir_rows: list[dict[str, Any]] = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("model_brier") is None or r.get("market_brier") is None:
+            continue
+        pillar = infer_record_pillar(r)
+        if req_pillar:
+            if pillar != req_pillar:
+                continue
+        elif pillar not in DIRECTIONAL_PILLARS:
+            continue
+        dir_rows.append(r)
+
+    n = len(dir_rows)
+    if n == 0:
+        return {
+            "n": 0,
+            "n_clusters": 0,
+            "bootstrap_mode": "CLUSTER_BLOCK",
+            "strategy_pillar": req_pillar or "ALL_DIRECTIONAL",
+            "mean_diff": None,
+            "ll_mean_diff": None,
+            "ci95_low": None,
+            "ci95_high": None,
+            "p_value": 1.0,
+            "significant_outperform": False,
+            "degenerate_zero_variance": False,
+            "required_n_est": 250,
+            "model_brier_mean": None,
+            "market_brier_mean": None,
+        }
+
+    diffs = [float(r["model_brier"]) - float(r["market_brier"]) for r in dir_rows]
+    b_m = sum(float(r["model_brier"]) for r in dir_rows) / n
+    b_mkt = sum(float(r["market_brier"]) for r in dir_rows) / n
+    mean_d = sum(diffs) / n
+    var_d = sum((d - mean_d) ** 2 for d in diffs) / max(1, n - 1) if n > 1 else 0.0
+    std_d = math.sqrt(max(0.0, var_d))
+
+    # 按日/事件簇聚簇
+    cluster_map: dict[str, list[float]] = {}
+    for idx, (rec, d_val) in enumerate(zip(dir_rows, diffs)):
+        ck = _record_cluster_key(rec, idx)
+        cluster_map.setdefault(ck, []).append(d_val)
+    clusters = list(cluster_map.values())
+    n_clusters = len(clusters)
+    cluster_means = [sum(c) / len(c) for c in clusters]
+    c_mean = sum(cluster_means) / max(1, n_clusters)
+    c_var = sum((m - c_mean) ** 2 for m in cluster_means) / max(1, n_clusters - 1) if n_clusters > 1 else 0.0
+    cluster_std = math.sqrt(max(0.0, c_var))
+
+    ll_diffs: list[float] = []
+    for r in dir_rows:
+        exp_won = r.get("expiry_outcome_won") if "expiry_outcome_won" in r else r.get("outcome_won")
+        if exp_won is None or r.get("calibrated_prob_side") is None:
+            continue
+        p_m = max(0.01, min(0.99, float(r["calibrated_prob_side"])))
+        p_k = max(0.01, min(0.99, float(r.get("mid_market_prob_side") or r.get("entry_prob") or 0.5)))
+        y = 1.0 if bool(exp_won) else 0.0
+        ll_m = -(y * math.log(p_m) + (1.0 - y) * math.log(1.0 - p_m))
+        ll_k = -(y * math.log(p_k) + (1.0 - y) * math.log(1.0 - p_k))
+        ll_diffs.append(ll_m - ll_k)
+    ll_mean_diff = round(sum(ll_diffs) / len(ll_diffs), 4) if ll_diffs else None
+
+    min_c_req = max(2, int(min_clusters))
+    degenerate_zero_var = bool(std_d < 1e-12 or cluster_std < 1e-12)
+    if degenerate_zero_var or n_clusters < min_c_req:
+        # Fail-Closed：零方差退化样本或独立日/事件簇不足时严禁误赋 p=0.0！
+        ci_low = mean_d
+        ci_high = max(mean_d, 0.0)
+        p_val = 1.0
+        significant = False
+    else:
+        rng = random.Random(seed)
+        boots: list[float] = []
+        iters = max(100, int(n_boot))
+        for _ in range(iters):
+            s_num = 0.0
+            s_den = 0
+            for _ in range(n_clusters):
+                blk = clusters[rng.randrange(n_clusters)]
+                s_num += sum(blk)
+                s_den += len(blk)
+            boots.append(s_num / max(1, s_den))
+        boots.sort()
+        lo_idx = max(0, min(iters - 1, int(0.025 * iters)))
+        hi_idx = max(0, min(iters - 1, int(0.975 * iters)))
+        ci_low = boots[lo_idx]
+        ci_high = boots[hi_idx]
+        p_val = sum(1 for x in boots if x >= 0.0) / float(iters)
+        significant = bool(n >= 10 and n_clusters >= min_c_req and ci_high < 0.0 and p_val < 0.05)
+
+    std_eff = max(std_d, cluster_std) if (n >= 5 and max(std_d, cluster_std) > 1e-6) else 0.18
+    delta_eff = max(abs(mean_d), 0.005)
+    required_n_est = int(max(30, min(50_000, math.ceil(6.18 * (std_eff ** 2) / (delta_eff ** 2)))))
+
+    return {
+        "n": n,
+        "n_clusters": n_clusters,
+        "bootstrap_mode": "CLUSTER_BLOCK",
+        "strategy_pillar": req_pillar or "ALL_DIRECTIONAL",
+        "mean_diff": round(mean_d, 4),
+        "ll_mean_diff": ll_mean_diff,
+        "ci95_low": round(ci_low, 4),
+        "ci95_high": round(ci_high, 4),
+        "p_value": round(p_val, 4),
+        "significant_outperform": significant,
+        "degenerate_zero_variance": degenerate_zero_var,
+        "required_n_est": required_n_est,
+        "model_brier_mean": round(b_m, 4),
+        "market_brier_mean": round(b_mkt, 4),
     }
 
 
@@ -389,7 +600,7 @@ def run_crypto_5m_walkforward_backtest(
     from quant_system.research_os.overfit_metrics import compute_deflated_sharpe_ratio
     from quant_system.prediction.superforecaster import (
         binary_fractional_kelly,
-        polymarket_dynamic_taker_fee_prob,
+        compute_polymarket_taker_fee_rate,
     )
 
     sym = str(symbol or "BTCUSDT").strip().upper()
@@ -566,11 +777,11 @@ def run_crypto_5m_walkforward_backtest(
             tb["m_b"] += bm
             tb["t_hit"] += 1 if ((p_t >= 0.5 and outcome_up == 1.0) or (p_t < 0.5 and outcome_up == 0.0)) else 0
 
-            # 扣真实半点差 + Polymarket 官方动态 Taker 手续费
+            # 扣真实半点差 + Polymarket 官方统一动态 Taker 手续费
             ask_up = min(0.95, p_mkt + half_spread)
             ask_dn = min(0.95, (1.0 - p_mkt) + half_spread)
-            fee_up = polymarket_dynamic_taker_fee_prob(ask_up)
-            fee_dn = polymarket_dynamic_taker_fee_prob(ask_dn)
+            fee_up = compute_polymarket_taker_fee_rate(ask_up)
+            fee_dn = compute_polymarket_taker_fee_rate(ask_dn)
             eff_up = min(0.97, ask_up + fee_up)
             eff_dn = min(0.97, ask_dn + fee_dn)
             cal_up = p_t

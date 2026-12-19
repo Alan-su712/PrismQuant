@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -539,10 +540,24 @@ def audit_market_clause_with_llm(
     return result
 
 
+POLYMARKET_TAKER_FEE_COEFF: float = 0.0625
+
+
+def compute_polymarket_taker_fee_rate(prob: float) -> float:
+    """Polymarket 权威动态 Taker 费率公式：0.0625 * p * (1 - p)（50c 峰值 1.5625%，p 钳制至 [0.0, 1.0]）。"""
+    try:
+        raw = float(prob)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(raw):
+        return 0.0
+    p = max(0.0, min(1.0, raw))
+    return round(POLYMARKET_TAKER_FEE_COEFF * p * (1.0 - p), 6)
+
+
 def polymarket_dynamic_taker_fee_prob(price_prob: float) -> float:
-    """Polymarket 5m/15m 加密快盘动态 Taker 费率模型：50/50 附近最高 (~0.50%)，高确定性区间显著降低。"""
-    p = max(0.01, min(0.99, float(price_prob)))
-    return round(0.02 * p * (1.0 - p), 5)
+    """兼容别名：统一委托权威 Polymarket 动态 Taker 费率公式 compute_polymarket_taker_fee_rate。"""
+    return compute_polymarket_taker_fee_rate(price_prob)
 
 
 def evaluate_three_judge_jury(
@@ -844,6 +859,7 @@ def evaluate_prediction_market(
         runtime_config_path=runtime_config_path,
         secrets_path=secrets_path,
     )
+    offline_no_llm = False
     if short_priced is not None:
         from quant_system.prediction.crypto_short_pricer import apply_online_bayesian_calibration
 
@@ -900,27 +916,41 @@ def evaluate_prediction_market(
             "cross_breadth": cross_breadth or {},
         }
     else:
-        blind_p0, prior_note = _deterministic_blind_prior(market)
         question_zh = fallback_q_zh
         summary_zh = fallback_sum_zh
-        is_multi = bool(market.get("is_multi_outcome"))
-        longshot_correction = 0.0
-        if m_yes <= 0.18:
-            longshot_correction = -0.02
-        elif m_yes >= 0.80:
-            longshot_correction = -0.04
-        # 多候选人盘更加尊重市场隐含共识，避免离线规则产生系统性高估
-        w_prior = 0.25 if is_multi else 0.45
-        calibrated_yes = round(max(0.02, min(0.98, w_prior * blind_p0 + (1.0 - w_prior) * m_yes + longshot_correction)), 4)
-        pro_case = prior_note
-        con_case = f"市场隐含概率 {m_yes*100:.1f}% · 价差摩擦 {spread*100:.1f}%"
-        model_src = "BAYES_QUANT_ONLY"
+        llm_res = (
+            _llm_superforecast_blind(
+                market,
+                runtime_config_path=runtime_config_path,
+                secrets_path=secrets_path,
+            )
+            if use_llm
+            else None
+        )
+        if isinstance(llm_res, dict) and llm_res.get("calibrated_prob_yes") is not None:
+            blind_p0 = round(max(0.02, min(0.98, float(llm_res["calibrated_prob_yes"]))), 4)
+            is_multi = bool(market.get("is_multi_outcome"))
+            w_prior = 0.25 if is_multi else 0.45
+            calibrated_yes = round(max(0.02, min(0.98, w_prior * blind_p0 + (1.0 - w_prior) * m_yes)), 4)
+            question_zh = str(llm_res.get("question_zh") or fallback_q_zh)
+            summary_zh = str(llm_res.get("summary_zh") or fallback_sum_zh)
+            pro_case = str(llm_res.get("pro_case") or "LLM 盲测正方证据")
+            con_case = str(llm_res.get("con_case") or f"市场隐含概率 {m_yes*100:.1f}% · 价差摩擦 {spread*100:.1f}%")
+            model_src = "LLM_BLIND_DEBATE"
+        else:
+            # 离线无 LLM 时严禁用硬编码关键词先验以 45% 权重强行拉偏市场价：严格锚定市场隐含概率，零 Edge、不可执行
+            offline_no_llm = True
+            blind_p0 = round(max(0.01, min(0.99, m_yes)), 4)
+            calibrated_yes = blind_p0
+            pro_case = "离线无 LLM：锚定市场隐含概率基线（零主观偏置）"
+            con_case = f"市场隐含概率 {m_yes*100:.1f}% · 价差摩擦 {spread*100:.1f}%（离线仅观察）"
+            model_src = "MARKET_BASELINE_NO_LLM"
 
     calibrated_no = round(1.0 - calibrated_yes, 4)
 
     is_short_mk = bool(market.get("is_crypto_short") and short_priced is not None)
-    fee_yes = polymarket_dynamic_taker_fee_prob(vwap_yes if book_source == "CLOB_L2" else m_yes) if is_short_mk else 0.0
-    fee_no = polymarket_dynamic_taker_fee_prob(vwap_no if book_source == "CLOB_L2" else m_no) if is_short_mk else 0.0
+    fee_yes = compute_polymarket_taker_fee_rate(vwap_yes if book_source == "CLOB_L2" else m_yes) if is_short_mk else 0.0
+    fee_no = compute_polymarket_taker_fee_rate(vwap_no if book_source == "CLOB_L2" else m_no) if is_short_mk else 0.0
 
     if book_source == "CLOB_L2":
         # CLOB_L2 模式下直接使用真实吃单 VWAP 成本 + 动态 Taker 费率
@@ -1022,6 +1052,11 @@ def evaluate_prediction_market(
         flags_s = ",".join(str(x) for x in (clause_audit.get("reasons") or clause_audit.get("ambiguity_flags") or [])[:3])
         con_case = f"[条款风控拦截 {audit_tier}] {flags_s or '预言机裁决风险'}"
 
+    if offline_no_llm:
+        action = "PASS"
+        chosen_edge_pct = 0.0
+        kelly_w = 0.0
+
     suggested_stake_usd = round(max(0.0, float(bankroll_usd)) * kelly_w, 2)
     return {
         **market,
@@ -1036,8 +1071,10 @@ def evaluate_prediction_market(
         "raw_model_prob_no": round(1.0 - blind_p0, 4),
         "calibrated_prob_yes": calibrated_yes,
         "calibrated_prob_no": calibrated_no,
+        "edge": round(chosen_edge_pct / 100.0, 6),
         "net_edge_pct": chosen_edge_pct,
         "action": action,
+        "actionable": bool(action != "PASS"),
         "entry_price_prob": round(entry_prob, 4),
         "kelly_weight_pct": round(kelly_w * 100.0, 2),
         "suggested_stake_usd": suggested_stake_usd,

@@ -55,74 +55,78 @@ from quant_system.research_os.service import (
     run_warehouse_sync_service,
 )
 
-RESEARCH_OS_GET_PATHS: frozenset[str] = frozenset({
-    "/api/research/overview",
-    "/api/research/dispatcher/status",
-    "/api/research/dispatcher/asymmetric",
-    "/api/research/shadow/status",
-    "/api/research/shadow/live-candidates",
-    "/api/research/saved-runs",
-    "/api/research/warehouse/status",
-    "/api/research/hypotheses",
-    "/api/research/multi-pod/blueprint",
-    "/api/research/altdata/status",
-    "/api/research/paper-drift/dual",
-    "/api/research/route-a/alpha-board",
-    "/api/research/route-b/execution-alpha",
-})
+RESEARCH_OS_GET_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/research/overview",
+        "/api/research/dispatcher/status",
+        "/api/research/dispatcher/asymmetric",
+        "/api/research/shadow/status",
+        "/api/research/shadow/live-candidates",
+        "/api/research/saved-runs",
+        "/api/research/warehouse/status",
+        "/api/research/hypotheses",
+        "/api/research/multi-pod/blueprint",
+        "/api/research/altdata/status",
+        "/api/research/paper-drift/dual",
+        "/api/research/route-a/alpha-board",
+        "/api/research/route-b/execution-alpha",
+    }
+)
 
-RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset({
-    "/api/research/dispatcher/run-now",
-    "/api/research/dispatcher/config",
-    "/api/research/dispatcher/factor-action",
-    "/api/research/shadow/deploy",
-    "/api/research/shadow/deploy-factor",
-    "/api/research/shadow/promote-candidate",
-    "/api/research/shadow/parity-audit",
-    "/api/research/shadow/step",
-    "/api/research/shadow/toggle",
-    "/api/research/shadow/reset",
-    "/api/research/warehouse/sync",
-    "/api/research/warehouse/maintain",
-    "/api/research/cross-sectional",
-    "/api/research/cta/run",
-    "/api/research/cta/cross-market",
-    "/api/research/llm/diagnose",
-    "/api/research/footprint",
-    "/api/research/features",
-    "/api/research/factor/evaluate",
-    "/api/research/factor/tree-eval",
-    "/api/research/factor/correlation",
-    "/api/research/factor/save",
-    "/api/research/factor/delete",
-    "/api/research/regime",
-    "/api/research/simulate",
-    "/api/research/hypotheses/run",
-    "/api/research/hypotheses/promote",
-    "/api/research/route-a/live-scan",
-    "/api/research/route-b/execution-alpha/refresh",
-    "/api/research/route-b/execution-alpha/simulate",
-})
+RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/research/dispatcher/run-now",
+        "/api/research/dispatcher/config",
+        "/api/research/dispatcher/factor-action",
+        "/api/research/shadow/deploy",
+        "/api/research/shadow/deploy-factor",
+        "/api/research/shadow/promote-candidate",
+        "/api/research/shadow/decide-candidate",
+        "/api/research/shadow/parity-audit",
+        "/api/research/shadow/step",
+        "/api/research/shadow/toggle",
+        "/api/research/shadow/reset",
+        "/api/research/warehouse/sync",
+        "/api/research/warehouse/maintain",
+        "/api/research/cross-sectional",
+        "/api/research/cta/run",
+        "/api/research/cta/cross-market",
+        "/api/research/llm/diagnose",
+        "/api/research/footprint",
+        "/api/research/features",
+        "/api/research/factor/evaluate",
+        "/api/research/factor/tree-eval",
+        "/api/research/factor/correlation",
+        "/api/research/factor/save",
+        "/api/research/factor/delete",
+        "/api/research/regime",
+        "/api/research/simulate",
+        "/api/research/hypotheses/run",
+        "/api/research/hypotheses/promote",
+        "/api/research/route-a/live-scan",
+        "/api/research/route-b/execution-alpha/refresh",
+        "/api/research/route-b/execution-alpha/simulate",
+    }
+)
 
-_HEAVY_RESEARCH_ARRAY_KEYS: frozenset[str] = frozenset({
-    "target_weights_history",
-    "net_returns_series",
-    "timestamps_series",
-    "portfolio_returns",
-    "equity_curve",
-    "pod_weights_history",
-    "aligned_timestamps",
-})
+_HEAVY_RESEARCH_ARRAY_KEYS: frozenset[str] = frozenset(
+    {
+        "target_weights_history",
+        "net_returns_series",
+        "timestamps_series",
+        "portfolio_returns",
+        "equity_curve",
+        "pod_weights_history",
+        "aligned_timestamps",
+    }
+)
 
 
 def _strip_heavy_research_arrays(obj: Any) -> Any:
     """递归剥离严禁通过 HTTP JSON 暴露的大收益/时间戳/权重/全量成交数组键。"""
     if isinstance(obj, dict):
         return {
-            k: _strip_heavy_research_arrays(v)
-            for k, v in obj.items()
-            if k not in _HEAVY_RESEARCH_ARRAY_KEYS
-            and not (k in {"trades", "closed_trades"} and isinstance(v, list))
+            k: _strip_heavy_research_arrays(v) for k, v in obj.items() if k not in _HEAVY_RESEARCH_ARRAY_KEYS and not (k in {"trades", "closed_trades"} and isinstance(v, list))
         }
     if isinstance(obj, list):
         return [_strip_heavy_research_arrays(item) for item in obj]
@@ -379,20 +383,12 @@ def _normalize_cross_venue_scan(
     cc_elig = (
         int(raw["cash_and_carry_eligible_count"])
         if raw.get("cash_and_carry_eligible_count") is not None
-        else (
-            int(raw["eligible_cash_and_carry_count"])
-            if raw.get("eligible_cash_and_carry_count") is not None
-            else sum(1 for r in cc_top if r["eligible"])
-        )
+        else (int(raw["eligible_cash_and_carry_count"]) if raw.get("eligible_cash_and_carry_count") is not None else sum(1 for r in cc_top if r["eligible"]))
     )
     sp_elig = (
         int(raw["cross_venue_spread_eligible_count"])
         if raw.get("cross_venue_spread_eligible_count") is not None
-        else (
-            int(raw["eligible_cross_venue_count"])
-            if raw.get("eligible_cross_venue_count") is not None
-            else sum(1 for r in sp_top if r["eligible"])
-        )
+        else (int(raw["eligible_cross_venue_count"]) if raw.get("eligible_cross_venue_count") is not None else sum(1 for r in sp_top if r["eligible"]))
     )
     out: dict[str, Any] = {
         "ok": bool(raw.get("ok", True)),
@@ -617,11 +613,7 @@ def _build_route_a_alpha_board(
         "insider_open_buy_count": sum(1 for e in sec_events_all if e["event_type"] == "INSIDER_OPEN_BUY"),
         "insider_open_sell_count": sum(1 for e in sec_events_all if e["event_type"] == "INSIDER_OPEN_SELL"),
         "form8k_count": sum(1 for e in sec_events_all if e["form_type"].upper().startswith("8-K")),
-        "form4_count": sum(
-            1
-            for e in sec_events_all
-            if str(e.get("form_type") or "").upper().strip() in {"4", "4/A", "FORM 4"}
-        ),
+        "form4_count": sum(1 for e in sec_events_all if str(e.get("form_type") or "").upper().strip() in {"4", "4/A", "FORM 4"}),
         "positive_event_count": sum(1 for e in sec_events_all if float(e["polarity"]) > 0.0),
         "negative_event_count": sum(1 for e in sec_events_all if float(e["polarity"]) < 0.0),
         "latest_filed_date": max((str(e.get("filed_date") or "") for e in sec_events_all), default=""),
@@ -738,9 +730,7 @@ def _build_route_b_execution_alpha_report(
         if isinstance(cached_doc, dict):
             cached_notional = cached_doc.get("order_notional_usd")
             notional_match = (not notional_explicit) or (
-                isinstance(cached_notional, (int, float))
-                and math.isfinite(float(cached_notional))
-                and abs(float(cached_notional) - notional) <= 1e-6
+                isinstance(cached_notional, (int, float)) and math.isfinite(float(cached_notional)) and abs(float(cached_notional) - notional) <= 1e-6
             )
             if notional_match:
                 cached_doc.setdefault("ok", True)
@@ -760,11 +750,7 @@ def _build_route_b_execution_alpha_report(
         persist_path=cache_path if should_persist else None,
         persist=should_persist,
     )
-    payload = (
-        dict(raw_report)
-        if isinstance(raw_report, dict)
-        else {"ok": False, "error": "invalid_execution_alpha_report"}
-    )
+    payload = dict(raw_report) if isinstance(raw_report, dict) else {"ok": False, "error": "invalid_execution_alpha_report"}
     payload.setdefault("ok", "error" not in payload)
     payload["cached"] = False
     payload["cache_source"] = "computed" if allow_persist else "readonly_preview"
@@ -1087,6 +1073,8 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
         return True
     if path == "/api/research/multi-pod/blueprint":
         raw_mc = (qs.get("max_corr") or [None])[0]
+        raw_cached = str((qs.get("cached") or [""])[0] or "").strip().lower()
+        use_disk_cache = raw_cached in {"1", "true", "yes"}
         max_corr = 0.55
         if raw_mc not in (None, ""):
             try:
@@ -1096,19 +1084,41 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
             except (TypeError, ValueError):
                 max_corr = 0.55
         try:
+            cache_file = wh_path.parent / "multi_pod_blueprint_cache.json"
+            wh_mtime = round(wh_path.stat().st_mtime, 3) if wh_path.is_file() else 0.0
+            cached_bp: dict[str, Any] | None = None
+            if use_disk_cache and wh_mtime > 0.0 and abs(max_corr - 0.55) < 1e-6 and cache_file.is_file():
+                try:
+                    age_sec = time.time() - cache_file.stat().st_mtime
+                    if age_sec <= 1800.0:
+                        cached_obj = json.loads(cache_file.read_text(encoding="utf-8"))
+                        if isinstance(cached_obj, dict) and cached_obj.get("_wh_mtime") == wh_mtime and ("excluded_pods" in cached_obj or "pod_details" in cached_obj):
+                            cached_obj["cached"] = True
+                            cached_bp = cached_obj
+                except Exception:  # noqa: BLE001
+                    cached_bp = None
+            if cached_bp is not None:
+                handler._send_json(cached_bp, 200)
+                return True
             raw_bp = build_orthogonal_dual_pod_blueprint(
                 warehouse_path=wh_path,
                 max_corr=max_corr,
             )
-            payload = (
-                dict(raw_bp)
-                if isinstance(raw_bp, dict)
-                else {"ok": False, "error": "蓝图服务返回格式异常"}
-            )
+            payload = dict(raw_bp) if isinstance(raw_bp, dict) else {"ok": False, "error": "蓝图服务返回格式异常"}
             out = _strip_heavy_research_arrays(payload)
             out["paper_only"] = True
             out["live_unlock_allowed"] = False
             out.setdefault("required_paper_days", 90)
+            if use_disk_cache and wh_mtime > 0.0 and abs(max_corr - 0.55) < 1e-6:
+                try:
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    to_save = dict(out)
+                    to_save["_wh_mtime"] = wh_mtime
+                    tmp_f = cache_file.with_suffix(".json.tmp")
+                    tmp_f.write_text(json.dumps(to_save, ensure_ascii=False), encoding="utf-8")
+                    tmp_f.replace(cache_file)
+                except Exception:  # noqa: BLE001
+                    pass
             handler._send_json(out, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
@@ -1127,11 +1137,7 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
             from quant_system.research_os.data_warehouse import get_altdata_warehouse_summary
 
             raw_alt = get_altdata_warehouse_summary(db_path=wh_path)
-            payload = (
-                dict(raw_alt)
-                if isinstance(raw_alt, dict)
-                else {"ok": False, "error": "另类数据仓摘要返回格式异常"}
-            )
+            payload = dict(raw_alt) if isinstance(raw_alt, dict) else {"ok": False, "error": "另类数据仓摘要返回格式异常"}
             payload.setdefault("ok", True)
             macro_latest = payload.get("macro_latest")
             if isinstance(macro_latest, dict):
@@ -1159,9 +1165,7 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
                 if ofis:
                     avg_ofi = sum(ofis) / len(ofis)
                     payload.setdefault("shadow_perp_avg_ofi", round(avg_ofi, 4))
-                    sentiment = (
-                        "BULLISH_L2" if avg_ofi >= 0.15 else ("BEARISH_L2" if avg_ofi <= -0.15 else "NEUTRAL")
-                    )
+                    sentiment = "BULLISH_L2" if avg_ofi >= 0.15 else ("BEARISH_L2" if avg_ofi <= -0.15 else "NEUTRAL")
                     payload.setdefault("shadow_perp_overnight_sentiment", sentiment)
             out = _strip_heavy_research_arrays(payload)
             handler._send_json(out, 200)
@@ -1196,11 +1200,7 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
                 lookback_days=lookback_days,
                 persist=False,
             )
-            payload = (
-                dict(raw_drift)
-                if isinstance(raw_drift, dict)
-                else {"ok": False, "error": "双域模拟盘漂移审计返回格式异常"}
-            )
+            payload = dict(raw_drift) if isinstance(raw_drift, dict) else {"ok": False, "error": "双域模拟盘漂移审计返回格式异常"}
             payload.setdefault("ok", True)
             out = _strip_heavy_research_arrays(payload)
             out["paper_only"] = True
@@ -1232,10 +1232,7 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
             out["read_only_get"] = True
             out["live_scan_endpoint"] = "POST /api/research/route-a/live-scan"
             if requested_live:
-                out["readonly_notice"] = (
-                    "GET /api/research/route-a/alpha-board 仅提供只读缓存视图；"
-                    "实时 3 所扫盘请使用受 CSRF 保护的 POST /api/research/route-a/live-scan"
-                )
+                out["readonly_notice"] = "GET /api/research/route-a/alpha-board 仅提供只读缓存视图；实时 3 所扫盘请使用受 CSRF 保护的 POST /api/research/route-a/live-scan"
             handler._send_json(out, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
@@ -1274,8 +1271,7 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
             out["refresh_endpoint"] = "POST /api/research/route-b/execution-alpha/refresh"
             if requested_refresh:
                 out["readonly_notice"] = (
-                    "GET /api/research/route-b/execution-alpha 严格只读且不覆写共享缓存；"
-                    "触发重算与缓存更新请使用 POST /api/research/route-b/execution-alpha/refresh"
+                    "GET /api/research/route-b/execution-alpha 严格只读且不覆写共享缓存；触发重算与缓存更新请使用 POST /api/research/route-b/execution-alpha/refresh"
                 )
             if notional_explicit or "order_notional_usd" not in out:
                 out["order_notional_usd"] = round(notional, 2)
@@ -1352,6 +1348,17 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 force=bool(body.get("force", False)),
             )
             handler._send_json(res, 200 if res.get("ok") else 400)
+            return True
+
+        if path == "/api/research/shadow/decide-candidate":
+            res = _shadow_for(srv).decide_live_candidate(
+                candidate_id=str(body.get("candidate_id") or body.get("id") or ""),
+                decision=str(body.get("decision") or ("approve" if body.get("approve") else "reject")),
+                note=str(body.get("note") or ""),
+                confirm_approval=bool(body.get("confirm_approval", False) or body.get("confirmed", False)),
+            )
+            status_code = 200 if res.get("ok") else (403 if res.get("code") in {"APPROVAL_CONFIRM_REQUIRED", "GATE_NOT_PASSED"} else 400)
+            handler._send_json(res, status_code)
             return True
 
         if path == "/api/research/shadow/parity-audit":
@@ -1697,9 +1704,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
 
             if isinstance(promo, dict) and promo.get("ok") is True:
                 prop = promo.get("proposal")
-                if isinstance(prop, dict) and (
-                    prop.get("paper_only") is not True or prop.get("live_unlock_allowed") is not False
-                ):
+                if isinstance(prop, dict) and (prop.get("paper_only") is not True or prop.get("live_unlock_allowed") is not False):
                     handler._send_json(
                         {
                             "ok": False,
@@ -1718,16 +1723,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 handler._send_json(out, 200)
                 return True
 
-            err_code = (
-                str(promo.get("error") or "FAIL_CLOSED_NOT_SURVIVED")
-                if isinstance(promo, dict)
-                else "FAIL_CLOSED_NOT_SURVIVED"
-            )
-            err_reason = (
-                str(promo.get("reason") or entry.get("reason") or "服务端重算未通过证伪门禁")
-                if isinstance(promo, dict)
-                else "服务端重算未通过证伪门禁"
-            )
+            err_code = str(promo.get("error") or "FAIL_CLOSED_NOT_SURVIVED") if isinstance(promo, dict) else "FAIL_CLOSED_NOT_SURVIVED"
+            err_reason = str(promo.get("reason") or entry.get("reason") or "服务端重算未通过证伪门禁") if isinstance(promo, dict) else "服务端重算未通过证伪门禁"
             handler._send_json(
                 _strip_heavy_research_arrays(
                     {
@@ -1858,10 +1855,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                             "ok": False,
                             "error": "insufficient_bars",
                             "reason": "insufficient_bars",
-                            "message": (
-                                f"本地数据仓 {market}/{symbol}/{interval} 仅 {len(bars)} 根 K 线"
-                                f"（至少需 {min_required} 根），暂无法运行 Execution Alpha 离线回放"
-                            ),
+                            "message": (f"本地数据仓 {market}/{symbol}/{interval} 仅 {len(bars)} 根 K 线（至少需 {min_required} 根），暂无法运行 Execution Alpha 离线回放"),
                             "market": market,
                             "symbol": symbol,
                             "interval": interval,
@@ -1891,11 +1885,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                     urgency=urgency,
                     l2_context=l2_context,
                 )
-                payload = (
-                    dict(raw_sim)
-                    if isinstance(raw_sim, dict)
-                    else {"ok": False, "error": "invalid_execution_alpha_sim_result"}
-                )
+                payload = dict(raw_sim) if isinstance(raw_sim, dict) else {"ok": False, "error": "invalid_execution_alpha_sim_result"}
                 payload.setdefault("ok", "error" not in payload)
                 out = _strip_heavy_research_arrays(payload)
                 out["market"] = market

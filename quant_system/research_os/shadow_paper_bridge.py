@@ -467,6 +467,65 @@ class ShadowPaperBridge:
                 "live_candidates": items[:10],
             }
 
+    def decide_live_candidate(
+        self,
+        *,
+        candidate_id: str,
+        decision: str,
+        note: str = "",
+        confirm_approval: bool = False,
+        actor: str = "human:desktop",
+    ) -> dict[str, Any]:
+        """人工审批影子盘晋级实盘候选包（approve / reject），严格留痕并原子落盘，绝不自动绕过人工触发真金实盘下单。"""
+        cid = str(candidate_id or "").strip()
+        dec = str(decision or "").strip().lower()
+        if not cid:
+            return {"ok": False, "code": "MISSING_CANDIDATE_ID", "error": "缺少候选包编号 (candidate_id)"}
+        if dec not in {"approve", "approved", "reject", "rejected"}:
+            return {"ok": False, "code": "INVALID_DECISION", "error": "审批决策仅支持 approve 或 reject"}
+        new_status = "approved" if dec in {"approve", "approved"} else "rejected"
+        if new_status == "approved" and not confirm_approval:
+            return {
+                "ok": False,
+                "code": "APPROVAL_CONFIRM_REQUIRED",
+                "error": "批准实盘候选包必须显式传入 confirm_approval=True 二次确认，禁止无确认普通 POST 直接审批。",
+            }
+        with self._lock:
+            items = self.list_live_candidates()
+            target = None
+            for it in items:
+                if isinstance(it, dict) and str(it.get("candidate_id") or "") == cid:
+                    if new_status == "approved":
+                        sm = it.get("shadow_metrics") if isinstance(it.get("shadow_metrics"), dict) else {}
+                        gate_passed = bool(sm.get("gate_passed"))
+                        steps = int(sm.get("step_count") or 0)
+                        if (not gate_passed) or steps < 5:
+                            return {
+                                "ok": False,
+                                "code": "GATE_NOT_PASSED",
+                                "error": (
+                                    f"候选包 {cid} 尚未通过前向影跑门禁（gate_passed={gate_passed}, step_count={steps}/5），"
+                                    "严禁强制批准（仅允许 reject）。"
+                                ),
+                            }
+                    it["status"] = new_status
+                    it["requires_human_unlock"] = True if new_status != "approved" else False
+                    it["live_execution_enabled"] = False
+                    it["reviewed_at_utc"] = _utc_now_iso()
+                    it["reviewed_by"] = str(actor or "human:desktop")[:64]
+                    if note:
+                        it["review_note"] = str(note).strip()[:240]
+                    target = it
+                    break
+            if target is None:
+                return {"ok": False, "code": "CANDIDATE_NOT_FOUND", "error": f"未找到候选策略包：{cid}"}
+            atomic_write_json(self.candidates_path, items[:30])
+            return {
+                "ok": True,
+                "candidate": target,
+                "live_candidates": items[:10],
+            }
+
     def toggle_active(self, enabled: bool) -> dict[str, Any]:
         with self._lock:
             if enabled and not self._state.get("recipe"):

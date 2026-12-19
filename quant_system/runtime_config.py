@@ -42,6 +42,7 @@ VALID_CRYPTO_STRATEGY_MODES: tuple[str, ...] = (
     "meta_carry_4h",
 )
 
+
 def is_tradfi_venue(venue_id: str | None) -> bool:
     """判断给定渠道 ID 是否属于传统金融（美股）渠道。"""
     return str(venue_id or "").strip().lower() in TRADFI_VENUE_IDS
@@ -50,6 +51,7 @@ def is_tradfi_venue(venue_id: str | None) -> bool:
 def is_crypto_venue(venue_id: str | None) -> bool:
     """判断给定渠道 ID 是否属于加密货币 CEX/DEX 渠道。"""
     return str(venue_id or "").strip().lower() in CRYPTO_VENUE_IDS
+
 
 _SYMBOL_RE = re.compile(r"^[A-Z0-9._-]{2,20}$")
 
@@ -161,14 +163,16 @@ def collect_param_soft_warnings(rt_cfg: UserRuntimeConfig | None) -> list[dict[s
             smin = spec.get("soft_min")
             smax = spec.get("soft_max")
             if (smin is not None and val < float(smin)) or (smax is not None and val > float(smax)):
-                warnings_out.append({
-                    "group": group,
-                    "key": key,
-                    "value": val,
-                    "soft_min": smin,
-                    "soft_max": smax,
-                    "label": spec.get("label", key),
-                })
+                warnings_out.append(
+                    {
+                        "group": group,
+                        "key": key,
+                        "value": val,
+                        "soft_min": smin,
+                        "soft_max": smax,
+                        "label": spec.get("label", key),
+                    }
+                )
     return warnings_out
 
 
@@ -256,6 +260,10 @@ class UserRuntimeConfig:
     ibkr_gateway_url: str = "https://127.0.0.1:5000/v1/api"
     ibkr_verify_ssl: bool = False
     ibkr_account_id: str = ""
+    moomoo_host: str = "127.0.0.1"
+    moomoo_port: int = 11111
+    moomoo_trade_env: str = "SIMULATE"
+    moomoo_account_id: str = ""
     venue_base_url: str = ""
 
     # 双市场 K 线数据源选择与自定义 HTTP JSON 端点接入
@@ -480,6 +488,14 @@ class UserRuntimeConfig:
         )
         self.ibkr_verify_ssl = bool(self.ibkr_verify_ssl)
         self.ibkr_account_id = str(self.ibkr_account_id or "").strip()[:32]
+        self.moomoo_host = str(self.moomoo_host or "127.0.0.1").strip()[:64] or "127.0.0.1"
+        try:
+            self.moomoo_port = max(1, min(65535, int(self.moomoo_port)))
+        except (TypeError, ValueError):
+            self.moomoo_port = 11111
+        mm_env = str(self.moomoo_trade_env or "SIMULATE").strip().upper()
+        self.moomoo_trade_env = mm_env if mm_env in {"SIMULATE", "REAL"} else "SIMULATE"
+        self.moomoo_account_id = str(self.moomoo_account_id or "").strip()[:32]
         self.venue_base_url = _clean_url(self.venue_base_url, default="")
 
         tk_src = str(self.tradfi_kline_source or "auto").strip().lower()
@@ -553,15 +569,11 @@ class UserRuntimeConfig:
         self.crypto_ws_fast_mode = bool(self.crypto_ws_fast_mode)
         self.crypto_reconcile_enabled = bool(self.crypto_reconcile_enabled)
         rec_iv = finite_float(self.crypto_reconcile_interval_seconds, default=30.0)
-        self.crypto_reconcile_interval_seconds = round(
-            min(3600.0, max(5.0, rec_iv if rec_iv is not None else 30.0)), 1
-        )
+        self.crypto_reconcile_interval_seconds = round(min(3600.0, max(5.0, rec_iv if rec_iv is not None else 30.0)), 1)
         self.crypto_reconcile_kill_on_critical = bool(self.crypto_reconcile_kill_on_critical)
         self.crypto_private_ws_enabled = bool(self.crypto_private_ws_enabled)
         pw_iv = finite_float(self.crypto_private_ws_stale_seconds, default=60.0)
-        self.crypto_private_ws_stale_seconds = round(
-            min(600.0, max(10.0, pw_iv if pw_iv is not None else 60.0)), 1
-        )
+        self.crypto_private_ws_stale_seconds = round(min(600.0, max(10.0, pw_iv if pw_iv is not None else 60.0)), 1)
 
         exec_m = str(self.execution_mode or "paper").strip().lower()
         self.execution_mode = exec_m if exec_m in {"paper", "live"} else "paper"
@@ -580,9 +592,7 @@ class UserRuntimeConfig:
         self.prediction_kelly_fraction = round(min(1.0, max(0.01, p_kelly if p_kelly is not None else 0.25)), 2)
 
         p_hor = str(self.prediction_horizon or "near_60d").strip().lower()
-        self.prediction_horizon = (
-            p_hor if p_hor in {"crypto_5m15m", "binance", "near_60d", "all"} else "near_60d"
-        )
+        self.prediction_horizon = p_hor if p_hor in {"crypto_5m15m", "binance", "near_60d", "all"} else "near_60d"
 
         self.prediction_auto_enabled = bool(self.prediction_auto_enabled)
         try:
@@ -609,9 +619,7 @@ class UserRuntimeConfig:
         p_prof = str(self.prediction_strategy_profile or "sniper_85").strip().lower()
         self.prediction_strategy_profile = p_prof if p_prof in {"sniper_85", "balanced"} else "sniper_85"
         p_alpha = str(self.prediction_alpha_mode or "route_a_multi_alpha").strip().lower()
-        self.prediction_alpha_mode = (
-            p_alpha if p_alpha in {"route_a_multi_alpha", "legacy_5m_twap"} else "route_a_multi_alpha"
-        )
+        self.prediction_alpha_mode = p_alpha if p_alpha in {"route_a_multi_alpha", "legacy_5m_twap"} else "route_a_multi_alpha"
         self.prediction_allow_mid_sl = bool(self.prediction_allow_mid_sl)
         p_rf = finite_float(self.prediction_risk_free_rate_pct, default=4.5)
         self.prediction_risk_free_rate_pct = round(min(20.0, max(0.0, p_rf if p_rf is not None else 4.5)), 2)
@@ -727,6 +735,10 @@ class UserRuntimeConfig:
             "ibkr_gateway_url": self.ibkr_gateway_url,
             "ibkr_verify_ssl": self.ibkr_verify_ssl,
             "ibkr_account_id": "",
+            "moomoo_host": self.moomoo_host,
+            "moomoo_port": self.moomoo_port,
+            "moomoo_trade_env": self.moomoo_trade_env,
+            "moomoo_account_id": "",
             "venue_base_url": self.venue_base_url,
             "tradfi_kline_source": self.tradfi_kline_source,
             "crypto_kline_source": self.crypto_kline_source,
@@ -880,6 +892,10 @@ class UserRuntimeConfig:
             ibkr_gateway_url=str(raw.get("ibkr_gateway_url", "https://127.0.0.1:5000/v1/api") or ""),
             ibkr_verify_ssl=_b(raw.get("ibkr_verify_ssl"), False),
             ibkr_account_id=str(raw.get("ibkr_account_id", "") or ""),
+            moomoo_host=str(raw.get("moomoo_host", "127.0.0.1") or "127.0.0.1"),
+            moomoo_port=raw.get("moomoo_port", 11111),
+            moomoo_trade_env=str(raw.get("moomoo_trade_env", "SIMULATE") or "SIMULATE"),
+            moomoo_account_id=str(raw.get("moomoo_account_id", "") or ""),
             venue_base_url=str(raw.get("venue_base_url", "") or ""),
             tradfi_kline_source=str(raw.get("tradfi_kline_source", "auto") or "auto"),
             crypto_kline_source=str(raw.get("crypto_kline_source", "auto") or "auto"),
@@ -1101,6 +1117,11 @@ def apply_developer_overrides_to_settings(cfg, rt_cfg: UserRuntimeConfig):
     if cfg.strategy_mode == "pure_math_cta" and _is_broad_universe_risk_override(ro):
         ro.pop("max_position_pct", None)
         ro.pop("max_positions", None)
+    # 宽分散全天候 HRP 原生设计为 max_positions=12；若 risk_overrides 仅残留旧默认 <=3 槽则不覆盖，避免卡死个股组合
+    if cfg.strategy_mode == "allweather_hrp_dual_mom" and int(cfg.max_positions) >= 8:
+        mp_ro = finite_float(ro.get("max_positions"))
+        if mp_ro is not None and mp_ro <= 3.0 + 1e-9:
+            ro.pop("max_positions", None)
     for k in (
         "max_positions",
         "max_position_pct",

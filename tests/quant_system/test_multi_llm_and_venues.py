@@ -87,6 +87,7 @@ def test_runtime_config_defaults_sanitization_and_persistence(tmp_path: Path) ->
         "hyperliquid",
         "alpaca",
         "tradier",
+        "moomoo",
     }
     for _v in ("bitget", "gateio", "kucoin", "hyperliquid"):
         assert VENUE_PRESETS[_v]["supports_public_quotes_without_key"] is True

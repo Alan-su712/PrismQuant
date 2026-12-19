@@ -37,7 +37,7 @@ from quant_system.venues.tradier_client import TradierClient
 
 
 def test_registry_11_venues_complete_and_consistent():
-    expected_tradfi = {"schwab", "ibkr", "alpaca", "tradier"}
+    expected_tradfi = {"schwab", "ibkr", "alpaca", "tradier", "moomoo"}
     expected_crypto = {"binance", "bybit", "okx", "bitget", "gateio", "kucoin", "hyperliquid"}
     expected_all = expected_tradfi | expected_crypto
 
@@ -272,7 +272,7 @@ def test_factories_and_security_exfiltration_guard(tmp_path: Path):
     )
     assert snap["config"]["venue"] == "alpaca"
     assert UserRuntimeConfig.from_dict(snap["config"]).active_domain == "tradfi"
-    assert len(snap["venue_presets"]) == 11
+    assert len(snap["venue_presets"]) == 12
 
     # 两步式密钥外带阻断：切至非官方恶意域名但不重传密钥 -> 必须抛 ValueError
     with pytest.raises(ValueError, match="安全限制"):

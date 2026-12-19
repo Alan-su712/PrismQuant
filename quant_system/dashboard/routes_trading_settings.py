@@ -6,6 +6,8 @@ import ipaddress
 import json
 import math
 import socket
+import threading
+import time
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,6 +50,12 @@ from quant_system.secrets_store import (
 )
 from quant_system.venues.factory import test_venue_connection
 
+# /api/status 非阻塞 SWR 内存快照缓存（仅在后台 feed 开启的常驻服务模式下启用，毫秒级响应不阻塞交易通道）
+_STATUS_SWR_LOCK = threading.Lock()
+_STATUS_SWR_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+_STATUS_SWR_INFLIGHT: set[tuple[int, str]] = set()
+_STATUS_SWR_TTL_SEC = 2.5
+
 # 未保存/非官方网关的连通性测试必须由本次请求提供完整临时凭据，禁止复用金库密钥对
 # 任意 host 签名（否则 /api/test-venue 会变成签名预言机，把已存密钥外发）。
 _REQUIRED_TEST_VENUE_CREDS: dict[str, tuple[str, ...]] = {
@@ -62,43 +70,47 @@ _REQUIRED_TEST_VENUE_CREDS: dict[str, tuple[str, ...]] = {
     "hyperliquid": ("wallet_address", "private_key"),
 }
 
-TRADING_GET_PATHS: frozenset[str] = frozenset({
-    "/api/health",
-    "/api/status",
-    "/api/state",
-    "/api/settings",
-    "/api/strategies",
-    "/api/strategies/custom",
-    "/api/strategies/custom/template",
-    "/api/strategies/custom/source",
-    "/api/crypto/omni",
-    "/api/crypto/attribution",
-    "/api/crypto/ws-status",
-    "/api/crypto/chronos",
-    "/api/realtime/mtm",
-    "/api/survival/discipline",
-    "/api/system/update-status",
-})
+TRADING_GET_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/health",
+        "/api/status",
+        "/api/state",
+        "/api/settings",
+        "/api/strategies",
+        "/api/strategies/custom",
+        "/api/strategies/custom/template",
+        "/api/strategies/custom/source",
+        "/api/crypto/omni",
+        "/api/crypto/attribution",
+        "/api/crypto/ws-status",
+        "/api/crypto/chronos",
+        "/api/realtime/mtm",
+        "/api/survival/discipline",
+        "/api/system/update-status",
+    }
+)
 
-TRADING_POST_PATHS: frozenset[str] = frozenset({
-    "/api/settings",
-    "/api/strategies/custom/upload",
-    "/api/strategies/custom/reload",
-    "/api/strategies/custom/delete",
-    "/api/test-llm",
-    "/api/test-venue",
-    "/api/test-webhook",
-    "/api/test-kline-source",
-    "/api/refresh-radar",
-    "/api/crypto/scan",
-    "/api/crypto/paper-step",
-    "/api/crypto/alpha-x/step",
-    "/api/crypto/leverage-audit",
-    "/api/survival/observation",
-    "/api/system/update/check",
-    "/api/system/update/apply",
-    "/api/system/github-webhook",
-})
+TRADING_POST_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/settings",
+        "/api/strategies/custom/upload",
+        "/api/strategies/custom/reload",
+        "/api/strategies/custom/delete",
+        "/api/test-llm",
+        "/api/test-venue",
+        "/api/test-webhook",
+        "/api/test-kline-source",
+        "/api/refresh-radar",
+        "/api/crypto/scan",
+        "/api/crypto/paper-step",
+        "/api/crypto/alpha-x/step",
+        "/api/crypto/leverage-audit",
+        "/api/survival/observation",
+        "/api/system/update/check",
+        "/api/system/update/apply",
+        "/api/system/github-webhook",
+    }
+)
 
 
 def _parse_iso_utc_safe(raw: Any) -> datetime | None:
@@ -116,16 +128,18 @@ def _parse_iso_utc_safe(raw: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-_PAPER_COST_ZERO_GUARD_KEYS: frozenset[str] = frozenset({
-    "paper_fee_bps",
-    "paper_slippage_bps",
-    "extended_paper_extra_slip_bps",
-    "overnight_paper_extra_slip_bps",
-    "taker_fee_bps",
-    "maker_fee_bps",
-    "slippage_bps",
-    "commission_bps",
-})
+_PAPER_COST_ZERO_GUARD_KEYS: frozenset[str] = frozenset(
+    {
+        "paper_fee_bps",
+        "paper_slippage_bps",
+        "extended_paper_extra_slip_bps",
+        "overnight_paper_extra_slip_bps",
+        "taker_fee_bps",
+        "maker_fee_bps",
+        "slippage_bps",
+        "commission_bps",
+    }
+)
 
 
 def _check_left_track_freeze_guard(
@@ -180,8 +194,7 @@ def _check_left_track_freeze_guard(
     if req_exec == "live" or bool(cfg_patch.get("live_auto_trade_enabled")) or bool(cfg_patch.get("prediction_live_enabled")):
         return (
             False,
-            f"左轨 90 天实盘模拟冻结期生效中（剩余约 {rem_days} 天，解冻目标 {target_txt}），"
-            "禁止由 paper 切换至 live 或开启实盘自动下单。",
+            f"左轨 90 天实盘模拟冻结期生效中（剩余约 {rem_days} 天，解冻目标 {target_txt}），禁止由 paper 切换至 live 或开启实盘自动下单。",
         )
 
     # 2) 禁止修改被锁定的美股/加密左轨策略
@@ -191,8 +204,7 @@ def _check_left_track_freeze_guard(
         if req_strat and req_strat != tradfi_locked:
             return (
                 False,
-                f"左轨冻结期禁止修改美股锁定策略：当前锁定 {tradfi_locked}，拒绝改为 {req_strat}"
-                f"（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
+                f"左轨冻结期禁止修改美股锁定策略：当前锁定 {tradfi_locked}，拒绝改为 {req_strat}（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
             )
 
     crypto_locked = str(doc.get("crypto_strategy_locked") or "").strip().lower()
@@ -201,8 +213,7 @@ def _check_left_track_freeze_guard(
         if req_cstrat and req_cstrat != crypto_locked:
             return (
                 False,
-                f"左轨冻结期禁止修改加密锁定策略：当前锁定 {crypto_locked}，拒绝改为 {req_cstrat}"
-                f"（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
+                f"左轨冻结期禁止修改加密锁定策略：当前锁定 {crypto_locked}，拒绝改为 {req_cstrat}（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
             )
 
     # 3) 禁止将模拟盘摩擦成本（手续费/滑点）归零或设为负数
@@ -225,8 +236,7 @@ def _check_left_track_freeze_guard(
             if not math.isfinite(fval) or fval <= 0.0:
                 return (
                     False,
-                    f"左轨冻结期禁止将模拟盘摩擦成本参数 {k} 归零或设为非正值（收到 {raw_v!r}），"
-                    f"以防虚增纸面净值（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
+                    f"左轨冻结期禁止将模拟盘摩擦成本参数 {k} 归零或设为非正值（收到 {raw_v!r}），以防虚增纸面净值（剩余约 {rem_days} 天，解冻目标 {target_txt}）。",
                 )
 
     return True, ""
@@ -261,25 +271,68 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
     if path in {"/api/status", "/api/state"}:
         try:
             req_venue = str((qs.get("venue") or [""])[0] or "").strip().lower() or None
-            payload = build_status_payload(
-                status_path=srv.status_path,
-                paper_ledger_path=srv.paper_ledger_path,
-                live_ledger_path=srv.live_ledger_path,
-                validation_path=srv.validation_path,
-                kill_switch_path=srv.kill_switch_path,
-                logs_dir=srv.logs_dir,
-                risk_radar_path=srv.risk_radar_path,
-                h19_watchlist_path=srv.h19_watchlist_path,
-                options_snapshots_dir=srv.options_snapshots_dir,
-                evolution_report_path=srv.evolution_report_path,
-                alpha_state_path=srv.alpha_state_path,
-                genome_path=srv.genome_path,
-                runtime_config_path=srv.runtime_config_path,
-                secrets_path=srv.secrets_path,
-                security_vault=srv.security_vault,
-                auto_start_feeds=bg_feeds,
-                venue_override=req_venue,
-            )
+
+            def _build_fresh_status() -> dict[str, Any]:
+                return build_status_payload(
+                    status_path=srv.status_path,
+                    paper_ledger_path=srv.paper_ledger_path,
+                    live_ledger_path=srv.live_ledger_path,
+                    validation_path=srv.validation_path,
+                    kill_switch_path=srv.kill_switch_path,
+                    logs_dir=srv.logs_dir,
+                    risk_radar_path=srv.risk_radar_path,
+                    h19_watchlist_path=srv.h19_watchlist_path,
+                    options_snapshots_dir=srv.options_snapshots_dir,
+                    evolution_report_path=srv.evolution_report_path,
+                    alpha_state_path=srv.alpha_state_path,
+                    genome_path=srv.genome_path,
+                    runtime_config_path=srv.runtime_config_path,
+                    secrets_path=srv.secrets_path,
+                    security_vault=srv.security_vault,
+                    auto_start_feeds=bg_feeds,
+                    venue_override=req_venue,
+                )
+
+            if bg_feeds:
+                swr_key = (id(srv), req_venue or "")
+                now_mono = time.monotonic()
+                cached_payload: dict[str, Any] | None = None
+                needs_refresh = False
+                with _STATUS_SWR_LOCK:
+                    hit = _STATUS_SWR_CACHE.get(swr_key)
+                    if hit is not None:
+                        age = now_mono - hit[0]
+                        if age <= 15.0:
+                            cached_payload = hit[1]
+                            if age > _STATUS_SWR_TTL_SEC and swr_key not in _STATUS_SWR_INFLIGHT:
+                                _STATUS_SWR_INFLIGHT.add(swr_key)
+                                needs_refresh = True
+                if cached_payload is not None:
+                    if needs_refresh:
+
+                        def _bg_refresh_status(k: tuple[int, str] = swr_key) -> None:
+                            try:
+                                fresh = _build_fresh_status()
+                                with _STATUS_SWR_LOCK:
+                                    _STATUS_SWR_CACHE[k] = (time.monotonic(), fresh)
+                            except Exception:  # noqa: BLE001
+                                pass
+                            finally:
+                                with _STATUS_SWR_LOCK:
+                                    _STATUS_SWR_INFLIGHT.discard(k)
+
+                        threading.Thread(target=_bg_refresh_status, daemon=True, name="pq-status-swr").start()
+                    handler._send_json(cached_payload, 200, enable_etag=True, ignore_clock_in_etag=True)
+                    return True
+
+                payload = _build_fresh_status()
+                with _STATUS_SWR_LOCK:
+                    if len(_STATUS_SWR_CACHE) > 24:
+                        _STATUS_SWR_CACHE.clear()
+                    _STATUS_SWR_CACHE[swr_key] = (time.monotonic(), payload)
+            else:
+                payload = _build_fresh_status()
+
             handler._send_json(payload, 200, enable_etag=True, ignore_clock_in_etag=True)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"error": sanitize_text(f"读取状态异常：{type(err).__name__}: {err}")}, 500)
@@ -417,9 +470,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                     if feed is not None:
                         ws_status = feed.status()
                         ws_ticks = feed.all_snapshots()
-                        ax_state, f_ledger, scan_data, mtm_summary = overlay_crypto_realtime_mtm(
-                            ax_state, f_ledger, scan_data, ws_ticks
-                        )
+                        ax_state, f_ledger, scan_data, mtm_summary = overlay_crypto_realtime_mtm(ax_state, f_ledger, scan_data, ws_ticks)
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -560,11 +611,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             vid = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
             if not is_crypto_venue(vid):
                 vid = "binance"
-            scan_data = (
-                _read_json_cached(crypto_scan_path(vid, "crypto_major"))
-                or _read_json_cached(CRYPTO_OMNI_SCAN_PATH)
-                or {}
-            )
+            scan_data = _read_json_cached(crypto_scan_path(vid, "crypto_major")) or _read_json_cached(CRYPTO_OMNI_SCAN_PATH) or {}
             raw_rows = scan_data.get("rows") if isinstance(scan_data.get("rows"), list) else scan_data.get("items")
             scan_rows = raw_rows if isinstance(raw_rows, list) else []
             ws_map: dict[str, dict[str, Any]] = {}
@@ -613,11 +660,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             raw_kline_sym = str((qs.get("kline_sym") or [""])[0] or "").strip().upper()
             kline_sym = raw_kline_sym if (raw_kline_sym and all(ch.isalnum() or ch in "._-" for ch in raw_kline_sym) and len(raw_kline_sym) <= 24) else ""
             raw_extra_syms = str((qs.get("symbols") or [""])[0] or "").strip()
-            extra_syms = [
-                s.strip().upper()
-                for s in raw_extra_syms.split(",")
-                if s.strip() and all(ch.isalnum() or ch in "._-" for ch in s.strip()) and len(s.strip()) <= 24
-            ][:40]
+            extra_syms = [s.strip().upper() for s in raw_extra_syms.split(",") if s.strip() and all(ch.isalnum() or ch in "._-" for ch in s.strip()) and len(s.strip()) <= 24][:40]
             now_iso = datetime.now(timezone.utc).isoformat()
 
             if domain == "crypto":
@@ -931,27 +974,14 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             custom_url = str(cfg_in.get("llm_base_url") or "").strip()
             requires_key = bool(LLM_PROVIDER_PRESETS.get(tmp_cfg.llm_provider, {}).get("requires_key", True))
             eff_host = _extract_url_hostname(tmp_cfg.resolved_llm_base_url())
-            saved_host = (
-                _extract_url_hostname(saved_cfg.resolved_llm_base_url())
-                if saved_cfg.llm_provider == tmp_cfg.llm_provider
-                else ""
-            )
+            saved_host = _extract_url_hostname(saved_cfg.resolved_llm_base_url()) if saved_cfg.llm_provider == tmp_cfg.llm_provider else ""
             trusted_hosts = OFFICIAL_LLM_HOSTS.get(tmp_cfg.llm_provider, frozenset())
-            untrusted_host_change = bool(
-                requires_key and eff_host and eff_host not in trusted_hosts and eff_host != saved_host
-            )
-            if (
-                ((custom_url and custom_url != saved_cfg.llm_base_url) or untrusted_host_change)
-                and key_override is None
-                and srv.llm_tester is None
-            ):
+            untrusted_host_change = bool(requires_key and eff_host and eff_host not in trusted_hosts and eff_host != saved_host)
+            if ((custom_url and custom_url != saved_cfg.llm_base_url) or untrusted_host_change) and key_override is None and srv.llm_tester is None:
                 handler._send_json(
                     {
                         "ok": False,
-                        "message": (
-                            "安全限制：修改自定义模型接口地址进行未保存测试时，"
-                            "请显式输入待测 API Key（禁止自动外发本机已保存密钥）。"
-                        ),
+                        "message": ("安全限制：修改自定义模型接口地址进行未保存测试时，请显式输入待测 API Key（禁止自动外发本机已保存密钥）。"),
                     },
                     400,
                 )
@@ -997,6 +1027,11 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                     extra_kwargs["passphrase"] = str(sec_in[f"{prefix}api_passphrase"]).strip()
                 if venue_id == "ibkr" and sec_in.get("ibkr_account_id"):
                     extra_kwargs["account_id"] = str(sec_in["ibkr_account_id"]).strip()
+                if venue_id == "moomoo":
+                    if sec_in.get("moomoo_account_id"):
+                        extra_kwargs["account_id"] = str(sec_in["moomoo_account_id"]).strip()
+                    if sec_in.get("moomoo_unlock_pwd"):
+                        extra_kwargs["unlock_pwd"] = str(sec_in["moomoo_unlock_pwd"]).strip()
                 if venue_id == "tradier":
                     for field in ("access_token", "account_id"):
                         if sec_in.get(f"{prefix}{field}"):
@@ -1010,35 +1045,19 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             default_vurl = str(VENUE_PRESETS.get(venue_id, {}).get("default_base_url") or "")
             eff_vhost = _extract_url_hostname(tmp_cfg.venue_base_url or default_vurl)
             saved_default_vurl = str(VENUE_PRESETS.get(saved_cfg.venue, {}).get("default_base_url") or "")
-            saved_vhost = (
-                _extract_url_hostname(saved_cfg.venue_base_url or saved_default_vurl)
-                if saved_cfg.venue == venue_id
-                else ""
-            )
+            saved_vhost = _extract_url_hostname(saved_cfg.venue_base_url or saved_default_vurl) if saved_cfg.venue == venue_id else ""
             trusted_vhosts = OFFICIAL_VENUE_HOSTS.get(venue_id, frozenset())
-            untrusted_vhost_change = bool(
-                eff_vhost and eff_vhost not in trusted_vhosts and eff_vhost != saved_vhost
-            )
-            untrusted_host = bool(
-                (custom_vurl and custom_vurl != saved_cfg.venue_base_url) or untrusted_vhost_change
-            )
-            if (
-                untrusted_host
-                and venue_id in VENUE_PRESETS
-                and venue_id not in {"schwab", "ibkr"}
-                and srv.venue_tester is None
-            ):
+            untrusted_vhost_change = bool(eff_vhost and eff_vhost not in trusted_vhosts and eff_vhost != saved_vhost)
+            untrusted_host = bool((custom_vurl and custom_vurl != saved_cfg.venue_base_url) or untrusted_vhost_change)
+            if untrusted_host and venue_id in VENUE_PRESETS and venue_id not in {"schwab", "ibkr", "moomoo"} and srv.venue_tester is None:
                 required_creds = _REQUIRED_TEST_VENUE_CREDS.get(venue_id, ("api_key", "api_secret"))
-                missing = [
-                    field for field in required_creds if not str(extra_kwargs.get(field) or "").strip()
-                ]
+                missing = [field for field in required_creds if not str(extra_kwargs.get(field) or "").strip()]
                 if missing:
                     handler._send_json(
                         {
                             "ok": False,
                             "message": (
-                                "安全限制：测试未保存的自定义网关时，必须在本请求中提供完整的临时凭据"
-                                f"（缺失：{', '.join(missing)}）。禁止复用金库内已保存的密钥对外签名。"
+                                f"安全限制：测试未保存的自定义网关时，必须在本请求中提供完整的临时凭据（缺失：{', '.join(missing)}）。禁止复用金库内已保存的密钥对外签名。"
                             ),
                         },
                         400,
@@ -1093,11 +1112,13 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                             return True
                 except socket.gaierror:
                     pass
-                msg_payload = json.dumps({
-                    "text": "PrismQuant v0.11.0 · Webhook 告警通道连通性测试成功",
-                    "content": "PrismQuant v0.11.0 · Webhook 告警通道连通性测试成功",
-                    "msg_type": "text",
-                }).encode("utf-8")
+                msg_payload = json.dumps(
+                    {
+                        "text": "PrismQuant v0.11.0 · Webhook 告警通道连通性测试成功",
+                        "content": "PrismQuant v0.11.0 · Webhook 告警通道连通性测试成功",
+                        "msg_type": "text",
+                    }
+                ).encode("utf-8")
                 from quant_system.venues.base import open_url_live
 
                 req = urllib.request.Request(

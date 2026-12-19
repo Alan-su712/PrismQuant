@@ -44,9 +44,15 @@ TRADIER_PROFILE = ExchangeProfile(
     supports_perpetuals=False, supports_tradfi_perps=False, supports_options=True,
     supports_alpha_pool=False, supports_funding_arb=False, maker_fee_bps=0.0, taker_fee_bps=0.0, default_min_notional_usd=1.0,
 )
+MOOMOO_PROFILE = ExchangeProfile(
+    venue_id="moomoo", display_name="Moomoo / Futu OpenD", display_name_zh="富途 / Moomoo",
+    domain="tradfi", perp_api_label="US Equity & Options OpenD",
+    supports_perpetuals=False, supports_tradfi_perps=False, supports_options=True,
+    supports_alpha_pool=False, supports_funding_arb=False, maker_fee_bps=0.0, taker_fee_bps=0.0, default_min_notional_usd=1.0,
+)
 
 EXCHANGE_PROFILES: dict[str, ExchangeProfile] = {
-    "schwab": SCHWAB_PROFILE, "ibkr": IBKR_PROFILE, "alpaca": ALPACA_PROFILE, "tradier": TRADIER_PROFILE,
+    "schwab": SCHWAB_PROFILE, "ibkr": IBKR_PROFILE, "alpaca": ALPACA_PROFILE, "tradier": TRADIER_PROFILE, "moomoo": MOOMOO_PROFILE,
     "binance": BINANCE_PROFILE, "bybit": BYBIT_PROFILE, "okx": OKX_PROFILE,
     "bitget": BITGET_PROFILE, "gateio": GATEIO_PROFILE, "kucoin": KUCOIN_PROFILE, "hyperliquid": HYPERLIQUID_PROFILE,
 }

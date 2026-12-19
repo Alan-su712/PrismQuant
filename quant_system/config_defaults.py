@@ -259,6 +259,18 @@ VENUE_PRESETS: dict[str, dict[str, Any]] = {
             {"key": "tradier_account_id", "env": "TRADIER_ACCOUNT_ID", "label": "Account ID (可选)"},
         ],
     },
+    "moomoo": {
+        "label": "Moomoo / 富途牛牛 (OpenD 本地网关 · 美股/期权)",
+        "market_track": "us_equity",
+        "default_base_url": "127.0.0.1:11111",
+        "supports_public_quotes_without_key": False,
+        "session_24_7": False,
+        "spot_only": True,
+        "secret_fields": [
+            {"key": "moomoo_unlock_pwd", "env": "MOOMOO_UNLOCK_PWD", "label": "交易解锁密码 (可选 · 仅实盘)"},
+            {"key": "moomoo_account_id", "env": "MOOMOO_ACCOUNT_ID", "label": "Account ID (可选)"},
+        ],
+    },
     "bitget": {
         "label": "Bitget (现货 + USDT-M 永续 · 加密)",
         "market_track": "crypto_spot",
@@ -997,7 +1009,7 @@ ALLOWED_WEBHOOK_EVENTS: tuple[str, ...] = (
 )
 
 VALID_TRADFI_KLINE_SOURCES: frozenset[str] = frozenset(
-    {"auto", "schwab", "ibkr", "alpaca", "tradier", "yahoo", "twelvedata", "polygon", "custom"}
+    {"auto", "schwab", "ibkr", "alpaca", "tradier", "moomoo", "yahoo", "twelvedata", "polygon", "custom"}
 )
 VALID_CRYPTO_KLINE_SOURCES: frozenset[str] = frozenset(
     {"auto", "binance_futures", "binance_vision", "bybit", "okx", "bitget", "gateio", "kucoin", "hyperliquid", "custom"}

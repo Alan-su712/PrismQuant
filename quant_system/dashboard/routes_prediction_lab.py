@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,27 +20,34 @@ from quant_system.runtime_config import (
     update_runtime_config_atomic,
 )
 
-PREDICTION_LAB_GET_PATHS: frozenset[str] = frozenset({
-    "/api/prediction/overview",
-    "/api/prediction/route-a/status",
-    "/api/autopilot/status",
-    "/api/autopilot/center",
-})
+PREDICTION_LAB_GET_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/prediction/overview",
+        "/api/prediction/route-a/status",
+        "/api/prediction/ledger/archives",
+        "/api/prediction/ledger/archive",
+        "/api/autopilot/status",
+        "/api/autopilot/center",
+    }
+)
 
-PREDICTION_LAB_POST_PATHS: frozenset[str] = frozenset({
-    "/api/prediction/scan",
-    "/api/prediction/paper-bet",
-    "/api/prediction/auto-toggle",
-    "/api/prediction/backtest",
-    "/api/prediction/arb-scan",
-    "/api/prediction/arb-execute",
-    "/api/prediction/clob-preview",
-    "/api/prediction/binance/probe",
-    "/api/prediction/reset",
-    "/api/prediction/close-early",
-    "/api/autopilot/control",
-    "/api/autopilot/run",
-})
+PREDICTION_LAB_POST_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/prediction/scan",
+        "/api/prediction/paper-bet",
+        "/api/prediction/auto-toggle",
+        "/api/prediction/backtest",
+        "/api/prediction/arb-scan",
+        "/api/prediction/arb-execute",
+        "/api/prediction/clob-preview",
+        "/api/prediction/binance/probe",
+        "/api/prediction/reset",
+        "/api/prediction/ledger/archive-v2",
+        "/api/prediction/close-early",
+        "/api/autopilot/control",
+        "/api/autopilot/run",
+    }
+)
 
 
 def _resolved_pred_scan_path() -> Path:
@@ -56,6 +64,86 @@ def _resolved_pred_ledger_override() -> Path | None:
         if cand != _ORIG_PRED_LEDGER_PATH:
             return Path(cand)
     return None
+
+
+def _prediction_archive_dir() -> Path:
+    ledger_path = _resolved_pred_ledger_override() or _ORIG_PRED_LEDGER_PATH
+    return Path(ledger_path).parent / "archive"
+
+
+def _summarize_archived_ledger_doc(path: Path, doc: dict[str, Any]) -> dict[str, Any]:
+    settled = doc.get("settled") if isinstance(doc.get("settled"), list) else []
+    positions = doc.get("positions") if isinstance(doc.get("positions"), list) else []
+    arbs = doc.get("arb_baskets") if isinstance(doc.get("arb_baskets"), list) else []
+    wins = sum(1 for r in settled if isinstance(r, dict) and bool(r.get("outcome_won") or r.get("pnl_usd", 0) > 0))
+    stat = path.stat()
+    return {
+        "filename": path.name,
+        "schema_version": int(doc.get("schema_version") or 1),
+        "cohort": str(doc.get("cohort") or "legacy_v1"),
+        "initial_capital_usd": round(_safe_float(doc.get("initial_capital_usd", 1000.0)), 2),
+        "cash_usd": round(_safe_float(doc.get("cash_usd", 0.0)), 2),
+        "realized_pnl_usd": round(_safe_float(doc.get("realized_pnl_usd", 0.0)), 2),
+        "open_count": len(positions),
+        "settled_count": len(settled),
+        "win_count": wins,
+        "arb_count": len(arbs),
+        "updated_utc": str(doc.get("updated_utc") or ""),
+        "size_bytes": int(stat.st_size),
+        "mtime_ts": round(float(stat.st_mtime), 3),
+        "read_only": True,
+    }
+
+
+def _list_archived_prediction_ledgers(archive_dir: Path | None = None) -> list[dict[str, Any]]:
+    adir = Path(archive_dir) if archive_dir is not None else _prediction_archive_dir()
+    if not adir.is_dir():
+        return []
+    entries: list[dict[str, Any]] = []
+    for fpath in adir.glob("*.json"):
+        if not fpath.is_file():
+            continue
+        doc = _read_json(fpath)
+        if not isinstance(doc, dict):
+            continue
+        try:
+            entries.append(_summarize_archived_ledger_doc(fpath, doc))
+        except OSError:
+            continue
+    entries.sort(key=lambda x: (float(x.get("mtime_ts") or 0.0), str(x.get("filename") or "")), reverse=True)
+    return entries
+
+
+def _load_archived_prediction_ledger(filename: str, archive_dir: Path | None = None) -> tuple[int, dict[str, Any]]:
+    name = str(filename or "").strip()
+    if (not name) or (Path(name).name != name) or ("/" in name) or ("\\" in name) or (".." in name) or (not name.lower().endswith(".json")):
+        return 400, {"ok": False, "code": "INVALID_ARCHIVE_FILENAME", "error": "归档文件名非法（仅允许 archive 目录下的 .json 文件名）"}
+    adir = (Path(archive_dir) if archive_dir is not None else _prediction_archive_dir()).resolve()
+    if not adir.is_dir():
+        return 404, {"ok": False, "code": "ARCHIVE_NOT_FOUND", "error": "历史归档目录不存在"}
+    target = (adir / name).resolve()
+    try:
+        target.relative_to(adir)
+    except ValueError:
+        return 400, {"ok": False, "code": "INVALID_ARCHIVE_FILENAME", "error": "禁止越界路径访问"}
+    if not target.is_file():
+        return 404, {"ok": False, "code": "ARCHIVE_NOT_FOUND", "error": f"未找到历史归档文件：{name}"}
+    doc = _read_json(target)
+    if not isinstance(doc, dict):
+        return 500, {"ok": False, "code": "ARCHIVE_CORRUPT", "error": f"历史归档文件解析失败：{name}"}
+    summary = _summarize_archived_ledger_doc(target, doc)
+    settled = doc.get("settled") if isinstance(doc.get("settled"), list) else []
+    positions = doc.get("positions") if isinstance(doc.get("positions"), list) else []
+    arbs = doc.get("arb_baskets") if isinstance(doc.get("arb_baskets"), list) else []
+    return 200, {
+        "ok": True,
+        "read_only": True,
+        "excluded_from_v2_calibration": True,
+        "summary": summary,
+        "positions": list(positions[:50]),
+        "settled": list(reversed(settled))[:150],
+        "arb_baskets": list(arbs[:30]),
+    }
 
 
 def _get_autopilot_orch(srv: Any) -> Any:
@@ -95,6 +183,37 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"读取全自动调度器状态异常：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/prediction/ledger/archives":
+        try:
+            items = _list_archived_prediction_ledgers()
+            handler._send_json(
+                {
+                    "ok": True,
+                    "read_only": True,
+                    "excluded_from_v2_calibration": True,
+                    "archives": items,
+                },
+                200,
+            )
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"读取历史归档列表失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/prediction/ledger/archive":
+        try:
+            fname = str((qs.get("file") or [""])[0] or "").strip()
+            code, payload = _load_archived_prediction_ledger(fname)
+            handler._send_json(payload, code)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"读取历史归档明细失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True
@@ -151,7 +270,7 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                 "provider": active_pred_prov,
                 "polymarket_private_key": get_secret_masked(
                     "polymarket_private_key",
-                    env_var="POLYMARKET_PRIVATE_KEY",
+                    env_var=None,
                     path=srv.secrets_path,
                 ),
                 "polymarket_funder_address": get_secret_masked(
@@ -170,6 +289,22 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                     path=srv.secrets_path,
                 ),
             }
+            ledger_meta = {
+                "schema_version": int(p_ledger.get("schema_version") or 1),
+                "cohort": str(p_ledger.get("cohort") or "legacy_v1"),
+                "created_utc": str(p_ledger.get("created_utc") or ""),
+                "archived_from_path": str(p_ledger.get("archived_from_path") or ""),
+                "archive_reason": str(p_ledger.get("archive_reason") or ""),
+            }
+            barrier_l2_stats: dict[str, Any] = {}
+            try:
+                import quant_system.prediction.l2_tick_recorder as _l2_rec
+
+                stats_fn = getattr(_l2_rec, "get_barrier_l2_recorder_stats", None)
+                if callable(stats_fn):
+                    barrier_l2_stats = dict(stats_fn() or {})
+            except Exception:  # noqa: BLE001
+                barrier_l2_stats = {"files_count": 0, "total_bytes": 0, "error": "unavailable"}
             orch = get_autopilot_orchestrator(
                 runtime_config_path=srv.runtime_config_path,
                 secrets_path=srv.secrets_path,
@@ -182,6 +317,11 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
             handler._send_json(
                 {
                     "ok": True,
+                    "schema_version": ledger_meta["schema_version"],
+                    "cohort": ledger_meta["cohort"],
+                    "ledger_meta": ledger_meta,
+                    "archived_ledgers": _list_archived_prediction_ledgers(),
+                    "barrier_l2_stats": barrier_l2_stats,
                     "config": {
                         "prediction_paper_capital_usd": rt_cfg.prediction_paper_capital_usd,
                         "prediction_min_edge_pct": rt_cfg.prediction_min_edge_pct,
@@ -315,8 +455,11 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
                         "events_scanned": int(arb_doc.get("events_scanned") or 0),
                         "clob_books_loaded": int(arb_doc.get("clob_books_loaded") or 0),
                         "executable_count": sum(
-                            1 for o in (arb_doc.get("opportunities") or [])
-                            if isinstance(o, dict) and o.get("executable") and o.get("complete_event_verified", True)
+                            1
+                            for o in (arb_doc.get("opportunities") or [])
+                            if isinstance(o, dict)
+                            and o.get("executable")
+                            and o.get("complete_event_verified", True)
                             and (o.get("max_days_to_expiry") is None or float(o["max_days_to_expiry"]) <= 14.0)
                         ),
                         "opportunities": list(arb_doc.get("opportunities") or [])[:10],
@@ -351,6 +494,7 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 horizon = "near_60d"
             query = str(body.get("query") or "").strip()[:80]
             if horizon != rt_cfg.prediction_horizon:
+
                 def _pred_horizon_mut(cfg: UserRuntimeConfig) -> None:
                     cfg.prediction_horizon = horizon
 
@@ -439,11 +583,7 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             else:
                 side = str(row.get("action") or "BET_YES")
                 if side == "PASS":
-                    side = (
-                        "BET_YES"
-                        if float(row.get("calibrated_prob_yes") or 0.5) >= float(row.get("market_prob_yes") or 0.5)
-                        else "BET_NO"
-                    )
+                    side = "BET_YES" if float(row.get("calibrated_prob_yes") or 0.5) >= float(row.get("market_prob_yes") or 0.5) else "BET_NO"
             mkt_yes = float(row.get("market_prob_yes") or 0.5)
             mkt_no = float(row.get("market_prob_no") if row.get("market_prob_no") is not None else max(0.01, min(0.99, 1.0 - mkt_yes)))
             cal_yes = float(row.get("calibrated_prob_yes") or mkt_yes)
@@ -452,19 +592,9 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             stake = float(body.get("stake_usd") or row.get("suggested_stake_usd") or 20.0)
             row_act = str(row.get("action") or "")
             if side == "BET_YES":
-                entry_p = float(
-                    row.get("clob_best_ask_yes")
-                    or (row.get("entry_price_prob") if row_act == "BET_YES" else None)
-                    or mkt_yes
-                    or 0.5
-                )
+                entry_p = float(row.get("clob_best_ask_yes") or (row.get("entry_price_prob") if row_act == "BET_YES" else None) or mkt_yes or 0.5)
             else:
-                entry_p = float(
-                    row.get("clob_best_ask_no")
-                    or (row.get("entry_price_prob") if row_act == "BET_NO" else None)
-                    or mkt_no
-                    or 0.5
-                )
+                entry_p = float(row.get("clob_best_ask_no") or (row.get("entry_price_prob") if row_act == "BET_NO" else None) or mkt_no or 0.5)
             out = ledger.place_paper_bet(
                 market_id=str(row.get("market_id")),
                 question=str(row.get("question_zh") or row.get("question") or ""),
@@ -628,13 +758,21 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
 
     if path == "/api/prediction/clob-preview":
         try:
-            from quant_system.prediction.clob_live_executor import preview_or_submit_clob_maker_order
+            from quant_system.prediction.clob_live_executor import (
+                HARD_SINGLE_ORDER_CAP_USD,
+                preview_or_submit_clob_maker_order,
+            )
 
+            rt_cfg = load_runtime_config(srv.runtime_config_path)
             scan_doc = _read_json(_resolved_pred_scan_path()) or {}
             target_id = str(body.get("market_id") or "").strip()
             side = str(body.get("side") or "BUY").strip().upper()
-            user_stake_cap = max(1.0, float(load_runtime_config().prediction_max_stake_usd))
-            stake_usd = max(1.0, min(user_stake_cap, float(_safe_float(body.get("stake_usd"), 10.0) or 10.0)))
+            user_stake_cap = min(
+                HARD_SINGLE_ORDER_CAP_USD,
+                max(1.0, float(getattr(rt_cfg, "prediction_max_stake_usd", HARD_SINGLE_ORDER_CAP_USD) or HARD_SINGLE_ORDER_CAP_USD)),
+            )
+            raw_stake = _safe_float(body.get("stake_usd"), 10.0)
+            stake_usd = max(1.0, min(user_stake_cap, float(raw_stake if raw_stake is not None else 10.0)))
             row = None
             for r in scan_doc.get("rows") or []:
                 if target_id and str(r.get("market_id")) == target_id:
@@ -643,29 +781,116 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             if row is None and (scan_doc.get("rows") or []):
                 row = (scan_doc.get("rows") or [])[0]
             token_id = str(body.get("token_id") or (row.get("clob_token_yes") if isinstance(row, dict) else "") or "0")
-            best_bid = float(
-                _safe_float(body.get("best_bid"), (row.get("clob_best_bid_yes") if isinstance(row, dict) else 0.49))
-                or 0.49
-            )
-            best_ask = float(
-                _safe_float(body.get("best_ask"), (row.get("clob_best_ask_yes") if isinstance(row, dict) else 0.51))
-                or 0.51
-            )
+            raw_bid = body.get("best_bid") if body.get("best_bid") is not None else (row.get("clob_best_bid_yes") if isinstance(row, dict) else None)
+            raw_ask = body.get("best_ask") if body.get("best_ask") is not None else (row.get("clob_best_ask_yes") if isinstance(row, dict) else None)
+            best_bid = _safe_float(raw_bid, None) if raw_bid is not None else None
+            best_ask = _safe_float(raw_ask, None) if raw_ask is not None else None
+            raw_sig_type = body.get("signature_type")
+            sig_type = int(raw_sig_type) if isinstance(raw_sig_type, int) and not isinstance(raw_sig_type, bool) else 0
+            raw_tick = _safe_float(body.get("tick_size"), None) if body.get("tick_size") is not None else None
+            raw_fee = body.get("fee_rate_bps")
+            fee_bps = int(raw_fee) if isinstance(raw_fee, int) and not isinstance(raw_fee, bool) else None
             out = preview_or_submit_clob_maker_order(
                 token_id=token_id,
                 side=side,
                 best_bid=best_bid,
                 best_ask=best_ask,
+                order_book=body.get("order_book") if isinstance(body.get("order_book"), dict) else None,
+                book_fetched_at_ts=_safe_float(body.get("book_fetched_at_ts"), None) if body.get("book_fetched_at_ts") is not None else None,
+                book_depth_usd=_safe_float(body.get("book_depth_usd"), None) if body.get("book_depth_usd") is not None else None,
                 stake_usd=stake_usd,
                 post_only=True,
+                signature_type=sig_type,
+                maker_address=str(body.get("maker_address")).strip() if body.get("maker_address") else None,
+                tick_size=raw_tick,
+                fee_rate_bps=fee_bps,
                 dry_run=True,
                 runtime_config_path=srv.runtime_config_path,
                 secrets_path=srv.secrets_path,
             )
-            handler._send_json(out, 200)
+            handler._send_json(out, 200 if out.get("ok") else 400)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"EIP-712 预检生成失败：{type(err).__name__}: {err}")},
+                500,
+            )
+        return True
+
+    if path == "/api/prediction/ledger/archive-v2":
+        try:
+            from quant_system.prediction.auto_runner import get_prediction_auto_runner
+            from quant_system.prediction.prediction_ledger import (
+                archive_and_start_v2_clean_ledger,
+                load_prediction_paper_ledger,
+            )
+
+            rt_cfg = load_runtime_config(srv.runtime_config_path)
+            raw_cap = body.get("initial_capital_usd") if body.get("initial_capital_usd") is not None else body.get("capital_usd")
+            if raw_cap is not None and str(raw_cap).strip() != "":
+                try:
+                    cap_f = float(raw_cap)
+                except (TypeError, ValueError):
+                    handler._send_json({"ok": False, "error": "初始资金必须为有效数字"}, 400)
+                    return True
+                if not math.isfinite(cap_f) or cap_f < 50.0 or cap_f > 1_000_000.0:
+                    handler._send_json({"ok": False, "error": "初始资金必须落在 [$50, $1,000,000] 之间"}, 400)
+                    return True
+                cap = round(cap_f, 2)
+
+                def _pred_arch_cap_mut(cfg: UserRuntimeConfig) -> None:
+                    cfg.prediction_paper_capital_usd = cap
+
+                update_runtime_config_atomic(_pred_arch_cap_mut, srv.runtime_config_path)
+            else:
+                cap = float(rt_cfg.prediction_paper_capital_usd)
+
+            reason = str(body.get("reason") or "v2_deribit_clean").strip()[:80] or "v2_deribit_clean"
+            arch_out = archive_and_start_v2_clean_ledger(
+                ledger_path=_resolved_pred_ledger_override(),
+                initial_capital_usd=cap,
+                reason=reason,
+            )
+            fresh_ledger = load_prediction_paper_ledger(
+                _resolved_pred_ledger_override(),
+                initial_capital=cap,
+            )
+            runner = get_prediction_auto_runner(
+                runtime_config_path=srv.runtime_config_path,
+                secrets_path=srv.secrets_path,
+            )
+            with runner._lock:
+                runner._status["auto_entries"] = 0
+                runner._status["early_exits"] = 0
+                runner._status["auto_settlements"] = 0
+                runner._status["daily_loss_halted"] = False
+                runner._status["recent_logs"] = []
+                runner._save_status()
+            try:
+                from quant_system.prediction.slow_lp_maker import reset_slow_lp_state
+
+                reset_slow_lp_state()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                if getattr(srv, "security_audit", None) is not None:
+                    srv.security_audit.record(
+                        "PREDICTION_LEDGER_ARCHIVED_V2",
+                        "INFO",
+                        {
+                            "source": "/api/prediction/ledger/archive-v2",
+                            "archive_path": arch_out.get("archive_path"),
+                            "cohort": arch_out.get("cohort"),
+                            "initial_capital_usd": cap,
+                        },
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            resp_payload = dict(arch_out)
+            resp_payload["ledger"] = fresh_ledger
+            handler._send_json(resp_payload, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json(
+                {"ok": False, "error": sanitize_text(f"归档并启动纯净 V2 账本失败：{type(err).__name__}: {err}")},
                 500,
             )
         return True
@@ -677,12 +902,9 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
             raw_cap = body.get("capital_usd")
-            cap = (
-                round(min(1_000_000.0, max(20.0, float(raw_cap))), 2)
-                if (raw_cap is not None and str(raw_cap).strip() != "")
-                else float(rt_cfg.prediction_paper_capital_usd)
-            )
+            cap = round(min(1_000_000.0, max(20.0, float(raw_cap))), 2) if (raw_cap is not None and str(raw_cap).strip() != "") else float(rt_cfg.prediction_paper_capital_usd)
             if raw_cap is not None and str(raw_cap).strip() != "":
+
                 def _pred_reset_mut(cfg: UserRuntimeConfig) -> None:
                     cfg.prediction_paper_capital_usd = cap
 
@@ -743,22 +965,14 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             exit_slip_bps = 0.0
             bk_src = str(pos.get("mtm_book_source") or "MTM_FALLBACK")
 
-            tok_id = str(
-                pos.get("clob_token_id")
-                or (pos.get("clob_token_yes") if side == "YES" else pos.get("clob_token_no"))
-                or ""
-            ).strip()
+            tok_id = str(pos.get("clob_token_id") or (pos.get("clob_token_yes") if side == "YES" else pos.get("clob_token_no")) or "").strip()
             if tok_id and not body.get("exit_prob"):
                 try:
                     pclient = PolymarketClient.from_runtime(secrets_path=srv.secrets_path, timeout=3.0)
                     bk = pclient.fetch_clob_book(tok_id, timeout=2.5)
                     if bk:
                         fill = simulate_clob_fill(bk, side="SELL", shares=float(pos.get("shares") or 1.0))
-                        if (
-                            fill.get("ok")
-                            and float(fill.get("vwap_price") or 0.0) >= 0.01
-                            and float(fill.get("depth_usd") or 0.0) >= 5.0
-                        ):
+                        if fill.get("ok") and float(fill.get("vwap_price") or 0.0) >= 0.01 and float(fill.get("depth_usd") or 0.0) >= 5.0:
                             exit_prob = float(fill["vwap_price"])
                             exit_slip_bps = float(fill.get("slippage_bps") or 0.0)
                             bk_src = "CLOB_L2"

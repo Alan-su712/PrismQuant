@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -21,14 +22,17 @@ from quant_system.paths import (
     PREDICTION_PAPER_LEDGER_PATH,
     PREDICTION_SCAN_PATH,
 )
+from quant_system.prediction import l2_tick_recorder as _l2_rec_mod
 from quant_system.prediction.l2_tick_recorder import (
     record_prediction_l2_snapshot,
     summarize_l2_recorder_status,
 )
-from quant_system.prediction.polymarket_client import PolymarketClient
+from quant_system.prediction.polymarket_client import PolymarketClient, simulate_clob_fill
 from quant_system.prediction.prediction_ledger import PredictionPaperLedger
 from quant_system.prediction.superforecaster import scan_prediction_opportunities
 from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -161,7 +165,9 @@ def _default_auto_status(cfg: UserRuntimeConfig | None = None) -> dict[str, Any]
         },
         "online_temp": 1.07,
         "online_pool_weight": 0.75,
-        "l2_recorder": {"recorded_last": 0, "files_count": 0, "total_bytes": 0, "latest_file": ""},
+        "primary_focus_pillar": "DERIBIT_SURFACE",
+        "prism_mind_offline_blocked": True,
+        "l2_recorder": {"recorded_last": 0, "barrier_recorded_last": 0, "files_count": 0, "total_bytes": 0, "latest_file": ""},
         "cycle_count": 0,
         "auto_entries": 0,
         "early_exits": 0,
@@ -188,8 +194,8 @@ def load_prediction_auto_status(
             raw = json.loads(target.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 base.update(raw)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as err:  # noqa: BLE001
+            logger.warning("读取预测自治状态文件失败 (%s): %s", target, err)
     if cfg is not None:
         base["enabled"] = bool(cfg.prediction_auto_enabled)
         base["interval_sec"] = int(cfg.prediction_auto_interval_sec)
@@ -230,6 +236,7 @@ class PredictionAutoRunner:
         self._kline_transport = kline_transport
 
         self._lock = threading.RLock()
+        self._run_lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._wake_evt = threading.Event()
         self._thread: threading.Thread | None = None
@@ -250,8 +257,8 @@ class PredictionAutoRunner:
     def _save_status(self) -> None:
         try:
             atomic_write_json(self.status_path, self._status)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as err:  # noqa: BLE001
+            logger.warning("持久化预测自治状态失败 (%s): %s", self.status_path, err)
 
     def get_status(self, cfg: UserRuntimeConfig | None = None) -> dict[str, Any]:
         with self._lock:
@@ -345,11 +352,37 @@ class PredictionAutoRunner:
         cfg: UserRuntimeConfig | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """执行单轮完整自治闭环：到期结算 -> 5m/15m CLOB 扣滑点扫描 -> 盘中自动止盈/止损 -> 自动 1/4 凯利建仓。"""
+        """执行单轮完整自治闭环（全程非阻塞重入锁保护，防止并发穿透 max_open 或竞态污染 _peak_bids）。"""
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         ts_iso = ref_now.isoformat(timespec="seconds")
         rt_cfg = cfg or load_runtime_config(self.runtime_config_path)
+        if not self._run_lock.acquire(blocking=False):
+            logger.info("PredictionAutoRunner.run_once 检测到并发重入，已跳过本次调用 (%s)", ts_iso)
+            return {
+                "ok": False,
+                "skipped": True,
+                "reason": "RUN_ONCE_ALREADY_IN_PROGRESS",
+                "cycle_utc": ts_iso,
+                "primary_focus_pillar": "DERIBIT_SURFACE",
+                "entries": [],
+                "shadow_entries": [],
+                "early_exits": [],
+                "settled": [],
+                "status": self.get_status(rt_cfg),
+            }
+        try:
+            return self._run_once_locked(rt_cfg=rt_cfg, ref_now=ref_now, ts_iso=ts_iso)
+        finally:
+            self._run_lock.release()
 
+    def _run_once_locked(
+        self,
+        *,
+        rt_cfg: UserRuntimeConfig,
+        ref_now: datetime,
+        ts_iso: str,
+    ) -> dict[str, Any]:
+        """持锁执行的单轮自治闭环：到期结算 -> CLOB L2/障碍录制 -> 真实卖盘滑点退出 -> 聚焦 Deribit/影子对照。"""
         # 1) 仅当主扫描当前就在加密超短盘（或扫描文件不存在）时回写主 scan_path，避免覆盖用户正在浏览的宏观搜索结果
         should_write_main = True
         if self.scan_path is not None and self.scan_path.is_file():
@@ -359,7 +392,8 @@ class PredictionAutoRunner:
                 cur_q = str(cur_doc.get("query") or "")
                 if cur_hor not in {"", "crypto_5m15m"} or cur_q:
                     should_write_main = False
-            except Exception:  # noqa: BLE001
+            except Exception as err:  # noqa: BLE001
+                logger.warning("读取现有预测扫描文件失败，将回写新扫描结果 (%s): %s", self.scan_path, err)
                 should_write_main = True
 
         scan_res = scan_prediction_opportunities(
@@ -381,17 +415,45 @@ class PredictionAutoRunner:
         rows = list(scan_res.get("rows") or [])
         row_by_id = {str(r.get("market_id") or ""): r for r in rows}
 
-        # 轻量录制真实 CLOB L2 + 币安现货点时快照（按日 gzip 压缩，供后续零未来回测）
-        l2_rec_summary = {"recorded_last": 0, "files_count": 0, "total_bytes": 0, "latest_file": ""}
+        # 轻量录制真实 CLOB L2 + 障碍 5 档 L2 快照（按日 gzip 压缩，供后续零未来回测）
+        l2_rec_summary: dict[str, Any] = {
+            "recorded_last": 0,
+            "barrier_recorded_last": 0,
+            "files_count": 0,
+            "total_bytes": 0,
+            "latest_file": "",
+        }
         try:
             rec_out = record_prediction_l2_snapshot(rows, now=ref_now, snapshots_dir=self.snapshots_dir)
             meta_out = summarize_l2_recorder_status(self.snapshots_dir)
+            barrier_recorded = 0
+            barrier_fn = getattr(_l2_rec_mod, "record_barrier_l2_snapshots", None)
+            if callable(barrier_fn):
+                barrier_rows = [
+                    r for r in rows
+                    if isinstance(r, dict)
+                    and (not r.get("is_crypto_short") or r.get("payoff_type") or r.get("strike_usd") is not None)
+                    and any(
+                        bool(r.get(k))
+                        for k in ("clob_bids_yes", "clob_asks_yes", "bids_yes", "asks_yes", "bids", "asks", "clob_book_yes")
+                    )
+                ]
+                if barrier_rows:
+                    b_out = barrier_fn(
+                        barrier_rows,
+                        surfaces=scan_res.get("surfaces") if isinstance(scan_res.get("surfaces"), dict) else None,
+                        base_dir=self.snapshots_dir,
+                        now_utc=ref_now,
+                    )
+                    if isinstance(b_out, dict):
+                        barrier_recorded = int(b_out.get("recorded") or 0)
             l2_rec_summary = {
                 "recorded_last": int(rec_out.get("recorded") or 0),
+                "barrier_recorded_last": barrier_recorded,
                 **meta_out,
             }
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as err:  # noqa: BLE001
+            logger.warning("录制 CLOB/障碍 L2 点时快照失败: %s", err)
 
         ledger = PredictionPaperLedger(
             ledger_path=self.ledger_path,
@@ -429,12 +491,28 @@ class PredictionAutoRunner:
             entry_p = float(pos.get("entry_prob") or 0.5)
             row = row_by_id.get(mid)
             bid_depth = 100.0
+            fetched_book: dict[str, Any] | None = None
+            tok_id = str(
+                pos.get("clob_token_id")
+                or (pos.get("clob_token_yes") if side == "YES" else pos.get("clob_token_no"))
+                or (
+                    (row.get("clob_token_yes") if side == "YES" else row.get("clob_token_no"))
+                    if isinstance(row, dict)
+                    else ""
+                )
+                or ""
+            ).strip()
             if row is not None:
                 bk_src = str(row.get("book_source") or "GAMMA_FALLBACK")
                 bid_key = "clob_best_bid_yes" if side == "YES" else "clob_best_bid_no"
                 depth_key = "clob_bid_depth_yes_usd" if side == "YES" else "clob_bid_depth_no_usd"
                 raw_bid = row.get(bid_key)
                 bid_depth = float(row.get(depth_key) or 0.0)
+                book_key = "clob_book_yes" if side == "YES" else "clob_book_no"
+                if isinstance(row.get(book_key), dict):
+                    fetched_book = row.get(book_key)
+                elif isinstance(row.get("clob_book"), dict):
+                    fetched_book = row.get("clob_book")
                 if bk_src == "CLOB_L2":
                     # 只有真实买盘存在（>= 3c 且至少有 $2 承接深度）才允许盘中止损/平仓，严禁把 0.0 买盘回退为 Gamma 50c！
                     if raw_bid is None or float(raw_bid) < 0.03 or bid_depth < 2.0:
@@ -446,17 +524,14 @@ class PredictionAutoRunner:
                 cal_yes = float(row.get("calibrated_prob_yes") or 0.5)
                 live_model_side = cal_yes if side == "YES" else (1.0 - cal_yes)
             else:
-                # 兜底盯市：对 Deribit 门槛盘 / PrismMind 慢盘 / 掉出 Top-16 的持仓，主动补拉 CLOB 买一盘口刷新浮盈亏
+                # 兜底盯市：对 Deribit 门槛盘 / 慢盘 / 掉出 Top-16 的持仓，主动补拉 CLOB 买一盘口刷新浮盈亏
                 exit_bid = float(pos.get("current_prob") or entry_p)
                 bk_src = str(pos.get("mtm_book_source") or "GAMMA_FALLBACK")
-                tok_id = str(
-                    pos.get("clob_token_id")
-                    or (pos.get("clob_token_yes") if side == "YES" else pos.get("clob_token_no"))
-                    or ""
-                ).strip()
                 if tok_id and self._client is not None:
                     try:
                         bk = self._client.fetch_clob_book(tok_id, timeout=1.8)
+                        if isinstance(bk, dict):
+                            fetched_book = bk
                         if isinstance(bk, dict) and bk.get("best_bid") is not None and float(bk["best_bid"]) >= 0.02:
                             exit_bid = float(bk["best_bid"])
                             bid_depth = float(bk.get("bid_depth_usd") or bid_depth)
@@ -466,8 +541,8 @@ class PredictionAutoRunner:
                                 "exit_prob_no": exit_bid if side == "NO" else max(0.01, round(1.0 - float(bk.get("best_ask") or (1.0 - exit_bid)), 4)),
                                 "book_source": "CLOB_L2",
                             }
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as err:  # noqa: BLE001
+                        logger.warning("兜底拉取持仓 %s CLOB 盘口失败 (token=%s): %s", mid, tok_id, err)
                 end_dt = _parse_iso_utc(pos.get("end_date"))
                 sec_rem = (
                     max(0, int((end_dt - ref_now).total_seconds()))
@@ -544,10 +619,33 @@ class PredictionAutoRunner:
                     close_reason = f"AUTO_LATE_REVERSAL_GUARD (剩{sec_rem}s · 模型胜率{live_model_side*100:.1f}% · 残值{exit_bid*100:.1f}¢)"
 
             if close_reason:
+                pos_shares = max(0.01, float(pos.get("shares") or 0.0))
+                sell_book = fetched_book
+                if sell_book is None and tok_id and self._client is not None:
+                    try:
+                        bk_sell = self._client.fetch_clob_book(tok_id, timeout=1.8)
+                        if isinstance(bk_sell, dict):
+                            sell_book = bk_sell
+                    except Exception as err:  # noqa: BLE001
+                        logger.warning("Early Exit 拉取卖盘 L2 深度失败 (%s, token=%s): %s", mid, tok_id, err)
+
+                exit_prob_for_close = exit_bid
+                exit_slippage_bps = float((row.get("exit_slippage_bps") if isinstance(row, dict) else 0.0) or 0.0)
+                if isinstance(sell_book, dict) and sell_book.get("bids"):
+                    sim_sell = simulate_clob_fill(sell_book, side="SELL", shares=pos_shares)
+                    if sim_sell.get("ok") and float(sim_sell.get("best_bid") or 0.0) >= 0.01:
+                        exit_prob_for_close = float(sim_sell["best_bid"])
+                        exit_slippage_bps = float(sim_sell.get("slippage_bps") or 0.0)
+                        bk_src = str(sim_sell.get("book_source") or bk_src)
+                    elif str(sim_sell.get("book_source") or "") == "EMPTY_BIDS":
+                        logger.warning("市场 %s 卖盘买单深度为空 (EMPTY_BIDS)，跳过本次提前平仓", mid)
+                        continue
+
                 res_ex = ledger.close_position_early(
                     market_id=mid,
-                    exit_prob=exit_bid,
+                    exit_prob=exit_prob_for_close,
                     reason=close_reason,
+                    exit_slippage_bps=exit_slippage_bps,
                     book_source=bk_src,
                     now=ref_now,
                 )
@@ -557,7 +655,8 @@ class PredictionAutoRunner:
                     early_exits_now.append({
                         "market_id": mid,
                         "side": side,
-                        "exit_prob": exit_bid,
+                        "exit_prob": float(res_ex.get("effective_exit_prob") or exit_prob_for_close),
+                        "exit_slippage_bps": round(exit_slippage_bps, 1),
                         "pnl_usd": float(res_ex["pnl_usd"]),
                         "reason": close_reason,
                     })
@@ -565,8 +664,8 @@ class PredictionAutoRunner:
         if extra_mtm_updates:
             try:
                 ledger.mark_positions_to_market(extra_mtm_updates, now=ref_now)
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as err:  # noqa: BLE001
+                logger.warning("回写活跃持仓 CLOB 盯市快照失败: %s", err)
 
         # 4) 自动建仓（CLOB L2 真度铁闸 + Brier 缩仓 + Hawkes 连败冷静期 + 相关性 Beta 聚类封顶）
         from quant_system.prediction.calibration_engine import compute_online_brier_guard
@@ -617,6 +716,7 @@ class PredictionAutoRunner:
 
         ranked_rows = sorted(rows, key=_rank_key)
 
+        # 主资金默认聚焦 DERIBIT_SURFACE，屏蔽离线拍脑袋 PRISM_MIND_AUTO 无 LLM 盲开与默认 5m/15m 自动下单
         allow_5m_taker = alpha_mode == "legacy_5m_twap"
         if allow_5m_taker and (not daily_halted) and (not streak_guard["in_cooldown"]) and len(cur_positions) < max_open:
             for r in ranked_rows:
@@ -624,6 +724,10 @@ class PredictionAutoRunner:
                     break
                 mid = str(r.get("market_id") or "")
                 if not mid or mid in blocked_ids:
+                    continue
+                pillar_r = str(r.get("strategy_pillar") or "").strip().upper()
+                model_src_r = str(r.get("model_source") or "").strip().upper()
+                if pillar_r == "PRISM_MIND_AUTO" or model_src_r == "MARKET_BASELINE_NO_LLM":
                     continue
                 if not r.get("is_crypto_short") or not r.get("window_started", True):
                     continue
@@ -830,6 +934,8 @@ class PredictionAutoRunner:
             self._status["max_open_positions"] = max_open
             self._status["early_tp_prob"] = tp_prob
             self._status["alpha_mode"] = alpha_mode
+            self._status["primary_focus_pillar"] = "DERIBIT_SURFACE"
+            self._status["prism_mind_offline_blocked"] = True
             self._status["allow_mid_sl"] = allow_mid_sl
             self._status["daily_loss_cap_pct"] = float(rt_cfg.prediction_daily_loss_cap_pct)
             self._status["require_clob_l2"] = require_clob
@@ -900,7 +1006,7 @@ class PredictionAutoRunner:
                 sh_add = len(shadow_entries_now)
                 sh_note = f" · 影子对照+{sh_add}(待结{sh_cnt})" if (sh_add > 0 or sh_cnt > 0) else ""
                 self._status["last_summary"] = (
-                    f"Route A 多支柱模式运行中（5m 零资金影子对照{sh_note}）· "
+                    f"主资金聚焦 DERIBIT_SURFACE（已屏蔽 5m/15m 与离线 PrismMind 盲开{sh_note}）· "
                     f"持仓 {len(ledger.state.get('positions') or [])}/{max_open} · CLOB: {scan_res.get('clob_l2_count', 0)}"
                 )
             else:
@@ -915,6 +1021,8 @@ class PredictionAutoRunner:
         return {
             "ok": True,
             "cycle_utc": ts_iso,
+            "primary_focus_pillar": "DERIBIT_SURFACE",
+            "prism_mind_offline_blocked": True,
             "scanned": len(rows),
             "clob_l2_count": int(scan_res.get("clob_l2_count") or 0),
             "clob_health": clob_health,

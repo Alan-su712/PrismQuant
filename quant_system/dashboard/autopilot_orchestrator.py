@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
@@ -35,6 +36,8 @@ from quant_system.paths import (
     RUNTIME,
 )
 from quant_system.runtime_config import load_runtime_config
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -955,9 +958,7 @@ class AutopilotOrchestrator:
         is_crypto, _, rt_cfg = self._is_crypto_domain()
         if not is_crypto:
             return {"skipped": True, "summary": "当前为传统金融域，暂跳过 Polymarket 套利雷达"}
-        from quant_system.engine.runner import is_kill_switch_active
         from quant_system.prediction.combinatorial_arb import scan_combinatorial_arbitrage
-        from quant_system.prediction.prediction_ledger import PredictionPaperLedger
 
         res = scan_combinatorial_arbitrage(
             max_events=40,
@@ -978,67 +979,19 @@ class AutopilotOrchestrator:
             and o.get("complete_event_verified", True)
             and (o.get("max_days_to_expiry") is None or float(o["max_days_to_expiry"]) <= 14.0)
         ]
-        ledger = PredictionPaperLedger(
-            ledger_path=self.pred_ledger_path,
-            initial_capital=rt_cfg.prediction_paper_capital_usd,
-        )
-        settled_baskets = ledger.settle_expired_arb_baskets()
-        kill_active = is_kill_switch_active(self.kill_switch_path) if self.kill_switch_path else is_kill_switch_active()
-        today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        today_realized = sum(
-            float(s.get("pnl_usd") or 0.0)
-            for s in (ledger.state.get("settled") or [])
-            if str(s.get("settled_utc") or "").startswith(today_prefix)
-        )
-        init_cap = max(50.0, float(ledger.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
-        max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
-        daily_halted = bool((today_realized + float(ledger.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd)
-
-        auto_built = 0
-        if exec_ops and bool(rt_cfg.prediction_auto_enabled) and (not kill_active) and (not daily_halted):
-            open_arb_ids = {
-                str(b.get("arb_id") or "")
-                for b in (ledger.state.get("arb_baskets") or [])
-                if str(b.get("status") or "OPEN") == "OPEN"
-            }
-            settled_arb_ids = {
-                str(b.get("arb_id") or "")
-                for b in (ledger.state.get("settled_arb_baskets") or [])
-            }
-            for o in exec_ops[:1]:
-                aid = str(o.get("arb_id") or "")
-                if not aid or aid in open_arb_ids or aid in settled_arb_ids:
-                    continue
-                cost_u = float(o.get("cost_per_unit") or 1.0)
-                stake = min(50.0, float(o.get("capacity_usd") or 0.0) * 0.5)
-                if stake < 10.0 or cost_u <= 0.05:
-                    continue
-                units = round(stake / cost_u, 4)
-                placed = ledger.place_paper_arb_basket(
-                    arb_id=aid,
-                    arb_type=str(o.get("arb_type") or "COMPLETE_SET_YES"),
-                    title=str(o.get("title") or aid),
-                    legs=list(o.get("legs") or []),
-                    bundle_units=units,
-                    guaranteed_payout_per_unit=float(o.get("guaranteed_payout_per_unit") or 1.0),
-                    end_date=str(o.get("end_date") or ""),
-                    leg_slippage_bps=15.0,
-                    extra_leg_penalty_bps=5.0,
-                    min_seconds_to_expiry=600.0,
-                    reject_previously_settled=True,
-                )
-                if placed.get("ok"):
-                    auto_built += 1
+        # Phase IX 硬锁：组合套利雷达后台任务锁定为纯只读观察，严禁自动调用 place_paper_arb_basket 或盲结写入账本
         return {
             "ok": True,
-            "summary": f"已扫描 {res.get('events_scanned', 0)} 事件 · CLOB {res.get('clob_books_loaded', 0)} · 真套利 {len(exec_ops)}"
-            + (f" · 自动成套 {auto_built}" if auto_built else "")
-            + (f" · 到期释放 {len(settled_baskets)}" if settled_baskets else ""),
-            "payload": res,
+            "summary": (
+                f"已扫描 {res.get('events_scanned', 0)} 事件 · CLOB {res.get('clob_books_loaded', 0)} · "
+                f"候选 {len(exec_ops)}（只读观察）"
+            ),
+            "payload": {**res, "observe_only": True, "auto_built": 0},
         }
 
     def _job_pred_deribit_surface(self) -> dict[str, Any]:
         from quant_system.engine.runner import is_kill_switch_active
+        from quant_system.prediction import l2_tick_recorder as _l2_rec_mod
         from quant_system.prediction.deribit_options_pricer import (
             execute_deribit_surface_paper_entries,
             scan_deribit_crypto_strike_opportunities,
@@ -1062,6 +1015,23 @@ class AutopilotOrchestrator:
                 "summary": "Deribit 期权曲面暂不可用",
                 "payload": scan_res,
             }
+
+        # 同步触发障碍 5 档 L2 快照录制（安全 getattr 兼容跨车道导入顺序）
+        barrier_l2_recorded = 0
+        barrier_rec_fn = getattr(_l2_rec_mod, "record_barrier_l2_snapshots", None)
+        if callable(barrier_rec_fn):
+            try:
+                rec_rows = list(scan_res.get("rows") or [])
+                if rec_rows:
+                    b_out = barrier_rec_fn(
+                        rec_rows,
+                        surfaces=scan_res.get("surfaces") if isinstance(scan_res.get("surfaces"), dict) else None,
+                        now_utc=datetime.now(timezone.utc),
+                    )
+                    if isinstance(b_out, dict):
+                        barrier_l2_recorded = int(b_out.get("recorded") or 0)
+            except Exception as err:  # noqa: BLE001
+                logger.warning("Deribit 扫描触发障碍 5 档 L2 录制失败: %s", err)
 
         placed: list[dict[str, Any]] = []
         alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").lower()
@@ -1099,13 +1069,14 @@ class AutopilotOrchestrator:
         vrp_btc = (surfs.get("BTC") or {}).get("vrp_ratio")
         vrp_tag = f" · VRP={vrp_btc:.2f}" if isinstance(vrp_btc, (int, float)) else ""
         exec_tag = f" · 自动建仓 {len(placed)}" if placed else ""
+        l2_tag = f" · L2录制 {barrier_l2_recorded}" if barrier_l2_recorded else ""
         return {
             "ok": True,
             "summary": (
                 f"Deribit 曲面匹配 {scan_res.get('matched_count', 0)} 场加密门槛盘 · "
-                f"可执行 {scan_res.get('actionable_count', 0)}{vrp_tag}{exec_tag}"
+                f"可执行 {scan_res.get('actionable_count', 0)}{vrp_tag}{exec_tag}{l2_tag}"
             ),
-            "payload": {**scan_res, "auto_placed": placed},
+            "payload": {**scan_res, "auto_placed": placed, "barrier_l2_recorded": barrier_l2_recorded},
         }
 
     def _job_pred_slow_lp_maker(self) -> dict[str, Any]:
@@ -1132,12 +1103,7 @@ class AutopilotOrchestrator:
         }
 
     def _job_pred_tail_carry(self) -> dict[str, Any]:
-        from quant_system.engine.runner import is_kill_switch_active
-        from quant_system.prediction.prediction_ledger import PredictionPaperLedger
-        from quant_system.prediction.tail_carry import (
-            execute_tail_carry_paper_entries,
-            scan_tail_carry_opportunities,
-        )
+        from quant_system.prediction.tail_carry import scan_tail_carry_opportunities
 
         rt_cfg = load_runtime_config(self.runtime_config_path)
         rf_pct = float(getattr(rt_cfg, "prediction_risk_free_rate_pct", 4.5) or 4.5)
@@ -1150,40 +1116,14 @@ class AutopilotOrchestrator:
             save_path=self.pred_tail_carry_path,
             persist=True,
         )
-        placed: list[dict[str, Any]] = []
-        alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").lower()
-        kill_active = is_kill_switch_active(self.kill_switch_path) if self.kill_switch_path else is_kill_switch_active()
-        if alpha_mode == "route_a_multi_alpha" and bool(rt_cfg.prediction_auto_enabled) and (not kill_active):
-            ledger = PredictionPaperLedger(
-                ledger_path=self.pred_ledger_path,
-                initial_capital=rt_cfg.prediction_paper_capital_usd,
-            )
-            init_cap = max(50.0, float(ledger.state.get("initial_capital_usd") or rt_cfg.prediction_paper_capital_usd or 1000.0))
-            today_prefix = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-            today_realized = sum(
-                float(s.get("pnl_usd") or 0.0)
-                for s in (ledger.state.get("settled") or [])
-                if str(s.get("settled_utc") or "").startswith(today_prefix)
-            )
-            max_loss_usd = init_cap * (float(rt_cfg.prediction_daily_loss_cap_pct) / 100.0)
-            daily_halted = bool((today_realized + float(ledger.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd)
-            if not daily_halted:
-                stake_cap = min(float(rt_cfg.prediction_max_stake_usd), max(2.0, round(init_cap * 0.02, 2)))
-                placed = execute_tail_carry_paper_entries(
-                    scan_res,
-                    ledger,
-                    max_tail_open=3,
-                    max_single_stake_usd=stake_cap,
-                    require_clob_l2=bool(rt_cfg.prediction_require_clob_l2),
-                )
-        exec_tag = f" · 建仓 {len(placed)}" if placed else ""
+        # Phase IX 硬锁：tail_carry 后台任务锁定为只读观察，禁止自动写入模拟账本
         return {
             "ok": bool(scan_res.get("ok")),
             "summary": (
                 f"尾盘债息扫描 {scan_res.get('scanned_count', 0)} 场 · 过三门 {scan_res.get('qualified_count', 0)} · "
-                f"可执行 {scan_res.get('executable_count', 0)} (RF>{rf_pct:.1f}%){exec_tag}"
+                f"可执行 {scan_res.get('executable_count', 0)} (RF>{rf_pct:.1f}% · 只读观察)"
             ),
-            "payload": {**scan_res, "auto_placed": placed},
+            "payload": {**scan_res, "observe_only": True, "auto_placed": []},
         }
 
     def _job_pred_calibration_lab(self) -> dict[str, Any]:
