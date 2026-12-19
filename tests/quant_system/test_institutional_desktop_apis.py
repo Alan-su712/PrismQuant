@@ -121,10 +121,40 @@ def test_options_chain_greeks_and_skew_surface(tmp_path: Path) -> None:
         assert out["chain"] == []
 
 
-def test_crypto_carry_overview() -> None:
+def test_crypto_carry_overview(tmp_path: Path, monkeypatch) -> None:
+    import quant_system.paths as paths_mod
+
+    # 1) 无扫描缓存时严格零伪造数据返回 unavailable
+    missing_scan = tmp_path / "missing_omni_scan.json"
+    monkeypatch.setattr(paths_mod, "CRYPTO_OMNI_SCAN_PATH", missing_scan)
+    empty_out = build_crypto_carry_payload(SimpleNamespace())
+    assert empty_out["ok"] is True
+    assert empty_out["available"] is False
+    assert empty_out["rows"] == []
+
+    # 2) 有真实格式扫盘缓存时正确计算年化 Carry 排行与均息
+    scan_path = tmp_path / "omni_scan_snapshot.json"
+    scan_path.write_text(
+        json.dumps(
+            {
+                "rows": [
+                    {"symbol": "BTCUSDT", "venue": "binance", "mark_price": 95000.0, "funding_rate_8h_pct": 0.015, "basis_bps": 12.0, "open_interest_usd": 5_000_000_000.0},
+                    {"symbol": "ETHUSDT", "venue": "binance", "mark_price": 3400.0, "funding_rate_8h_pct": 0.012, "basis_bps": 9.5, "open_interest_usd": 2_200_000_000.0},
+                    {"symbol": "SOLUSDT", "venue": "bybit", "mark_price": 190.0, "funding_rate_8h_pct": 0.020, "basis_bps": 18.0, "open_interest_usd": 900_000_000.0},
+                    {"symbol": "BNBUSDT", "venue": "binance", "mark_price": 680.0, "funding_rate_8h_pct": 0.008, "basis_bps": 5.0, "open_interest_usd": 650_000_000.0},
+                    {"symbol": "XRPUSDT", "venue": "okx", "mark_price": 2.4, "funding_rate_8h_pct": 0.011, "basis_bps": 7.0, "open_interest_usd": 800_000_000.0},
+                    {"symbol": "DOGEUSDT", "venue": "binance", "mark_price": 0.35, "funding_rate_8h_pct": -0.012, "basis_bps": -8.0, "open_interest_usd": 700_000_000.0},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(paths_mod, "CRYPTO_OMNI_SCAN_PATH", scan_path)
     out = build_crypto_carry_payload(SimpleNamespace())
     assert out["ok"] is True
-    assert len(out["rows"]) >= 6
+    assert out["available"] is True
+    assert len(out["rows"]) == 6
+    assert out["top_symbol"] == "SOLUSDT"
     assert "avg_funding_apr_pct" in out
 
 

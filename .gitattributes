@@ -1,1 +1,4 @@
-*.bat text eol=crlf
+# Keep dashboard JavaScript files strictly LF across Windows & Linux CI runners
+# so byte-budget audits (scripts/frontend_audit.py) are deterministic on every OS.
+quant_system/dashboard/*.js text eol=lf
+quant_system/dashboard/locales/*.json text eol=lf
