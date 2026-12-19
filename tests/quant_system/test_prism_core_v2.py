@@ -302,6 +302,7 @@ def test_okx_omni_adapter_swap_mapping_and_profiles() -> None:
         "hyperliquid",
         "alpaca",
         "tradier",
+        "moomoo",
     }
     assert get_exchange_profile("binance").supports_tradfi_perps is True
     assert get_exchange_profile("bybit").supports_tradfi_perps is False
