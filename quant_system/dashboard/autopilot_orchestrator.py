@@ -1758,7 +1758,7 @@ class AutopilotOrchestrator:
         if (not manual) and pre_backfill_mtime is not None:
             age_real = time.time() - pre_backfill_mtime
             age_ref = now_utc.timestamp() - pre_backfill_mtime
-            recent_ages = [a for a in (age_real, age_ref) if 0.0 <= a < 10_800.0]
+            recent_ages = [max(0.0, a) for a in (age_real, age_ref) if -5.0 <= a < 10_800.0]
             if recent_ages:
                 age_sec = min(recent_ages)
                 return {
