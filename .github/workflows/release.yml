@@ -308,7 +308,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
-          name: PrismQuant ${{ github.event.inputs.tag || github.ref_name }} · Lumen OS 1.5${{ needs.build-sign.outputs.is_prerelease == 'true' && ' (Preview)' || '' }}
+          name: PrismQuant ${{ github.event.inputs.tag || github.ref_name }} · Lumen OS 2.0${{ needs.build-sign.outputs.is_prerelease == 'true' && ' (Preview)' || '' }}
           prerelease: ${{ needs.build-sign.outputs.is_prerelease == 'true' }}
           body_path: ${{ steps.changelog.outputs.notes_path }}
           generate_release_notes: true
@@ -318,3 +318,48 @@ jobs:
             dist/*.tar.gz
             dist/RELEASE_MANIFEST.json
             dist/RELEASE_MANIFEST.sig
+
+  publish-win-desktop-preview:
+    name: Build & attach Windows Desktop Preview (.exe)
+    needs: github-release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build & Publish Native PrismQuant.exe (Preview)
+        working-directory: desktop-win
+        run: |
+          dotnet publish PrismQuantDesktop\PrismQuantDesktop.csproj `
+            -c Release -r win-x64 --self-contained false `
+            -o publish
+
+      - name: Package Windows Preview ZIP
+        working-directory: desktop-win
+        run: |
+          Compress-Archive -Path publish\* `
+            -DestinationPath PrismQuant-Windows-x64-Preview.zip -Force
+
+      - name: Upload Preview Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrismQuant-Windows-x64-Preview
+          path: |
+            desktop-win/publish/PrismQuant.exe
+            desktop-win/PrismQuant-Windows-x64-Preview.zip
+
+      - name: Attach Preview ZIP to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          gh release upload "$env:RELEASE_TAG" desktop-win/PrismQuant-Windows-x64-Preview.zip --clobber
