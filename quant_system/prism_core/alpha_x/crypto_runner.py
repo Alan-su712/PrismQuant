@@ -2430,6 +2430,7 @@ def _run_meta_carry_4h_cycle_locked(
                     allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
                     asset_class=asset_cls,
                     max_tradfi_slots=eff_max_tradfi_slots,
+                    max_slots_override=6,
                     now=ref_now,
                 )
                 if not res.get("ok"):

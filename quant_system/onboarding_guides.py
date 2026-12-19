@@ -162,6 +162,26 @@ VENUE_ONBOARDING_GUIDES: dict[str, dict[str, Any]] = {
         ],
         "tips": "Tradier Sandbox 账户免费提供完整模拟撮合与测试行情；切换实盘请将网关修改为 https://api.tradier.com 并更换 Production Token。",
     },
+    "moomoo": {
+        "title": "Moomoo / 富途牛牛 (OpenD 本地网关 · 美股/期权) 接入指南",
+        "portal_url": "https://openapi.moomoo.com/moomoo-api-doc/",
+        "portal_label": "Moomoo / Futu OpenAPI 官方文档",
+        "paper_free_quotes": False,
+        "summary": "通过本机运行的 FutuOpenD / MoomooOpenD TCP 网关直连美股与期权行情和模拟/实盘账户，零云端中转。",
+        "steps": [
+            "下载并启动官方 OpenD 网关客户端，登录富途/Moomoo 账号并确保监听 127.0.0.1:11111。",
+            "在本地 Python 环境安装官方 SDK（pip install moomoo-api 或 futu-api）。",
+            "如仅使用模拟盘，交易解锁密码可留空；实盘请填入加密保管的交易密码与 Account ID。",
+            "点击保存并运行「测试渠道行情/账户」验证 OpenD 端口连通状态。",
+        ],
+        "permissions_allow": [
+            "OpenD 本地回环连接（127.0.0.1:11111）及美股行情/模拟盘读写",
+        ],
+        "permissions_deny": [
+            "请勿将 OpenD 端口直接暴露至公网，交易解锁密码仅在 PrismVault 本地加密存储",
+        ],
+        "tips": "OpenD 网关默认仅监听 127.0.0.1，完美契合 PrismQuant 本地优先安全架构。",
+    },
     "bitget": {
         "title": "Bitget (现货 V2 + USDT-M 永续) 7×24 API 接入指南",
         "portal_url": "https://www.bitget.com/account/newapi",

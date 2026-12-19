@@ -25,6 +25,10 @@ from typing import Any
 BINANCE_COMBINED_WS_URL = "wss://data-stream.binance.vision/stream"
 POLYMARKET_CLOB_WS_URL = "wss://ws-subscriptions-clob.polymarket.com/ws/market"
 DEFAULT_CRYPTO_SYMBOLS: tuple[str, ...] = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT")
+CLOB_WS_PING_INTERVAL_SEC = 10.0
+CLOB_WS_PONG_TIMEOUT_SEC = 25.0
+CLOB_ASSET_DEBOUNCE_SEC = 1.0
+BINANCE_WS_RX_TIMEOUT_SEC = 30.0
 
 
 @dataclass
@@ -104,8 +108,20 @@ class ClobTokenBookState:
     last_trade_price: float = 0.0
     fee_rate_bps: float = 0.0
     updated_ms: float = 0.0
+    crossed: bool = False
+    crossed_reject_count: int = 0
 
-    def _recompute_top(self) -> None:
+    def _clear_crossed_book(self) -> None:
+        self.bids.clear()
+        self.asks.clear()
+        self.best_bid = 0.0
+        self.best_ask = 0.0
+        self.best_bid_size = 0.0
+        self.best_ask_size = 0.0
+        self.crossed = True
+        self.crossed_reject_count += 1
+
+    def _recompute_top(self) -> bool:
         if self.bids:
             bb = max(self.bids.keys())
             self.best_bid = bb
@@ -120,24 +136,36 @@ class ClobTokenBookState:
         else:
             self.best_ask = 0.0
             self.best_ask_size = 0.0
+        if self.best_bid > 0.0 and self.best_ask > 0.0 and self.best_bid >= self.best_ask:
+            self._clear_crossed_book()
+            return False
+        self.crossed = False
+        return True
 
-    def apply_book_snapshot(self, bids_raw: list[dict[str, Any]], asks_raw: list[dict[str, Any]], now_ms: float) -> None:
-        self.bids.clear()
-        self.asks.clear()
+    def apply_book_snapshot(self, bids_raw: list[dict[str, Any]], asks_raw: list[dict[str, Any]], now_ms: float) -> bool:
+        new_bids: dict[float, float] = {}
+        new_asks: dict[float, float] = {}
         for lv in bids_raw or []:
             px = _safe_f(lv.get("price"))
             sz = _safe_f(lv.get("size"))
             if 0.0 < px < 1.0 and sz > 0.0:
-                self.bids[px] = sz
+                new_bids[px] = sz
         for lv in asks_raw or []:
             px = _safe_f(lv.get("price"))
             sz = _safe_f(lv.get("size"))
             if 0.0 < px < 1.0 and sz > 0.0:
-                self.asks[px] = sz
-        self._recompute_top()
+                new_asks[px] = sz
+        if new_bids and new_asks and max(new_bids.keys()) >= min(new_asks.keys()):
+            self._clear_crossed_book()
+            self.updated_ms = now_ms
+            return False
+        self.bids = new_bids
+        self.asks = new_asks
+        ok = self._recompute_top()
         self.updated_ms = now_ms
+        return ok
 
-    def apply_price_change(self, change: dict[str, Any], now_ms: float) -> None:
+    def apply_price_change(self, change: dict[str, Any], now_ms: float) -> bool:
         px = _safe_f(change.get("price"))
         sz = _safe_f(change.get("size"))
         side = str(change.get("side") or "").upper()
@@ -147,28 +175,41 @@ class ClobTokenBookState:
                 book.pop(px, None)
             else:
                 book[px] = sz
-        self._recompute_top()
+        ok = self._recompute_top()
+        if not ok:
+            self.updated_ms = now_ms
+            return False
         bb_hint = _safe_f(change.get("best_bid"))
         ba_hint = _safe_f(change.get("best_ask"))
-        if 0.0 < bb_hint < 1.0 and self.best_bid <= 0.0:
-            self.best_bid = bb_hint
-        if 0.0 < ba_hint < 1.0 and self.best_ask <= 0.0:
-            self.best_ask = ba_hint
+        cand_bb = bb_hint if (0.0 < bb_hint < 1.0 and self.best_bid <= 0.0) else self.best_bid
+        cand_ba = ba_hint if (0.0 < ba_hint < 1.0 and self.best_ask <= 0.0) else self.best_ask
+        if cand_bb > 0.0 and cand_ba > 0.0 and cand_bb >= cand_ba:
+            self._clear_crossed_book()
+            self.updated_ms = now_ms
+            return False
+        self.best_bid = cand_bb
+        self.best_ask = cand_ba
         self.updated_ms = now_ms
+        return True
 
     def snapshot(self) -> dict[str, Any]:
-        mid = 0.5 * (self.best_bid + self.best_ask) if (self.best_bid > 0.0 and self.best_ask > 0.0) else (self.best_bid or self.best_ask)
-        spread = (self.best_ask - self.best_bid) if (self.best_bid > 0.0 and self.best_ask > 0.0) else 0.0
+        is_crossed = self.crossed or (self.best_bid > 0.0 and self.best_ask > 0.0 and self.best_bid >= self.best_ask)
+        bb = 0.0 if is_crossed else self.best_bid
+        ba = 0.0 if is_crossed else self.best_ask
+        mid = 0.5 * (bb + ba) if (bb > 0.0 and ba > 0.0) else (bb or ba)
+        spread = (ba - bb) if (bb > 0.0 and ba > 0.0) else 0.0
         return {
             "asset_id": self.asset_id,
-            "best_bid": round(self.best_bid, 4),
-            "best_ask": round(self.best_ask, 4),
+            "best_bid": round(bb, 4),
+            "best_ask": round(ba, 4),
             "mid": round(mid, 4),
             "spread": round(max(0.0, spread), 4),
-            "best_bid_usd": round(self.best_bid * self.best_bid_size, 2),
-            "best_ask_usd": round(self.best_ask * self.best_ask_size, 2),
+            "best_bid_usd": round(bb * (0.0 if is_crossed else self.best_bid_size), 2),
+            "best_ask_usd": round(ba * (0.0 if is_crossed else self.best_ask_size), 2),
             "tick_size": self.tick_size,
             "fee_rate_bps": self.fee_rate_bps,
+            "crossed": bool(is_crossed),
+            "crossed_reject_count": int(self.crossed_reject_count),
             "updated_ms": round(self.updated_ms, 1),
         }
 
@@ -210,8 +251,8 @@ def parse_polymarket_ws_message(
 
         if etype == "book" and aid:
             st = books.setdefault(aid, ClobTokenBookState(asset_id=aid))
-            st.apply_book_snapshot(ev.get("bids") or [], ev.get("asks") or [], ts)
-            applied += 1
+            if st.apply_book_snapshot(ev.get("bids") or [], ev.get("asks") or [], ts):
+                applied += 1
         elif etype == "price_change":
             changes = ev.get("price_changes") or ev.get("changes") or []
             for ch in changes:
@@ -221,16 +262,26 @@ def parse_polymarket_ws_message(
                 if not c_aid:
                     continue
                 st = books.setdefault(c_aid, ClobTokenBookState(asset_id=c_aid))
-                st.apply_price_change(ch, ts)
-                applied += 1
+                if st.apply_price_change(ch, ts):
+                    applied += 1
         elif etype == "best_bid_ask" and aid:
             st = books.setdefault(aid, ClobTokenBookState(asset_id=aid))
             bb = _safe_f(ev.get("best_bid"))
             ba = _safe_f(ev.get("best_ask"))
-            if 0.0 < bb < 1.0:
-                st.best_bid = bb
-            if 0.0 < ba < 1.0:
-                st.best_ask = ba
+            cand_bb = bb if (0.0 < bb < 1.0) else st.best_bid
+            cand_ba = ba if (0.0 < ba < 1.0) else st.best_ask
+            if cand_bb > 0.0 and cand_ba > 0.0 and cand_bb >= cand_ba:
+                st.crossed = True
+                st.crossed_reject_count += 1
+                st.best_bid = 0.0
+                st.best_ask = 0.0
+                st.bids.clear()
+                st.asks.clear()
+                st.updated_ms = ts
+                continue
+            st.best_bid = cand_bb
+            st.best_ask = cand_ba
+            st.crossed = False
             st.updated_ms = ts
             applied += 1
         elif etype == "tick_size_change" and aid:
@@ -256,24 +307,44 @@ def parse_polymarket_ws_message(
 class DualWebSocketFeed:
     """Binance + Polymarket CLOB 双路后台守护 WebSocket 引擎（线程安全快照读取）。"""
 
-    def __init__(self, symbols: tuple[str, ...] = DEFAULT_CRYPTO_SYMBOLS) -> None:
+    def __init__(
+        self,
+        symbols: tuple[str, ...] = DEFAULT_CRYPTO_SYMBOLS,
+        *,
+        ping_interval_sec: float = CLOB_WS_PING_INTERVAL_SEC,
+        pong_timeout_sec: float = CLOB_WS_PONG_TIMEOUT_SEC,
+        asset_debounce_sec: float = CLOB_ASSET_DEBOUNCE_SEC,
+    ) -> None:
         self.symbols = tuple(str(s).upper() for s in symbols)
+        self._ping_interval_sec = max(0.05, float(ping_interval_sec))
+        self._pong_timeout_sec = max(0.1, float(pong_timeout_sec))
+        self._asset_debounce_sec = max(0.0, float(asset_debounce_sec))
         self._lock = threading.Lock()
         self._spots: dict[str, SpotTickState] = {s: SpotTickState(symbol=s) for s in self.symbols}
         self._books: dict[str, ClobTokenBookState] = {}
         self._asset_ids: set[str] = set()
+        self._assets_changed_mono: float = 0.0
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
         self._binance_connected = False
         self._clob_connected = False
         self._binance_msg_count = 0
         self._clob_msg_count = 0
+        self._clob_pong_count = 0
+        self._clob_reconnect_count = 0
+        self._clob_last_rx_ms = 0.0
         self._last_error = ""
 
     def update_clob_assets(self, asset_ids: list[str]) -> None:
         clean = {str(a).strip() for a in (asset_ids or []) if str(a).strip()}
         with self._lock:
-            self._asset_ids = clean
+            if clean != self._asset_ids:
+                self._asset_ids = clean
+                self._assets_changed_mono = time.monotonic()
+            # 淘汰不再订阅的旧资产盘口，防止长驻内存无限增长
+            for stale_aid in list(self._books.keys()):
+                if stale_aid not in clean:
+                    self._books.pop(stale_aid, None)
 
     def start(self) -> bool:
         with self._lock:
@@ -294,12 +365,16 @@ class DualWebSocketFeed:
             books = {k: v.snapshot() for k, v in self._books.items()}
             spot_lats = [v.latency_ms for v in self._spots.values() if v.updated_ms > 0.0 and v.latency_ms > 0.0]
             clob_ages = [max(0.0, now_ms - v.updated_ms) for v in self._books.values() if v.updated_ms > 0.0]
+            clob_last_rx_age = round(max(0.0, now_ms - self._clob_last_rx_ms), 1) if self._clob_last_rx_ms > 0.0 else None
             return {
                 "running": bool(self._thread is not None and self._thread.is_alive()),
                 "binance_connected": self._binance_connected,
                 "clob_connected": self._clob_connected,
                 "binance_msg_count": self._binance_msg_count,
                 "clob_msg_count": self._clob_msg_count,
+                "clob_pong_count": self._clob_pong_count,
+                "clob_reconnect_count": self._clob_reconnect_count,
+                "clob_last_rx_age_ms": clob_last_rx_age,
                 "binance_avg_latency_ms": round(sum(spot_lats) / len(spot_lats), 1) if spot_lats else None,
                 "clob_min_age_ms": round(min(clob_ages), 1) if clob_ages else None,
                 "subscribed_assets": len(self._asset_ids),
@@ -362,11 +437,15 @@ class DualWebSocketFeed:
                     with self._lock:
                         self._binance_connected = True
                     backoff = 1.0
+                    last_rx_mono = time.monotonic()
                     while not self._stop_evt.is_set():
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
                         except asyncio.TimeoutError:
+                            if time.monotonic() - last_rx_mono > BINANCE_WS_RX_TIMEOUT_SEC:
+                                raise TimeoutError("Binance WS receive timeout") from None
                             continue
+                        last_rx_mono = time.monotonic()
                         now_ms = time.time() * 1000.0
                         msg = json.loads(raw)
                         data = msg.get("data") if isinstance(msg, dict) else None
@@ -408,7 +487,7 @@ class DualWebSocketFeed:
             with self._lock:
                 target_assets = sorted(self._asset_ids)
             if not target_assets:
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(min(1.5, max(0.05, self._pong_timeout_sec * 0.25)))
                 continue
             try:
                 async with websockets.connect(
@@ -416,41 +495,79 @@ class DualWebSocketFeed:
                     ping_interval=None,
                     open_timeout=10,
                 ) as ws:
+                    sub_assets = target_assets[:80]
                     sub_payload = {
-                        "assets_ids": target_assets[:80],
+                        "assets_ids": sub_assets,
                         "type": "market",
                         "custom_feature_enabled": True,
                     }
                     await ws.send(json.dumps(sub_payload))
+                    now_mono = time.monotonic()
                     with self._lock:
+                        self._books.clear()
                         self._clob_connected = True
+                        self._clob_last_rx_ms = time.time() * 1000.0
                     backoff = 1.0
-                    last_ping = time.monotonic()
-                    last_sub_set = set(target_assets[:80])
+                    last_ping = now_mono
+                    last_rx = now_mono
+                    last_sub_set = set(sub_assets)
+                    recv_timeout = min(2.0, max(0.05, self._pong_timeout_sec * 0.25))
                     while not self._stop_evt.is_set():
+                        now_mono = time.monotonic()
+                        # 心跳超期硬断线（默认 25s 无 PONG/任意帧即判定半开死链，强制重连并清空旧盘口）
+                        if now_mono - last_rx > self._pong_timeout_sec:
+                            with self._lock:
+                                self._clob_connected = False
+                                self._books.clear()
+                                self._clob_reconnect_count += 1
+                                self._last_error = f"CLOB WS: PONG timeout (>{self._pong_timeout_sec:.1f}s)"
+                            break
                         # 每 10s 按 Polymarket CLOB 规范发送文本帧 PING
-                        if time.monotonic() - last_ping >= 10.0:
+                        if now_mono - last_ping >= self._ping_interval_sec:
                             await ws.send("PING")
-                            last_ping = time.monotonic()
-                        # 若活跃 5m/15m 合约轮换，重连订阅新资产集
+                            last_ping = now_mono
+                        # 若活跃合约集合变更且已过防抖窗口，重连订阅新资产集（防高频抖动风暴）
                         with self._lock:
                             cur_set = set(sorted(self._asset_ids)[:80])
+                            changed_at = self._assets_changed_mono
                         if cur_set and cur_set != last_sub_set:
-                            break
+                            if (now_mono - changed_at) >= self._asset_debounce_sec:
+                                with self._lock:
+                                    self._clob_reconnect_count += 1
+                                break
                         try:
-                            raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
+                            raw = await asyncio.wait_for(ws.recv(), timeout=recv_timeout)
                         except asyncio.TimeoutError:
                             continue
+                        last_rx = time.monotonic()
+                        rx_now_ms = time.time() * 1000.0
                         with self._lock:
-                            n_upd = parse_polymarket_ws_message(raw, self._books)
+                            self._clob_last_rx_ms = rx_now_ms
+                            if isinstance(raw, str) and raw.strip().upper() == "PONG":
+                                self._clob_pong_count += 1
+                                continue
+                            n_upd = parse_polymarket_ws_message(raw, self._books, now_ms=rx_now_ms)
+                            # 淘汰非当前订阅集合的多余资产，严控内存
+                            allowed = self._asset_ids
+                            if allowed:
+                                for stale_aid in list(self._books.keys()):
+                                    if stale_aid not in allowed:
+                                        self._books.pop(stale_aid, None)
                             if n_upd > 0:
                                 self._clob_msg_count += n_upd
             except Exception as err:  # noqa: BLE001
                 with self._lock:
                     self._clob_connected = False
+                    self._books.clear()
+                    self._clob_reconnect_count += 1
                     self._last_error = f"CLOB WS: {type(err).__name__}"
                 await asyncio.sleep(min(20.0, backoff))
                 backoff = min(20.0, backoff * 1.8)
+            else:
+                # 正常退出连接（含 PONG 超时或资产轮换重订阅）时，强制清空旧盘口避免残留僵尸报价
+                with self._lock:
+                    self._clob_connected = False
+                    self._books.clear()
 
 
 _GLOBAL_DUAL_WS: DualWebSocketFeed | None = None

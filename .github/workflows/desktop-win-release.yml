@@ -1,0 +1,61 @@
+name: PrismQuant Native Windows Desktop Preview (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-win-exe:
+    name: Build PrismQuant.exe Preview (Windows x64 .NET 10 Avalonia 11 + Skia)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Build & Publish Native PrismQuant.exe (Preview)
+        working-directory: desktop-win
+        run: |
+          dotnet publish PrismQuantDesktop\PrismQuantDesktop.csproj `
+            -c Release -r win-x64 --self-contained false `
+            -o publish
+
+      - name: Package Preview ZIP Artifact
+        working-directory: desktop-win
+        run: |
+          Compress-Archive -Path publish\* `
+            -DestinationPath PrismQuant-Windows-x64-Preview.zip -Force
+
+      - name: Upload PrismQuant Preview Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrismQuant-Windows-x64-Preview
+          path: |
+            desktop-win/publish/PrismQuant.exe
+            desktop-win/PrismQuant-Windows-x64-Preview.zip
+
+      - name: Attach Preview ZIP to GitHub Release (wait for release.yml)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          for ($i = 0; $i -lt 40; $i++) {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) {
+              gh release upload $tag desktop-win/PrismQuant-Windows-x64-Preview.zip --clobber
+              exit $LASTEXITCODE
+            }
+            Write-Host "Waiting for GitHub Release $tag to be created ($($i+1)/40)..."
+            Start-Sleep -Seconds 15
+          }
+          Write-Warning "GitHub Release $tag not ready within 10 minutes; preview artifact remains uploaded in Actions."

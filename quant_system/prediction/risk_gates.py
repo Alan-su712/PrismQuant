@@ -5,15 +5,17 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
-
-from quant_system.prediction.polymarket_client import simulate_clob_fill
 
 _DISPUTED_STATUSES: frozenset[str] = frozenset({"disputed", "challenged", "flagged"})
 
 _HIGH_RISK_PHRASES: tuple[str, ...] = (
     "sole discretion",
+    "sole and absolute discretion",
+    "at its discretion",
+    "at our discretion",
     "at discretion",
     "at the discretion",
     "editorial discretion",
@@ -58,6 +60,19 @@ _OBJECTIVE_ORACLE_KEYWORDS: tuple[str, ...] = (
 )
 
 
+def _parse_finite_float(raw: Any) -> float | None:
+    """严格解析有限浮点数（Fail-Closed：拒绝 bool / None / NaN / Inf / 非法字符串）。"""
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return val
+
+
 def audit_rule_and_oracle_risk(market: dict[str, Any]) -> dict[str, Any]:
     """审计合约条款歧义风险、预言机客观性与争议状态。"""
     if not isinstance(market, dict):
@@ -90,18 +105,19 @@ def audit_rule_and_oracle_risk(market: dict[str, Any]) -> dict[str, Any]:
     obj_hits = [kw for kw in _OBJECTIVE_ORACLE_KEYWORDS if kw in hay_src or kw in rules_txt.lower()]
     objective_oracle = bool(obj_hits)
 
-    if high_hits and not objective_oracle:
+    # 霸王/主观裁量条款零洗白：只要命中高危主观/裁量短语，即便同段文本包含 binance/chainlink 等客观词也一律 HIGH/False
+    if high_hits:
         return {
             "tier": "HIGH",
             "passed": False,
             "dispute_haircut_prob": 0.05,
-            "objective_oracle": False,
+            "objective_oracle": objective_oracle,
             "reasons": [f"AMBIGUOUS_CLAUSE:{high_hits[0]}"],
             "matched_high_risk": high_hits[:3],
-            "matched_objective": [],
+            "matched_objective": obj_hits[:3],
         }
 
-    if objective_oracle and not high_hits:
+    if objective_oracle:
         return {
             "tier": "LOW",
             "passed": True,
@@ -112,15 +128,14 @@ def audit_rule_and_oracle_risk(market: dict[str, Any]) -> dict[str, Any]:
             "matched_objective": obj_hits[:3],
         }
 
-    reasons = ["NON_MACHINE_ORACLE"] if not objective_oracle else [f"MIXED_CLAUSE:{high_hits[0]}"]
     return {
         "tier": "MEDIUM",
         "passed": True,
         "dispute_haircut_prob": 0.015,
-        "objective_oracle": objective_oracle,
-        "reasons": reasons,
-        "matched_high_risk": high_hits[:3],
-        "matched_objective": obj_hits[:3],
+        "objective_oracle": False,
+        "reasons": ["NON_MACHINE_ORACLE"],
+        "matched_high_risk": [],
+        "matched_objective": [],
     }
 
 
@@ -184,13 +199,51 @@ def evaluate_risk_free_hurdle(
     risk_free_apy_pct: float = 4.5,
     safety_margin_pct: float = 2.0,
 ) -> dict[str, Any]:
-    """校验扣费扣争议后净年化是否严格跑赢无风险底息 + 安全垫。"""
-    cap = float(capital_locked_usd)
-    profit = float(net_profit_usd)
-    rf = max(0.0, float(risk_free_apy_pct))
-    margin = max(0.0, float(safety_margin_pct))
+    """校验扣费扣争议后净年化是否严格跑赢无风险底息 + 安全垫（全入参 Fail-Closed 有限校验）。"""
+    cap = _parse_finite_float(capital_locked_usd)
+    profit = _parse_finite_float(net_profit_usd)
+    h_days = _parse_finite_float(holding_days)
+    rf_raw = _parse_finite_float(risk_free_apy_pct)
+    margin_raw = _parse_finite_float(safety_margin_pct)
+
+    if cap is None or profit is None or h_days is None or rf_raw is None or margin_raw is None:
+        return {
+            "passed": False,
+            "net_roi_pct": 0.0,
+            "net_apy_pct": 0.0,
+            "hurdle_apy_pct": 0.0,
+            "excess_apy_pct": 0.0,
+            "effective_days": 0.0,
+            "reason": "NON_FINITE_INPUT",
+        }
+
+    if rf_raw < 0.0 or margin_raw < 0.0:
+        return {
+            "passed": False,
+            "net_roi_pct": 0.0,
+            "net_apy_pct": 0.0,
+            "hurdle_apy_pct": 0.0,
+            "excess_apy_pct": 0.0,
+            "effective_days": round(max(0.0, h_days), 2),
+            "reason": "INVALID_HURDLE_PARAMS",
+        }
+
+    rf = rf_raw
+    margin = margin_raw
     hurdle = round(rf + margin, 2)
 
+    if h_days <= 0.0:
+        return {
+            "passed": False,
+            "net_roi_pct": 0.0,
+            "net_apy_pct": 0.0,
+            "hurdle_apy_pct": hurdle,
+            "excess_apy_pct": round(-rf, 2),
+            "effective_days": 0.0,
+            "reason": "INVALID_HOLDING_DAYS",
+        }
+
+    eff_days = max(1.0, h_days)
     if cap <= 0.0 or profit <= 0.0:
         return {
             "passed": False,
@@ -198,14 +251,23 @@ def evaluate_risk_free_hurdle(
             "net_apy_pct": 0.0,
             "hurdle_apy_pct": hurdle,
             "excess_apy_pct": round(-rf, 2),
-            "effective_days": round(max(1.0, float(holding_days)), 2),
+            "effective_days": round(eff_days, 2),
             "reason": "NON_POSITIVE_PROFIT" if cap > 0.0 else "INVALID_CAPITAL",
         }
 
-    eff_days = max(1.0, float(holding_days))
     net_roi_pct = (profit / cap) * 100.0
     net_apy_pct = net_roi_pct * (365.0 / eff_days)
     excess_apy_pct = net_apy_pct - rf
+    if not (math.isfinite(net_roi_pct) and math.isfinite(net_apy_pct) and math.isfinite(excess_apy_pct)):
+        return {
+            "passed": False,
+            "net_roi_pct": 0.0,
+            "net_apy_pct": 0.0,
+            "hurdle_apy_pct": hurdle,
+            "excess_apy_pct": 0.0,
+            "effective_days": round(eff_days, 2),
+            "reason": "NON_FINITE_OUTPUT",
+        }
     passed = bool(profit > 0.0 and net_roi_pct >= 0.30 and net_apy_pct >= hurdle)
     reason = ""
     if not passed:
@@ -221,6 +283,25 @@ def evaluate_risk_free_hurdle(
     }
 
 
+def _parse_ask_levels_strict(raw_levels: list[Any]) -> tuple[bool, list[tuple[float, float]]]:
+    """严格校验卖盘档位价格与数量有限性（任一档出现 NaN/Inf/非正值即 Fail-Closed）。"""
+    parsed: list[tuple[float, float]] = []
+    for lv in raw_levels:
+        if isinstance(lv, dict):
+            px = _parse_finite_float(lv.get("price"))
+            sz = _parse_finite_float(lv.get("size"))
+        elif isinstance(lv, (list, tuple)) and len(lv) >= 2:
+            px = _parse_finite_float(lv[0])
+            sz = _parse_finite_float(lv[1])
+        else:
+            return False, []
+        if px is None or sz is None or not (0.005 <= px <= 0.995) or sz <= 0.0:
+            return False, []
+        parsed.append((px, sz))
+    parsed.sort(key=lambda x: x[0])
+    return True, parsed
+
+
 def simulate_atomic_basket_fill(
     legs: list[dict[str, Any]],
     *,
@@ -228,8 +309,17 @@ def simulate_atomic_basket_fill(
     max_leg_slippage_bps: float = 80.0,
     require_clob_l2: bool = True,
 ) -> dict[str, Any]:
-    """模拟多腿篮子 All-or-None 原子成交：任一腿缺 CLOB_L2、深度不足或滑点超限即整篮放弃。"""
-    units = float(bundle_units)
+    """模拟多腿篮子 All-or-None 原子成交：全参数有限校验，按实际吃档后成本校验卖盘深度。"""
+    units = _parse_finite_float(bundle_units)
+    max_slip_limit = _parse_finite_float(max_leg_slippage_bps)
+    if units is None or max_slip_limit is None or max_slip_limit < 0.0:
+        return {
+            "passed": False,
+            "failed_reason": "NON_FINITE_INPUT",
+            "atomic_total_cost_usd": 0.0,
+            "max_observed_slippage_bps": 0.0,
+            "leg_fills": [],
+        }
     if not legs or units <= 0.0:
         return {
             "passed": False,
@@ -263,12 +353,53 @@ def simulate_atomic_basket_fill(
                 "leg_fills": leg_fills,
             }
 
-        ask_px = max(0.005, float(leg.get("ask_price") or 0.5))
+        raw_ask = leg.get("ask_price")
+        if raw_ask is None:
+            ask_px: float | None = 0.5
+        else:
+            ask_px = _parse_finite_float(raw_ask)
+        if ask_px is None or not (0.005 <= ask_px <= 0.995):
+            return {
+                "passed": False,
+                "failed_reason": "NON_FINITE_LEG_PRICE",
+                "failed_leg_index": idx,
+                "atomic_total_cost_usd": 0.0,
+                "max_observed_slippage_bps": round(max_slip, 2),
+                "leg_fills": leg_fills,
+            }
+
         asks_levels = leg.get("asks")
         if isinstance(asks_levels, list) and asks_levels:
-            est_stake = units * ask_px
-            fill = simulate_clob_fill({"asks": asks_levels}, side="BUY", stake_usd=est_stake)
-            if not bool(fill.get("ok")) or not bool(fill.get("depth_ok")):
+            levels_ok, asks_sorted = _parse_ask_levels_strict(asks_levels)
+            if not levels_ok or not asks_sorted:
+                return {
+                    "passed": False,
+                    "failed_reason": "NON_FINITE_BOOK_LEVEL",
+                    "failed_leg_index": idx,
+                    "atomic_total_cost_usd": 0.0,
+                    "max_observed_slippage_bps": round(max_slip, 2),
+                    "leg_fills": leg_fills,
+                }
+            # 严格按目标份额 units 逐档吃卖盘，以实际吃档后总成本与可用卖盘深度校验（不再用卖一价低估）
+            best_ask = asks_sorted[0][0]
+            rem_units = units
+            bought_units = 0.0
+            actual_cost = 0.0
+            total_avail_usd = sum(px * sz for px, sz in asks_sorted)
+            for px, sz in asks_sorted:
+                take_u = min(rem_units, sz)
+                bought_units += take_u
+                actual_cost += take_u * px
+                rem_units -= take_u
+                if rem_units <= 1e-9:
+                    break
+
+            if (
+                not math.isfinite(actual_cost)
+                or not math.isfinite(total_avail_usd)
+                or bought_units < units * (1.0 - 1e-6)
+                or total_avail_usd + 1e-9 < actual_cost
+            ):
                 return {
                     "passed": False,
                     "failed_reason": "INSUFFICIENT_LEVEL_DEPTH",
@@ -277,13 +408,30 @@ def simulate_atomic_basket_fill(
                     "max_observed_slippage_bps": round(max_slip, 2),
                     "leg_fills": leg_fills,
                 }
-            eff_px = float(fill.get("vwap_price") or ask_px)
-            slip_bps = float(fill.get("slippage_bps") or 0.0)
-            leg_cost = units * eff_px
+
+            eff_px = actual_cost / bought_units
+            slip_bps = max(0.0, (eff_px - best_ask) / max(0.01, best_ask) * 10_000.0)
+            leg_cost = actual_cost
         else:
-            depth_usd = float(leg.get("depth_usd") or 0.0)
-            req_depth = units * ask_px * 1.10
-            if depth_usd < req_depth:
+            raw_depth = leg.get("depth_usd")
+            raw_slip = leg.get("slippage_bps")
+            depth_usd = _parse_finite_float(0.0 if raw_depth is None else raw_depth)
+            slip_bps_opt = _parse_finite_float(0.0 if raw_slip is None else raw_slip)
+            if depth_usd is None or slip_bps_opt is None or depth_usd < 0.0 or slip_bps_opt < 0.0:
+                return {
+                    "passed": False,
+                    "failed_reason": "NON_FINITE_LEG_INPUT",
+                    "failed_leg_index": idx,
+                    "atomic_total_cost_usd": 0.0,
+                    "max_observed_slippage_bps": round(max_slip, 2),
+                    "leg_fills": leg_fills,
+                }
+            slip_bps = slip_bps_opt
+            eff_px = ask_px * (1.0 + slip_bps / 10_000.0)
+            leg_cost = units * eff_px
+            # 按实际吃档滑点后成本校验卖盘深度，而非按未滑点卖一价低估
+            req_depth = leg_cost * 1.10
+            if not math.isfinite(req_depth) or depth_usd < req_depth:
                 return {
                     "passed": False,
                     "failed_reason": "INSUFFICIENT_LEG_DEPTH",
@@ -292,11 +440,18 @@ def simulate_atomic_basket_fill(
                     "max_observed_slippage_bps": round(max_slip, 2),
                     "leg_fills": leg_fills,
                 }
-            slip_bps = float(leg.get("slippage_bps") or 0.0)
-            eff_px = ask_px * (1.0 + max(0.0, slip_bps) / 10_000.0)
-            leg_cost = units * eff_px
 
-        if slip_bps > float(max_leg_slippage_bps):
+        if not (math.isfinite(eff_px) and math.isfinite(slip_bps) and math.isfinite(leg_cost)):
+            return {
+                "passed": False,
+                "failed_reason": "NON_FINITE_LEG_OUTPUT",
+                "failed_leg_index": idx,
+                "atomic_total_cost_usd": 0.0,
+                "max_observed_slippage_bps": round(max_slip, 2),
+                "leg_fills": leg_fills,
+            }
+
+        if slip_bps > max_slip_limit:
             return {
                 "passed": False,
                 "failed_reason": "LEG_SLIPPAGE_EXCEEDED",
@@ -317,6 +472,15 @@ def simulate_atomic_basket_fill(
             "slippage_bps": round(slip_bps, 2),
         })
 
+    if not (math.isfinite(total_cost) and math.isfinite(max_slip)):
+        return {
+            "passed": False,
+            "failed_reason": "NON_FINITE_TOTAL_OUTPUT",
+            "atomic_total_cost_usd": 0.0,
+            "max_observed_slippage_bps": 0.0,
+            "leg_fills": [],
+        }
+
     return {
         "passed": True,
         "failed_reason": "",
@@ -327,6 +491,7 @@ def simulate_atomic_basket_fill(
 
 
 __all__ = [
+    "audit_basket_rule_and_oracle_risk",
     "audit_rule_and_oracle_risk",
     "evaluate_risk_free_hurdle",
     "simulate_atomic_basket_fill",

@@ -58,6 +58,11 @@ from quant_system.dashboard.routes_trading_terminal import (
     handle_trading_terminal_get,
     handle_trading_terminal_post,
 )
+from quant_system.dashboard.routes_institutional import (
+    INSTITUTIONAL_POST_PATHS,
+    handle_institutional_get,
+    handle_institutional_post,
+)
 from quant_system.dashboard.status_builder import (
     _CACHE_LOCK,
     _JSON_FILE_CACHE,
@@ -153,6 +158,7 @@ def _load_static_asset_cached(asset_path: Path) -> tuple[str, bytes, bytes]:
 
 def _inject_asset_version_hashes(html: str) -> str:
     """在运行时为 index.html 的 /static/*.css|js 自动附加 ?v=<hash>，改代码刷新即生效，无需手动 Ctrl+F5。"""
+
     def _repl(m: re.Match[str]) -> str:
         prefix, route, suffix = m.group(1), m.group(2), m.group(3)
         entry = STATIC_ASSET_MAP.get(route)
@@ -165,6 +171,7 @@ def _inject_asset_version_hashes(html: str) -> str:
             return f"{prefix}{route}?v={ver}{suffix}"
         except OSError:
             return m.group(0)
+
     return _ASSET_TAG_RE.sub(_repl, html)
 
 
@@ -183,11 +190,7 @@ def _load_index_html_cached(csrf_token: str) -> tuple[bytes, bytes]:
         cached = _INDEX_HTML_CACHE.get(cache_key)
         if cached is not None:
             return cached
-    html = (
-        HTML_PATH.read_text(encoding="utf-8")
-        .replace("__CSRF_TOKEN__", csrf_token)
-        .replace("__AIQ_CSRF_TOKEN__", csrf_token)
-    )
+    html = HTML_PATH.read_text(encoding="utf-8").replace("__CSRF_TOKEN__", csrf_token).replace("__AIQ_CSRF_TOKEN__", csrf_token)
     html = _inject_asset_version_hashes(html)
     raw = html.encode("utf-8")
     gz = gzip.compress(raw, compresslevel=5) if len(raw) >= 512 else b""
@@ -195,6 +198,7 @@ def _load_index_html_cached(csrf_token: str) -> tuple[bytes, bytes]:
         _INDEX_HTML_CACHE.clear()
         _INDEX_HTML_CACHE[cache_key] = (raw, gz)
     return raw, gz
+
 
 CSP_POLICY = (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
@@ -302,14 +306,17 @@ def _resolve_tv_advanced_asset(byol_root: Path, url_path: str) -> tuple[Path | N
         return None, "", 404
     return target, mime, 200
 
-AUTH_POST_PATHS: frozenset[str] = frozenset({
-    "/api/auth/setup",
-    "/api/auth/login",
-    "/api/auth/logout",
-    "/api/auth/reset-totp",
-    "/api/auth/factory-reset",
-    "/api/onboarding/complete",
-})
+
+AUTH_POST_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/auth/setup",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/reset-totp",
+        "/api/auth/factory-reset",
+        "/api/onboarding/complete",
+    }
+)
 
 ALLOWED_POST_PATHS: frozenset[str] = (
     SECURITY_POST_PATHS
@@ -318,6 +325,7 @@ ALLOWED_POST_PATHS: frozenset[str] = (
     | AGENT_HARNESS_POST_PATHS
     | RESEARCH_OS_POST_PATHS
     | TRADING_TERMINAL_POST_PATHS
+    | INSTITUTIONAL_POST_PATHS
     | AUTH_POST_PATHS
 )
 
@@ -326,11 +334,7 @@ def is_valid_origin(origin_header: str, expected_port: int) -> bool:
     if not origin_header:
         return False
     parsed = urlparse(origin_header.strip())
-    return (
-        parsed.scheme == "http"
-        and parsed.hostname in {"127.0.0.1", "localhost"}
-        and parsed.port == expected_port
-    )
+    return parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"} and parsed.port == expected_port
 
 
 def is_valid_host(host_header: str, expected_port: int) -> bool:
@@ -366,10 +370,11 @@ def _is_valid_non_loopback_origin(origin_header: str, host_header: str, expected
 
 
 class DashboardServer(ThreadingHTTPServer):
-    """带独立 CSRF Token、Host/CSP 防护、可选访问令牌与路径隔离的看板服务器。"""
+    """带独立 CSRF Token、Host/CSP 防护、可选访问令牌与路径隔离的高性能低延迟看板服务器。"""
 
     allow_reuse_address = os.name != "nt"
     daemon_threads = True
+    request_queue_size = 128
 
     def __init__(
         self,
@@ -406,17 +411,9 @@ class DashboardServer(ThreadingHTTPServer):
         self.pre_auth_token = secrets.token_urlsafe(24)
         self.allow_test_permissions_payload: bool = bool(allow_test_permissions_payload)
         self.allow_non_loopback: bool = bool(allow_non_loopback)
-        raw_dash_token = (
-            dashboard_token
-            if dashboard_token is not None
-            else os.environ.get("PRISMQUANT_DASHBOARD_TOKEN", "")
-        )
+        raw_dash_token = dashboard_token if dashboard_token is not None else os.environ.get("PRISMQUANT_DASHBOARD_TOKEN", "")
         self.dashboard_token: str = str(raw_dash_token or "").strip()
-        self.enable_background_feeds: bool = (
-            (server_address[1] != 0)
-            if enable_background_feeds is None
-            else bool(enable_background_feeds)
-        )
+        self.enable_background_feeds: bool = (server_address[1] != 0) if enable_background_feeds is None else bool(enable_background_feeds)
 
         self.status_path = Path(status_path) if status_path is not None else None
         self.paper_ledger_path = Path(paper_ledger_path) if paper_ledger_path is not None else None
@@ -434,9 +431,7 @@ class DashboardServer(ThreadingHTTPServer):
 
         _effective_secrets = Path(secrets_path) if secrets_path is not None else None
         if _effective_secrets is None and vault_path is None:
-            _sandbox_probe = self.runtime_config_path or self.status_path or (
-                Path(kill_switch_path) if kill_switch_path is not None else None
-            )
+            _sandbox_probe = self.runtime_config_path or self.status_path or (Path(kill_switch_path) if kill_switch_path is not None else None)
             if _sandbox_probe is not None:
                 try:
                     _sandbox_probe.resolve().relative_to(RUNTIME.resolve())
@@ -445,11 +440,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.secrets_path = _effective_secrets
         self.vault_path = Path(vault_path) if vault_path is not None else default_vault_path(self.secrets_path)
         eff_logs_base = self.logs_dir if self.logs_dir is not None else LOGS_DIR
-        self.security_audit_path = (
-            Path(security_audit_path)
-            if security_audit_path is not None
-            else (eff_logs_base.parent / "security_audit_chain.jsonl")
-        )
+        self.security_audit_path = Path(security_audit_path) if security_audit_path is not None else (eff_logs_base.parent / "security_audit_chain.jsonl")
         self.security_audit = TamperEvidentAuditChain(self.security_audit_path)
         auth_base_dir = (
             self.security_audit_path.parent
@@ -457,9 +448,7 @@ class DashboardServer(ThreadingHTTPServer):
             else (self.runtime_config_path.parent if runtime_config_path is not None else self.security_audit_path.parent)
         )
         self.auth_manager = DashboardAuthManager(auth_base_dir / "dashboard_auth.json")
-        self.host_sentinel = HostSecuritySentinel(
-            pin_store_path=self.security_audit_path.parent / "tls_cert_pins.json"
-        )
+        self.host_sentinel = HostSecuritySentinel(pin_store_path=self.security_audit_path.parent / "tls_cert_pins.json")
         self.radar_refresher = radar_refresher
         self.llm_tester = llm_tester
         self.venue_tester = venue_tester
@@ -531,6 +520,12 @@ def _strip_volatile_clock_for_etag(safe_payload: Any) -> Any:
 class _Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 15
+    # 启用 TCP_NODELAY，彻底消除 Windows 回环 40~200ms Delayed ACK 延迟
+    disable_nagle_algorithm = True
+
+    def address_string(self) -> str:
+        # 跳过标准库反向 DNS (getfqdn) 阻塞查表
+        return str(self.client_address[0]) if self.client_address else "127.0.0.1"
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
@@ -639,11 +634,7 @@ class _Handler(BaseHTTPRequestHandler):
         safe_payload = _sanitize_json_value(payload)
         body = json.dumps(safe_payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         if enable_etag and status == 200:
-            hash_bytes = (
-                json.dumps(_strip_volatile_clock_for_etag(safe_payload), ensure_ascii=False, allow_nan=False).encode("utf-8")
-                if ignore_clock_in_etag
-                else body
-            )
+            hash_bytes = json.dumps(_strip_volatile_clock_for_etag(safe_payload), ensure_ascii=False, allow_nan=False).encode("utf-8") if ignore_clock_in_etag else body
             etag = f'W/"{hashlib.sha1(hash_bytes).hexdigest()[:16]}"'
         else:
             etag = ""
@@ -792,9 +783,7 @@ class _Handler(BaseHTTPRequestHandler):
                 jar.load(raw_cookie)
                 morsel = jar.get("pq_dash_session")
                 if morsel is not None and morsel.value:
-                    if secrets.compare_digest(morsel.value, cookie_sig) or secrets.compare_digest(
-                        morsel.value, expected
-                    ):
+                    if secrets.compare_digest(morsel.value, cookie_sig) or secrets.compare_digest(morsel.value, expected):
                         return True
             except Exception:  # noqa: BLE001
                 pass
@@ -837,11 +826,7 @@ class _Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed_url.query)
         host_hdr = self.headers.get("Host", "")
 
-        host_ok = is_valid_host(host_hdr, srv.server_port) or (
-            srv.allow_non_loopback
-            and bool(srv.dashboard_token)
-            and _is_valid_non_loopback_host(host_hdr, srv.server_port)
-        )
+        host_ok = is_valid_host(host_hdr, srv.server_port) or (srv.allow_non_loopback and bool(srv.dashboard_token) and _is_valid_non_loopback_host(host_hdr, srv.server_port))
         if not host_ok:
             self._send_json({"error": "Host 校验失败：仅允许本机 127.0.0.1 / localhost 访问"}, 403)
             return
@@ -865,11 +850,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         admin_tok = extract_session_cookie(self.headers.get("Cookie"))
         if path in {"/", "/index.html"}:
-            bootstrap_tok = (
-                srv.pre_auth_token
-                if (srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok))
-                else srv.csrf_token
-            )
+            bootstrap_tok = srv.pre_auth_token if (srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok)) else srv.csrf_token
             raw_html, gz_html = _load_index_html_cached(bootstrap_tok)
             self._send_payload_bytes(
                 raw_html,
@@ -878,6 +859,9 @@ class _Handler(BaseHTTPRequestHandler):
                 cache_control="no-store",
                 precompressed_gz=gz_html,
             )
+            return
+        if path == "/api/ping":
+            self._send_json({"ok": True, "ts_ms": int(time.time() * 1000), "tcp_nodelay": True}, 200)
             return
         if path == "/api/auth/status":
             is_fresh = not (
@@ -1026,6 +1010,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if handle_trading_terminal_get(self, srv, path, qs):
             return
+        if handle_institutional_get(self, srv, path, qs):
+            return
 
         self._send_json({"error": "未找到接口"}, 404)
 
@@ -1037,11 +1023,7 @@ class _Handler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed_url.query)
         host_hdr = self.headers.get("Host", "")
 
-        host_ok = is_valid_host(host_hdr, srv.server_port) or (
-            srv.allow_non_loopback
-            and bool(srv.dashboard_token)
-            and _is_valid_non_loopback_host(host_hdr, srv.server_port)
-        )
+        host_ok = is_valid_host(host_hdr, srv.server_port) or (srv.allow_non_loopback and bool(srv.dashboard_token) and _is_valid_non_loopback_host(host_hdr, srv.server_port))
         if not host_ok:
             self._send_json({"error": "Host 校验失败：仅允许本机 127.0.0.1 / localhost 访问"}, 403)
             return
@@ -1091,22 +1073,15 @@ class _Handler(BaseHTTPRequestHandler):
 
         origin = self.headers.get("Origin", "")
         origin_ok = is_valid_origin(origin, srv.server_port) or (
-            srv.allow_non_loopback
-            and bool(srv.dashboard_token)
-            and _is_valid_non_loopback_origin(origin, host_hdr, srv.server_port)
+            srv.allow_non_loopback and bool(srv.dashboard_token) and _is_valid_non_loopback_origin(origin, host_hdr, srv.server_port)
         )
         if not origin_ok:
             self._send_json({"error": "Origin 校验失败：仅允许本机看板同端口请求"}, 403)
             return
 
         token = self.headers.get("X-PrismQuant-Token") or self.headers.get("X-AIQ-Token") or ""
-        allow_pre_auth_token = path in {"/api/auth/login", "/api/auth/reset-totp", "/api/auth/factory-reset"} or (
-            path == "/api/auth/setup" and not srv.auth_manager.is_enabled()
-        )
-        token_ok = bool(token) and (
-            secrets.compare_digest(token, srv.csrf_token)
-            or (allow_pre_auth_token and secrets.compare_digest(token, srv.pre_auth_token))
-        )
+        allow_pre_auth_token = path in {"/api/auth/login", "/api/auth/reset-totp", "/api/auth/factory-reset"} or (path == "/api/auth/setup" and not srv.auth_manager.is_enabled())
+        token_ok = bool(token) and (secrets.compare_digest(token, srv.csrf_token) or (allow_pre_auth_token and secrets.compare_digest(token, srv.pre_auth_token)))
         if not token_ok:
             self._send_json({"ok": False, "code": "CSRF_INVALID", "error": "安全令牌缺失或无效"}, 403)
             return
@@ -1185,11 +1160,7 @@ class _Handler(BaseHTTPRequestHandler):
                 session_token=admin_tok,
                 totp_code=totp_code,
                 recovery_key=recovery_key,
-                verify_totp_fn=(
-                    (lambda code: srv.security_vault.verify_totp_for_admin_reset(code))
-                    if srv.security_vault.is_enrolled()
-                    else None
-                ),
+                verify_totp_fn=((lambda code: srv.security_vault.verify_totp_for_admin_reset(code)) if srv.security_vault.is_enrolled() else None),
                 verify_recovery_fn=_verify_recovery_key if srv.security_vault.is_enrolled() else None,
                 require_auth=srv.auth_manager.is_enabled(),
                 pre_wipe_hook=_pre_wipe_hook,
@@ -1257,6 +1228,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if handle_trading_terminal_post(self, srv, path, body):
             return
+        if handle_institutional_post(self, srv, path, body):
+            return
 
         self._send_json({"error": "未找到接口"}, 404)
 
@@ -1297,14 +1270,13 @@ def serve(
         )
     except OSError as err:
         print(
-            f"启动失败：端口 {port} 已被另一个 PrismQuant 看板进程占用（{err}）。"
-            "请先关闭旧的看板终端窗口后再重新启动。",
+            f"启动失败：端口 {port} 已被另一个 PrismQuant 看板进程占用（{err}）。请先关闭旧的看板终端窗口后再重新启动。",
             flush=True,
         )
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.35.0 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.40.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 
@@ -1370,16 +1342,50 @@ def serve(
 
 
 __all__ = [
-    "ALLOWED_POST_PATHS", "CRYPTO_OMNI_SCAN_PATH", "CSP_POLICY", "DEFAULT_HOST", "DEFAULT_PORT",
-    "DashboardServer", "EVOLUTION_REPORT_PATH", "FUTURES_PAPER_LEDGER_PATH", "H19_WATCHLIST_PATH",
-    "HTML_PATH", "KILL_SWITCH_PATH", "LEVERAGE_AUDIT_PATH", "LIVE_LEDGER_PATH", "LOGO_PATH",
-    "LOGS_DIR", "OPTIONS_SNAPSHOTS_DIR", "PAPER_LEDGER_PATH", "PAPER_VALIDATION_PATH",
-    "PREDICTION_PAPER_LEDGER_PATH", "PREDICTION_SCAN_PATH", "RISK_RADAR_PATH", "RUNTIME", "STATUS_PATH",
-    "_CACHE_LOCK", "_JSON_FILE_CACHE", "_OPTIONS_SUMMARY_CACHE", "_SPY_SPOTS_CACHE",
-    "_build_curves_payload", "_extract_unsealed_venue_creds", "_genome_to_experimental_v45",
-    "_latest_options_summary", "_offline_pytest_scope_payload", "_parse_security_qa_input",
-    "_read_json", "_read_json_cached", "_resolve_experimental_v45",
-    "_resolve_unseal_factors", "_safe_float", "_sanitize_json_value", "_spy_spots_from_options",
-    "_system_info", "build_status_payload", "create_server",
-    "is_valid_host", "is_valid_origin", "serve",
+    "ALLOWED_POST_PATHS",
+    "CRYPTO_OMNI_SCAN_PATH",
+    "CSP_POLICY",
+    "DEFAULT_HOST",
+    "DEFAULT_PORT",
+    "DashboardServer",
+    "EVOLUTION_REPORT_PATH",
+    "FUTURES_PAPER_LEDGER_PATH",
+    "H19_WATCHLIST_PATH",
+    "HTML_PATH",
+    "KILL_SWITCH_PATH",
+    "LEVERAGE_AUDIT_PATH",
+    "LIVE_LEDGER_PATH",
+    "LOGO_PATH",
+    "LOGS_DIR",
+    "OPTIONS_SNAPSHOTS_DIR",
+    "PAPER_LEDGER_PATH",
+    "PAPER_VALIDATION_PATH",
+    "PREDICTION_PAPER_LEDGER_PATH",
+    "PREDICTION_SCAN_PATH",
+    "RISK_RADAR_PATH",
+    "RUNTIME",
+    "STATUS_PATH",
+    "_CACHE_LOCK",
+    "_JSON_FILE_CACHE",
+    "_OPTIONS_SUMMARY_CACHE",
+    "_SPY_SPOTS_CACHE",
+    "_build_curves_payload",
+    "_extract_unsealed_venue_creds",
+    "_genome_to_experimental_v45",
+    "_latest_options_summary",
+    "_offline_pytest_scope_payload",
+    "_parse_security_qa_input",
+    "_read_json",
+    "_read_json_cached",
+    "_resolve_experimental_v45",
+    "_resolve_unseal_factors",
+    "_safe_float",
+    "_sanitize_json_value",
+    "_spy_spots_from_options",
+    "_system_info",
+    "build_status_payload",
+    "create_server",
+    "is_valid_host",
+    "is_valid_origin",
+    "serve",
 ]

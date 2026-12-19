@@ -87,7 +87,8 @@ def test_prediction_ledger_mtm_and_early_close_preserves_brier(tmp_path: Path) -
 
     ex = lg.close_position_early(market_id="mk-early-2", exit_prob=0.88, reason="AUTO_EARLY_TP")
     assert ex["ok"] is True
-    assert abs(ex["pnl_usd"] - 30.40) <= 0.05
+    # V2 真实会计：入场与提前平仓均扣减 Taker 费率 (0.0625*p*(1-p)) + Polygon Gas ($0.02)，净利严格低于毛利 30.40
+    assert 28.0 < ex["pnl_usd"] < 30.40
     assert len(lg.state["positions"]) == 0
     # 关键不变量：提前平仓不污染到期 Brier 分！
     assert lg.state["brier_score"] == 0.04
@@ -348,7 +349,7 @@ def test_dashboard_prediction_auto_toggle_and_close_early_endpoints(tmp_path: Pa
         )
         try:
             urllib.request.urlopen(req_bad, timeout=5)
-            assert False, "缺少 CSRF Token 不应通过"
+            raise AssertionError("缺少 CSRF Token 不应通过")
         except urllib.error.HTTPError as err:
             assert err.code == 403
 
@@ -385,7 +386,8 @@ def test_dashboard_prediction_auto_toggle_and_close_early_endpoints(tmp_path: Pa
         with urllib.request.urlopen(req_close, timeout=5) as resp:
             d_cl = json.loads(resp.read().decode("utf-8"))
         assert d_cl["ok"] is True
-        assert d_cl["pnl_usd"] == 15.0  # 60 shares * 0.75 - 30 = +15.0
+        # V2 真实会计扣减双边 Taker 费与 Polygon Gas，净利严格低于毛利 15.0
+        assert 13.0 < d_cl["pnl_usd"] < 15.0
     finally:
         runner = auto_mod.get_prediction_auto_runner(runtime_config_path=cfg_p, secrets_path=tmp_path / "secrets.json")
         runner.stop()

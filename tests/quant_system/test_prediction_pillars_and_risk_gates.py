@@ -505,7 +505,7 @@ def test_5m_shadow_control_and_llm_clause_auditor(tmp_path: Path, monkeypatch: p
         runtime_config_path=tmp_path / "offline_cfg.json",
         secrets_path=tmp_path / "offline_sec.json",
     )
-    assert ev_res["model_source"] == "BAYES_QUANT_ONLY"
+    assert ev_res["model_source"] == "MARKET_BASELINE_NO_LLM"
     assert ev_res["rule_risk_tier"] == "HIGH"
     assert ev_res["action"] == "PASS"
     assert ev_res["kelly_weight_pct"] == 0.0

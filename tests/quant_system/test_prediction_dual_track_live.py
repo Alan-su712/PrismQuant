@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from quant_system.prediction.binance_prediction_client import BinancePredictionClient
 from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
 from quant_system.runtime_config import load_runtime_config

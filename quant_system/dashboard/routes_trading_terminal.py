@@ -14,6 +14,7 @@ _SERVICE_CACHE_LOCK = threading.Lock()
 TRADING_TERMINAL_POST_PATHS: frozenset[str] = frozenset(
     {
         "/api/terminal/order",
+        "/api/terminal/order-preview",
         "/api/terminal/cancel",
         "/api/terminal/flatten",
         "/api/terminal/reset-paper",
@@ -44,7 +45,7 @@ def _service_for(srv: Any) -> TradingTerminalService:
             secrets_path=getattr(srv, "secrets_path", None),
             security_vault=getattr(srv, "security_vault", None),
         )
-        setattr(srv, "_trading_terminal_service", svc)
+        srv._trading_terminal_service = svc
         return svc
 
 
@@ -78,12 +79,12 @@ def handle_trading_terminal_get(handler: Any, srv: Any, path: str, qs: dict[str,
             market = _qs_first(qs, "market", "crypto")
             symbol = _qs_first(qs, "symbol", "NVDA" if market == "tradfi" else "BTCUSDT")
             interval = _qs_first(qs, "interval", "1h")
-            limit_raw = _qs_first(qs, "limit", "240")
+            limit_raw = _qs_first(qs, "limit", "1000")
             force = _qs_first(qs, "force", "0").lower() in {"1", "true", "yes"}
             try:
                 limit = int(limit_raw)
             except ValueError:
-                limit = 240
+                limit = 1000
             klines_payload = svc.get_klines(
                 market=market,
                 symbol=symbol,
@@ -103,11 +104,11 @@ def handle_trading_terminal_get(handler: Any, srv: Any, path: str, qs: dict[str,
             symbol = _qs_first(qs, "symbol", "NVDA" if market == "tradfi" else "BTCUSDT")
             interval = _qs_first(qs, "interval", "1m")
             mode = _qs_first(qs, "mode", "paper")
-            limit_raw = _qs_first(qs, "limit", "240")
+            limit_raw = _qs_first(qs, "limit", "800")
             try:
                 limit = int(limit_raw)
             except ValueError:
-                limit = 240
+                limit = 800
             payload = svc.get_snapshot(market=market, symbol=symbol, interval=interval, mode=mode, limit=limit)
             handler._send_json(payload, 200)
         except Exception as err:  # noqa: BLE001
@@ -126,11 +127,7 @@ def handle_trading_terminal_get(handler: Any, srv: Any, path: str, qs: dict[str,
             force = force_raw in {"1", "true", "yes"}
             book = svc.get_book_and_trades(market, symbol, force=force)
             mark_px = float(book.get("mid_price", 0.0))
-            acct = (
-                svc._crypto_paper.snapshot(book["symbol"], mark_px)
-                if book["market"] == "crypto"
-                else svc._tradfi_paper_snapshot(book["symbol"], mark_px)
-            )
+            acct = svc._crypto_paper.snapshot(book["symbol"], mark_px) if book["market"] == "crypto" else svc._tradfi_paper_snapshot(book["symbol"], mark_px)
             tail_candles = svc.get_tail_candles(book["market"], book["symbol"], interval, limit=4) if interval else []
             handler._send_json(
                 {
@@ -156,6 +153,26 @@ def handle_trading_terminal_post(handler: Any, srv: Any, path: str, body: dict[s
 
     svc = _service_for(srv)
     try:
+        if path == "/api/terminal/order-preview":
+            st, res = svc.preview_order(
+                market=str(body.get("market", "crypto")),
+                symbol=str(body.get("symbol", "")),
+                side=str(body.get("side", "BUY")),
+                order_type=str(body.get("order_type", "LIMIT")),
+                size_mode=str(body.get("size_mode", "usd")),
+                amount=body.get("amount", 0.0),
+                limit_price=body.get("limit_price"),
+                stop_price=body.get("stop_price"),
+                tif=str(body.get("tif", "GTC")),
+                post_only=bool(body.get("post_only", False)),
+                reduce_only=bool(body.get("reduce_only", False)),
+                stop_loss_price=body.get("stop_loss_price"),
+                take_profit_price=body.get("take_profit_price"),
+                mode=str(body.get("mode", "paper")),
+            )
+            handler._send_json(res, st)
+            return True
+
         if path == "/api/terminal/order":
             st, res = svc.submit_order(
                 market=str(body.get("market", "crypto")),
@@ -165,6 +182,12 @@ def handle_trading_terminal_post(handler: Any, srv: Any, path: str, body: dict[s
                 size_mode=str(body.get("size_mode", "asset")),
                 amount=body.get("amount", 0.0),
                 limit_price=body.get("limit_price"),
+                stop_price=body.get("stop_price"),
+                tif=str(body.get("tif", "GTC")),
+                post_only=bool(body.get("post_only", False)),
+                reduce_only=bool(body.get("reduce_only", False)),
+                stop_loss_price=body.get("stop_loss_price"),
+                take_profit_price=body.get("take_profit_price"),
                 mode=str(body.get("mode", "paper")),
                 live_confirmed=bool(body.get("live_confirmed", False)),
                 confirm_symbol=str(body.get("confirm_symbol", "")),

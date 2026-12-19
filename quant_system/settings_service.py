@@ -29,7 +29,7 @@ from quant_system.runtime_config import (
 from quant_system.secrets_store import delete_secret, get_secret_masked, set_secret
 from quant_system.strategy.registry import STRATEGY_REGISTRY, strategy_choices
 
-VERSION_DISPLAY = "v0.35.0"
+VERSION_DISPLAY = "v0.40.0"
 
 OFFICIAL_LLM_HOSTS: dict[str, frozenset[str]] = {
     "deepseek": frozenset({"api.deepseek.com"}),
@@ -43,70 +43,89 @@ OFFICIAL_LLM_HOSTS: dict[str, frozenset[str]] = {
 }
 
 OFFICIAL_VENUE_HOSTS: dict[str, frozenset[str]] = {
-    "binance": frozenset({
-        "api.binance.com",
-        "api1.binance.com",
-        "api2.binance.com",
-        "api3.binance.com",
-        "api4.binance.com",
-        "fapi.binance.com",
-        "testnet.binance.vision",
-        "testnet.binancefuture.com",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "bybit": frozenset({
-        "api.bybit.com",
-        "api.bytick.com",
-        "api-testnet.bybit.com",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "okx": frozenset({
-        "www.okx.com",
-        "aws.okx.com",
-        "my.okx.com",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "bitget": frozenset({
-        "api.bitget.com",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "gateio": frozenset({
-        "api.gateio.ws",
-        "fx-api-testnet.gateio.ws",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "kucoin": frozenset({
-        "api.kucoin.com",
-        "api-futures.kucoin.com",
-        "openapi-sandbox.kucoin.com",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "hyperliquid": frozenset({
-        "api.hyperliquid.xyz",
-        "api.hyperliquid-testnet.xyz",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "alpaca": frozenset({
-        "api.alpaca.markets",
-        "paper-api.alpaca.markets",
-        "data.alpaca.markets",
-        "127.0.0.1",
-        "localhost",
-    }),
-    "tradier": frozenset({
-        "api.tradier.com",
-        "sandbox.tradier.com",
-        "127.0.0.1",
-        "localhost",
-    }),
+    "binance": frozenset(
+        {
+            "api.binance.com",
+            "api1.binance.com",
+            "api2.binance.com",
+            "api3.binance.com",
+            "api4.binance.com",
+            "fapi.binance.com",
+            "testnet.binance.vision",
+            "testnet.binancefuture.com",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "bybit": frozenset(
+        {
+            "api.bybit.com",
+            "api.bytick.com",
+            "api-testnet.bybit.com",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "okx": frozenset(
+        {
+            "www.okx.com",
+            "aws.okx.com",
+            "my.okx.com",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "bitget": frozenset(
+        {
+            "api.bitget.com",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "gateio": frozenset(
+        {
+            "api.gateio.ws",
+            "fx-api-testnet.gateio.ws",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "kucoin": frozenset(
+        {
+            "api.kucoin.com",
+            "api-futures.kucoin.com",
+            "openapi-sandbox.kucoin.com",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "hyperliquid": frozenset(
+        {
+            "api.hyperliquid.xyz",
+            "api.hyperliquid-testnet.xyz",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "alpaca": frozenset(
+        {
+            "api.alpaca.markets",
+            "paper-api.alpaca.markets",
+            "data.alpaca.markets",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
+    "tradier": frozenset(
+        {
+            "api.tradier.com",
+            "sandbox.tradier.com",
+            "127.0.0.1",
+            "localhost",
+        }
+    ),
     "ibkr": frozenset({"127.0.0.1", "localhost", "::1"}),
+    "moomoo": frozenset({"127.0.0.1", "localhost", "::1"}),
     "schwab": frozenset({"api.schwabapi.com"}),
 }
 
@@ -116,25 +135,27 @@ def build_strategy_catalog() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for name in strategy_choices():
         spec = STRATEGY_REGISTRY[name]
-        out.append({
-            "name": spec.name,
-            "label_cn": spec.label_cn,
-            "research_id": spec.research_id,
-            "validated": bool(spec.validated),
-            "paper_only": bool(spec.paper_only),
-            "max_positions": int(spec.max_positions),
-            "max_position_pct": float(spec.max_position_pct),
-            "intraday_stop_loss_pct": float(spec.intraday_stop_loss_pct),
-            "history_days": int(spec.history_days),
-            "defensive_symbol": spec.defensive_symbol,
-            "universe": list(spec.universe),
-            "universe_size": len(spec.universe),
-            "asset_kind": str(getattr(spec, "asset_kind", "etf_basket")),
-            "is_custom": bool(getattr(spec, "is_custom", False)),
-            "source_file": str(getattr(spec, "source_file", "")),
-            "summary": str(getattr(spec, "summary", "")),
-            "ast_status": "passed" if bool(getattr(spec, "is_custom", False)) else "builtin",
-        })
+        out.append(
+            {
+                "name": spec.name,
+                "label_cn": spec.label_cn,
+                "research_id": spec.research_id,
+                "validated": bool(spec.validated),
+                "paper_only": bool(spec.paper_only),
+                "max_positions": int(spec.max_positions),
+                "max_position_pct": float(spec.max_position_pct),
+                "intraday_stop_loss_pct": float(spec.intraday_stop_loss_pct),
+                "history_days": int(spec.history_days),
+                "defensive_symbol": spec.defensive_symbol,
+                "universe": list(spec.universe),
+                "universe_size": len(spec.universe),
+                "asset_kind": str(getattr(spec, "asset_kind", "etf_basket")),
+                "is_custom": bool(getattr(spec, "is_custom", False)),
+                "source_file": str(getattr(spec, "source_file", "")),
+                "summary": str(getattr(spec, "summary", "")),
+                "ast_status": "passed" if bool(getattr(spec, "is_custom", False)) else "builtin",
+            }
+        )
     return out
 
 
@@ -150,11 +171,7 @@ def build_settings_snapshot(
     for pid, meta in LLM_PROVIDER_PRESETS.items():
         sec_name = str(meta.get("secret_name") or "")
         env_var = str(meta.get("env_var") or "") or None
-        key_info = (
-            get_secret_masked(sec_name, env_var=env_var, path=secrets_path)
-            if sec_name
-            else {"configured": True, "masked": "免密钥", "source": "local"}
-        )
+        key_info = get_secret_masked(sec_name, env_var=env_var, path=secrets_path) if sec_name else {"configured": True, "masked": "免密钥", "source": "local"}
         llm_presets_out[pid] = {
             "id": pid,
             "label": meta["label"],
@@ -184,12 +201,14 @@ def build_settings_snapshot(
         all_configured = True
         for sf in vmeta.get("secret_fields") or []:
             st = get_secret_masked(sf["key"], env_var=sf.get("env") or None, path=secrets_path)
-            fields_out.append({
-                "key": sf["key"],
-                "env": sf.get("env") or "",
-                "label": sf["label"],
-                "status": st,
-            })
+            fields_out.append(
+                {
+                    "key": sf["key"],
+                    "env": sf.get("env") or "",
+                    "label": sf["label"],
+                    "status": st,
+                }
+            )
             if not st["configured"] and "可选" not in str(sf["label"]):
                 all_configured = False
         if vid == "schwab":
@@ -217,10 +236,7 @@ def build_settings_snapshot(
 
     eff_cfg_path = Path(config_path or _rt_cfg.DEFAULT_RUNTIME_CONFIG_PATH)
     eff_sec_path = Path(secrets_path) if secrets_path is not None else default_secrets_path()
-    configured_secret_cnt = sum(
-        1 for k in _allowed_secret_keys()
-        if get_secret_masked(k, path=secrets_path).get("configured")
-    )
+    configured_secret_cnt = sum(1 for k in _allowed_secret_keys() if get_secret_masked(k, path=secrets_path).get("configured"))
     runtime_env = {
         "python_version": platform.python_version(),
         "os_platform": f"{platform.system()} {platform.release()}".strip(),
@@ -354,44 +370,24 @@ def _validate_endpoint_exfiltration_guard(
 
     if "llm_base_url" in cfg_patch and str(new_cfg.llm_base_url or "").strip():
         new_host = _extract_url_hostname(new_cfg.llm_base_url)
-        prev_host = (
-            _extract_url_hostname(prev_cfg.resolved_llm_base_url())
-            if prev_cfg.llm_provider == new_cfg.llm_provider
-            else ""
-        )
+        prev_host = _extract_url_hostname(prev_cfg.resolved_llm_base_url()) if prev_cfg.llm_provider == new_cfg.llm_provider else ""
         trusted_hosts = OFFICIAL_LLM_HOSTS.get(new_cfg.llm_provider, frozenset())
         p_meta = LLM_PROVIDER_PRESETS.get(new_cfg.llm_provider, {})
         sec_name = str(p_meta.get("secret_name") or "")
         requires_key = bool(p_meta.get("requires_key", True))
         provided_new_key = bool(sec_name and str(sec_map.get(sec_name) or "").strip())
         clearing_key = bool(sec_name and sec_name in cleared)
-        if (
-            requires_key
-            and new_host
-            and new_host != prev_host
-            and new_host not in trusted_hosts
-            and not provided_new_key
-            and not clearing_key
-        ):
+        if requires_key and new_host and new_host != prev_host and new_host not in trusted_hosts and not provided_new_key and not clearing_key:
             raise ValueError(
-                f"安全限制：将模型接口地址变更为自定义域名 ({new_host}) 时，必须同时重新输入对应的 API Key"
-                "（禁止直接复用本机已保存的官方密钥，防止两步式密钥外带泄露）。"
+                f"安全限制：将模型接口地址变更为自定义域名 ({new_host}) 时，必须同时重新输入对应的 API Key（禁止直接复用本机已保存的官方密钥，防止两步式密钥外带泄露）。"
             )
 
     if "venue_base_url" in cfg_patch and str(new_cfg.venue_base_url or "").strip():
         new_vhost = _extract_url_hostname(new_cfg.venue_base_url)
         prev_default_vurl = str(VENUE_PRESETS.get(prev_cfg.venue, {}).get("default_base_url") or "")
-        prev_vhost = (
-            _extract_url_hostname(prev_cfg.venue_base_url or prev_default_vurl)
-            if prev_cfg.venue == new_cfg.venue
-            else ""
-        )
+        prev_vhost = _extract_url_hostname(prev_cfg.venue_base_url or prev_default_vurl) if prev_cfg.venue == new_cfg.venue else ""
         trusted_vhosts = OFFICIAL_VENUE_HOSTS.get(new_cfg.venue, frozenset())
-        v_sec_fields = [
-            str(sf.get("key") or "")
-            for sf in (VENUE_PRESETS.get(new_cfg.venue, {}).get("secret_fields") or [])
-            if sf.get("key")
-        ]
+        v_sec_fields = [str(sf.get("key") or "") for sf in (VENUE_PRESETS.get(new_cfg.venue, {}).get("secret_fields") or []) if sf.get("key")]
         provided_new_vkey = any(bool(str(sec_map.get(k) or "").strip()) for k in v_sec_fields)
         clearing_vkey = any(k in cleared for k in v_sec_fields)
         if (
@@ -404,8 +400,7 @@ def _validate_endpoint_exfiltration_guard(
             and not clearing_vkey
         ):
             raise ValueError(
-                f"安全限制：将交易渠道网关变更为自定义域名 ({new_vhost}) 时，必须同时重新输入对应的 API Key"
-                "（禁止直接复用金库内已保存的官方密钥，防止两步式密钥外带泄露）。"
+                f"安全限制：将交易渠道网关变更为自定义域名 ({new_vhost}) 时，必须同时重新输入对应的 API Key（禁止直接复用金库内已保存的官方密钥，防止两步式密钥外带泄露）。"
             )
 
 

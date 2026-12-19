@@ -27,7 +27,7 @@ from quant_system.prediction.risk_gates import (
     audit_rule_and_oracle_risk,
     evaluate_risk_free_hurdle,
 )
-from quant_system.prediction.superforecaster import polymarket_dynamic_taker_fee_prob
+from quant_system.prediction.superforecaster import compute_polymarket_taker_fee_rate
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
@@ -72,6 +72,7 @@ def scan_tail_carry_opportunities(
     clob_books_override: dict[str, dict[str, Any]] | None = None,
     save_path: Path | None = PREDICTION_TAIL_CARRY_SCAN_PATH,
     persist: bool = True,
+    observe_only: bool = True,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """扫描 Polymarket 尾盘客观结算源的高确定性债息搬砖机会。"""
@@ -195,7 +196,7 @@ def scan_tail_carry_opportunities(
         elif require_clob_l2:
             depth_ok = False
 
-        fee_prob = polymarket_dynamic_taker_fee_prob(eff_ask) if bool(item["market"].get("feesEnabled", True)) else 0.0
+        fee_prob = compute_polymarket_taker_fee_rate(eff_ask) if bool(item["market"].get("feesEnabled", True)) else 0.0
         haircut = float(item["rule_audit"]["dispute_haircut_prob"])
         exp_payout = 1.0 - haircut
         net_profit_unit = exp_payout - eff_ask - fee_prob
@@ -233,6 +234,7 @@ def scan_tail_carry_opportunities(
             "suggested_stake_usd": stake_usd,
             "book_source": bk_src,
             "depth_ok": depth_ok,
+            "observe_only": bool(observe_only),
             "entry_slippage_bps": round(slip_bps, 1),
             "clob_token_yes": item["clob_token_yes"],
             "clob_token_no": item["clob_token_no"],
@@ -248,6 +250,7 @@ def scan_tail_carry_opportunities(
         "rejected_rule_risk": rejected_rule_risk,
         "rejected_rf_hurdle": rejected_rf_hurdle,
         "risk_free_apy_pct": round(float(risk_free_apy_pct), 2),
+        "observe_only": bool(observe_only),
         "rows": rows[:24],
         "errors": errors,
     }

@@ -21,6 +21,7 @@ from quant_system.venues.gateio_client import DEFAULT_GATEIO_BASE_URL, GateIOSpo
 from quant_system.venues.hyperliquid_client import DEFAULT_HYPERLIQUID_BASE_URL, HyperliquidClient
 from quant_system.venues.ibkr_client import DEFAULT_IBKR_GATEWAY_URL, IBKRClient
 from quant_system.venues.kucoin_client import DEFAULT_KUCOIN_BASE_URL, KuCoinSpotClient
+from quant_system.venues.moomoo_client import DEFAULT_MOOMOO_HOST, DEFAULT_MOOMOO_PORT, MoomooClient
 from quant_system.venues.okx_client import DEFAULT_OKX_BASE_URL, OKXSpotClient
 from quant_system.venues.schwab_venue import SchwabVenue
 from quant_system.venues.tradier_client import DEFAULT_TRADIER_SANDBOX_URL, TradierClient
@@ -48,8 +49,7 @@ def create_venue_client(
         gw_url = kwargs.pop("gateway_url", runtime_cfg.ibkr_gateway_url or DEFAULT_IBKR_GATEWAY_URL)
         acct_id = kwargs.pop(
             "account_id",
-            runtime_cfg.ibkr_account_id
-            or get_secret("ibkr_account_id", env_var="IBKR_ACCOUNT_ID", path=secrets_path),
+            runtime_cfg.ibkr_account_id or get_secret("ibkr_account_id", env_var="IBKR_ACCOUNT_ID", path=secrets_path),
         )
         verify_ssl = kwargs.pop("verify_ssl", runtime_cfg.ibkr_verify_ssl)
         return IBKRClient(gateway_url=gw_url, account_id=acct_id, verify_ssl=verify_ssl, **kwargs)
@@ -118,6 +118,17 @@ def create_venue_client(
         base_url = kwargs.pop("base_url", custom_base or DEFAULT_TRADIER_SANDBOX_URL)
         return TradierClient(access_token=token, account_id=acct_id, base_url=base_url, **kwargs)
 
+    if vid == "moomoo":
+        mm_host = kwargs.pop("host", getattr(runtime_cfg, "moomoo_host", DEFAULT_MOOMOO_HOST) or DEFAULT_MOOMOO_HOST)
+        mm_port = kwargs.pop("port", getattr(runtime_cfg, "moomoo_port", DEFAULT_MOOMOO_PORT) or DEFAULT_MOOMOO_PORT)
+        mm_env = kwargs.pop("trade_env", getattr(runtime_cfg, "moomoo_trade_env", "SIMULATE") or "SIMULATE")
+        mm_acct = kwargs.pop(
+            "account_id",
+            getattr(runtime_cfg, "moomoo_account_id", "") or get_secret("moomoo_account_id", env_var="MOOMOO_ACCOUNT_ID", path=secrets_path),
+        )
+        mm_pwd = kwargs.pop("unlock_pwd", get_secret("moomoo_unlock_pwd", env_var="MOOMOO_UNLOCK_PWD", path=secrets_path))
+        return MoomooClient(host=mm_host, port=mm_port, trade_env=mm_env, account_id=mm_acct, unlock_pwd=mm_pwd, **kwargs)
+
     if vid == "bitget":
         api_key = kwargs.pop("api_key", get_secret("bitget_api_key", env_var="BITGET_API_KEY", path=secrets_path))
         api_secret = kwargs.pop("api_secret", get_secret("bitget_api_secret", env_var="BITGET_API_SECRET", path=secrets_path))
@@ -184,4 +195,3 @@ def test_venue_connection(
 
 
 test_venue_connection.__test__ = False  # type: ignore[attr-defined]
-

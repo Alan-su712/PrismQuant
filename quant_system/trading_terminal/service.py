@@ -101,7 +101,7 @@ def _display_pair(symbol: str, market: str) -> str:
         return symbol
     for q in ("USDT", "USDC", "FDUSD", "BUSD"):
         if symbol.endswith(q) and len(symbol) > len(q):
-            return f"{symbol[:-len(q)]}/{q}"
+            return f"{symbol[: -len(q)]}/{q}"
     return symbol
 
 
@@ -203,11 +203,7 @@ class _CryptoPaperLedger:
     def locked_qty(self, symbol: str) -> float:
         with self._lock:
             return round(
-                sum(
-                    float(o.get("quantity", 0.0))
-                    for o in self._data.get("open_orders", [])
-                    if o.get("side") == "SELL" and o.get("symbol") == symbol
-                ),
+                sum(float(o.get("quantity", 0.0)) for o in self._data.get("open_orders", []) if o.get("side") == "SELL" and o.get("symbol") == symbol),
                 8,
             )
 
@@ -403,9 +399,7 @@ class _CryptoPaperLedger:
                     remaining.append(order)
                     continue
                 # 临时从挂单队列剔除后再执行成交扣款，防止锁定额重复计算
-                self._data["open_orders"] = [
-                    o for o in self._data.get("open_orders", []) if o.get("order_id") != order.get("order_id")
-                ]
+                self._data["open_orders"] = [o for o in self._data.get("open_orders", []) if o.get("order_id") != order.get("order_id")]
                 try:
                     self._execute_fill_locked(
                         symbol=symbol,
@@ -738,10 +732,7 @@ class TradingTerminalService:
                         except Exception:
                             ext_qt_ms = 0
                     has_ext_live = bool(ext_bid > 0 and ext_ask > 0) or ext_last > 0
-                    use_ext = has_ext_live and (
-                        (ext_qt_ms > 0 and ext_qt_ms > quote_time_ms)
-                        or (bid <= 0 or ask <= 0)
-                    )
+                    use_ext = has_ext_live and ((ext_qt_ms > 0 and ext_qt_ms > quote_time_ms) or (bid <= 0 or ask <= 0))
                     if use_ext:
                         if ext_bid > 0:
                             bid = ext_bid
@@ -909,11 +900,7 @@ class TradingTerminalService:
             )
 
         q_ms = int(quote_time_ms if quote_time_ms is not None else int(time.time() * 1000))
-        if (
-            feed_source != "offline_reference"
-            and last > 0
-            and (not recent_trades or q_ms > int(recent_trades[0].get("ts_ms") or 0) + 1000)
-        ):
+        if feed_source != "offline_reference" and last > 0 and (not recent_trades or q_ms > int(recent_trades[0].get("ts_ms") or 0) + 1000):
             ref_prev = float(recent_trades[0]["price"]) if recent_trades else regular_close
             recent_trades.insert(
                 0,
@@ -1008,13 +995,48 @@ class TradingTerminalService:
                 dict.fromkeys(
                     list(CRYPTO_TERMINAL_SYMBOLS)
                     + [
-                        "PEPEUSDT", "WIFUSDT", "TONUSDT", "SUIUSDT", "ADAUSDT", "DOTUSDT",
-                        "LTCUSDT", "BCHUSDT", "UNIUSDT", "ATOMUSDT", "NEARUSDT", "APTUSDT",
-                        "ARBUSDT", "OPUSDT", "INJUSDT", "AAVEUSDT", "MKRUSDT", "RENDERUSDT",
-                        "FETUSDT", "FILUSDT", "TRXUSDT", "SHIBUSDT", "BONKUSDT", "FLOKIUSDT",
-                        "TAOUSDT", "ENAUSDT", "ONDOUSDT", "PENDLEUSDT", "JUPUSDT", "WLDUSDT",
-                        "SEIUSDT", "TIAUSDT", "STXUSDT", "ICPUSDT", "ETCUSDT", "XLMUSDT",
-                        "HBARUSDT", "ALGOUSDT", "VETUSDT", "SANDUSDT", "MANAUSDT", "GRTUSDT",
+                        "PEPEUSDT",
+                        "WIFUSDT",
+                        "TONUSDT",
+                        "SUIUSDT",
+                        "ADAUSDT",
+                        "DOTUSDT",
+                        "LTCUSDT",
+                        "BCHUSDT",
+                        "UNIUSDT",
+                        "ATOMUSDT",
+                        "NEARUSDT",
+                        "APTUSDT",
+                        "ARBUSDT",
+                        "OPUSDT",
+                        "INJUSDT",
+                        "AAVEUSDT",
+                        "MKRUSDT",
+                        "RENDERUSDT",
+                        "FETUSDT",
+                        "FILUSDT",
+                        "TRXUSDT",
+                        "SHIBUSDT",
+                        "BONKUSDT",
+                        "FLOKIUSDT",
+                        "TAOUSDT",
+                        "ENAUSDT",
+                        "ONDOUSDT",
+                        "PENDLEUSDT",
+                        "JUPUSDT",
+                        "WLDUSDT",
+                        "SEIUSDT",
+                        "TIAUSDT",
+                        "STXUSDT",
+                        "ICPUSDT",
+                        "ETCUSDT",
+                        "XLMUSDT",
+                        "HBARUSDT",
+                        "ALGOUSDT",
+                        "VETUSDT",
+                        "SANDUSDT",
+                        "MANAUSDT",
+                        "GRTUSDT",
                     ]
                 )
             )
@@ -1038,10 +1060,7 @@ class TradingTerminalService:
                 return list(cached[1])
         out: list[dict[str, Any]] = []
         try:
-            url = (
-                "https://query1.finance.yahoo.com/v1/finance/search"
-                f"?q={urllib.parse.quote(q)}&quotesCount=12&newsCount=0&enableFuzzyQuery=false"
-            )
+            url = f"https://query1.finance.yahoo.com/v1/finance/search?q={urllib.parse.quote(q)}&quotesCount=12&newsCount=0&enableFuzzyQuery=false"
             data = json.loads(self._http_get(url, 1.8).decode("utf-8"))
             for item in data.get("quotes") or []:
                 qtype = str(item.get("quoteType") or "").upper()
@@ -1071,13 +1090,27 @@ class TradingTerminalService:
 
         if m == "crypto":
             cn_map = {
-                "BTCUSDT": "比特币 Bitcoin", "ETHUSDT": "以太坊 Ethereum", "SOLUSDT": "Solana 索拉纳",
-                "BNBUSDT": "币安币 BNB", "XRPUSDT": "瑞波币 XRP", "DOGEUSDT": "狗狗币 Dogecoin",
-                "AVAXUSDT": "雪崩协议 Avalanche", "LINKUSDT": "Chainlink 预言机", "SUIUSDT": "Sui",
-                "ADAUSDT": "艾达币 Cardano", "PEPEUSDT": "佩佩蛙 Pepe", "WIFUSDT": "dogwifhat",
-                "TONUSDT": "Toncoin", "ARBUSDT": "Arbitrum", "OPUSDT": "Optimism",
-                "AAVEUSDT": "Aave", "UNIUSDT": "Uniswap", "SHIBUSDT": "柴犬币 Shiba",
-                "TRXUSDT": "波场 TRON", "LTCUSDT": "莱特币 Litecoin", "NEARUSDT": "NEAR Protocol",
+                "BTCUSDT": "比特币 Bitcoin",
+                "ETHUSDT": "以太坊 Ethereum",
+                "SOLUSDT": "Solana 索拉纳",
+                "BNBUSDT": "币安币 BNB",
+                "XRPUSDT": "瑞波币 XRP",
+                "DOGEUSDT": "狗狗币 Dogecoin",
+                "AVAXUSDT": "雪崩协议 Avalanche",
+                "LINKUSDT": "Chainlink 预言机",
+                "SUIUSDT": "Sui",
+                "ADAUSDT": "艾达币 Cardano",
+                "PEPEUSDT": "佩佩蛙 Pepe",
+                "WIFUSDT": "dogwifhat",
+                "TONUSDT": "Toncoin",
+                "ARBUSDT": "Arbitrum",
+                "OPUSDT": "Optimism",
+                "AAVEUSDT": "Aave",
+                "UNIUSDT": "Uniswap",
+                "SHIBUSDT": "柴犬币 Shiba",
+                "TRXUSDT": "波场 TRON",
+                "LTCUSDT": "莱特币 Litecoin",
+                "NEARUSDT": "NEAR Protocol",
             }
             uni = self._get_crypto_spot_universe()
             scored: list[tuple[int, dict[str, Any]]] = []
@@ -1114,21 +1147,53 @@ class TradingTerminalService:
         except Exception:
             _CN_DICT = {}
         extra_tradfi = {
-            "BABA": "阿里巴巴 Alibaba", "PDD": "拼多多 PDD Holdings", "JD": "京东 JD.com",
-            "BIDU": "百度 Baidu", "NIO": "蔚来 NIO", "XPEV": "小鹏汽车 XPeng", "LI": "理想汽车 Li Auto",
-            "MSTR": "微策略 Strategy (MicroStrategy)", "SMCI": "超微电脑 Super Micro",
-            "SOXL": "3倍做多半导体 ETF", "SOXS": "3倍做空半导体 ETF", "TQQQ": "3倍做多纳指100 ETF",
-            "SQQQ": "3倍做空纳指100 ETF", "UPRO": "3倍做多标普500 ETF", "VOO": "先锋标普500 ETF",
-            "VTI": "先锋全美股市 ETF", "SCHD": "嘉信红利 ETF", "JEPI": "摩根收益 ETF",
-            "HOOD": "Robinhood 券商", "SOFI": "SoFi 金融科技", "RKLB": "Rocket Lab 航天",
-            "IONQ": "IonQ 量子计算", "HIMS": "Hims & Hers 医疗", "RIVN": "Rivian 电动车",
-            "SNOW": "Snowflake 云数据", "DDOG": "Datadog 可观测性", "NET": "Cloudflare 边缘云",
-            "SHOP": "Shopify 电商", "SQ": "Block 支付", "XYZ": "Block (XYZ)", "SPOT": "Spotify 音乐",
-            "DKNG": "DraftKings", "U": "Unity Software", "RBLX": "Roblox", "ARM": "Arm Holdings",
-            "TSM": "台积电 TSMC", "ASML": "阿斯麦 ASML", "PLTR": "帕兰提尔 Palantir",
-            "COIN": "Coinbase 加密交易所", "NVDA": "英伟达 NVIDIA", "AAPL": "苹果 Apple",
-            "MSFT": "微软 Microsoft", "TSLA": "特斯拉 Tesla", "AMZN": "亚马逊 Amazon",
-            "META": "Meta Platforms", "GOOGL": "谷歌 Alphabet", "AVGO": "博通 Broadcom",
+            "BABA": "阿里巴巴 Alibaba",
+            "PDD": "拼多多 PDD Holdings",
+            "JD": "京东 JD.com",
+            "BIDU": "百度 Baidu",
+            "NIO": "蔚来 NIO",
+            "XPEV": "小鹏汽车 XPeng",
+            "LI": "理想汽车 Li Auto",
+            "MSTR": "微策略 Strategy (MicroStrategy)",
+            "SMCI": "超微电脑 Super Micro",
+            "SOXL": "3倍做多半导体 ETF",
+            "SOXS": "3倍做空半导体 ETF",
+            "TQQQ": "3倍做多纳指100 ETF",
+            "SQQQ": "3倍做空纳指100 ETF",
+            "UPRO": "3倍做多标普500 ETF",
+            "VOO": "先锋标普500 ETF",
+            "VTI": "先锋全美股市 ETF",
+            "SCHD": "嘉信红利 ETF",
+            "JEPI": "摩根收益 ETF",
+            "HOOD": "Robinhood 券商",
+            "SOFI": "SoFi 金融科技",
+            "RKLB": "Rocket Lab 航天",
+            "IONQ": "IonQ 量子计算",
+            "HIMS": "Hims & Hers 医疗",
+            "RIVN": "Rivian 电动车",
+            "SNOW": "Snowflake 云数据",
+            "DDOG": "Datadog 可观测性",
+            "NET": "Cloudflare 边缘云",
+            "SHOP": "Shopify 电商",
+            "SQ": "Block 支付",
+            "XYZ": "Block (XYZ)",
+            "SPOT": "Spotify 音乐",
+            "DKNG": "DraftKings",
+            "U": "Unity Software",
+            "RBLX": "Roblox",
+            "ARM": "Arm Holdings",
+            "TSM": "台积电 TSMC",
+            "ASML": "阿斯麦 ASML",
+            "PLTR": "帕兰提尔 Palantir",
+            "COIN": "Coinbase 加密交易所",
+            "NVDA": "英伟达 NVIDIA",
+            "AAPL": "苹果 Apple",
+            "MSFT": "微软 Microsoft",
+            "TSLA": "特斯拉 Tesla",
+            "AMZN": "亚马逊 Amazon",
+            "META": "Meta Platforms",
+            "GOOGL": "谷歌 Alphabet",
+            "AVGO": "博通 Broadcom",
         }
         local_map: dict[str, str] = {}
         for k, v in _CN_DICT.items():
@@ -1219,11 +1284,7 @@ class TradingTerminalService:
             if not force and cached and (now_mono - cached[0]) < _BOOK_CACHE_TTL_SEC:
                 book = dict(cached[1])
         if book is None:
-            fetched = (
-                self._fetch_crypto_book_and_trades(sym)
-                if m == "crypto"
-                else self._fetch_tradfi_book_and_trades(sym)
-            )
+            fetched = self._fetch_crypto_book_and_trades(sym) if m == "crypto" else self._fetch_tradfi_book_and_trades(sym)
             with self._lock:
                 self._book_cache[key] = (time.monotonic(), dict(fetched))
             book = fetched
@@ -1346,16 +1407,9 @@ class TradingTerminalService:
             vault_unsealed = bool(v_st.get("enrolled", False)) and (not bool(v_st.get("sealed", True)))
 
         norm_mkt = _norm_market(market)
-        primary_cap_key = (
-            "futures_live_capital_cap_usd" if norm_mkt == "crypto" else "live_tradfi_capital_cap_usd"
-        )
+        primary_cap_key = "futures_live_capital_cap_usd" if norm_mkt == "crypto" else "live_tradfi_capital_cap_usd"
         if isinstance(cfg, dict):
-            raw_cap = (
-                cfg.get("live_max_order_usd")
-                or cfg.get("max_single_order_usd")
-                or cfg.get(primary_cap_key)
-                or cfg.get("live_capital_usd")
-            )
+            raw_cap = cfg.get("live_max_order_usd") or cfg.get("max_single_order_usd") or cfg.get(primary_cap_key) or cfg.get("live_capital_usd")
         else:
             raw_cap = (
                 getattr(cfg, "live_max_order_usd", None)
@@ -1413,7 +1467,7 @@ class TradingTerminalService:
         market: str = "crypto",
         symbol: str = "BTCUSDT",
         interval: str = "1m",
-        limit: int = 240,
+        limit: int = 800,
         force: bool = False,
     ) -> dict[str, Any]:
         """独立高速 K 线接口（带 8 秒内存缓存，切周期时无需重拉盘口/逐笔/账户）。"""
@@ -1422,7 +1476,7 @@ class TradingTerminalService:
         clean_iv = str(interval or "1m").strip().lower()
         if clean_iv not in {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}:
             clean_iv = "1m"
-        clean_limit = max(60, min(int(limit), 360))
+        clean_limit = max(60, min(int(limit), 1000))
         cache_key = (m, sym, clean_iv, clean_limit)
         now = time.monotonic()
         if not force:
@@ -1456,7 +1510,7 @@ class TradingTerminalService:
         symbol: str = "BTCUSDT",
         interval: str = "1m",
         mode: str = "paper",
-        limit: int = 240,
+        limit: int = 800,
     ) -> dict[str, Any]:
         m = _norm_market(market)
         sym = _norm_symbol(symbol, m)
@@ -1479,11 +1533,7 @@ class TradingTerminalService:
             klines_payload = f_klines.result()
         mark_px = float(book.get("mid_price", 0.0))
 
-        account = (
-            self._crypto_paper.snapshot(sym, mark_px)
-            if m == "crypto"
-            else self._tradfi_paper_snapshot(sym, mark_px)
-        )
+        account = self._crypto_paper.snapshot(sym, mark_px) if m == "crypto" else self._tradfi_paper_snapshot(sym, mark_px)
         safety = self.check_live_safety(market=m)
 
         return {
@@ -1503,6 +1553,194 @@ class TradingTerminalService:
             "updated_at": _utc_now().isoformat(),
         }
 
+    @staticmethod
+    def _parse_optional_positive_float(val: Any, label: str) -> tuple[float | None, str | None]:
+        if val is None or (isinstance(val, str) and not val.strip()):
+            return None, None
+        if isinstance(val, bool):
+            return None, f"{label}格式无效"
+        try:
+            f = float(val)
+        except (TypeError, ValueError):
+            return None, f"{label}格式无效"
+        if not math.isfinite(f) or f <= 0:
+            return None, f"{label}必须为大于 0 的有限数值"
+        return f, None
+
+    @staticmethod
+    def _unsupported_execution_features(
+        *,
+        raw_type: str,
+        norm_tif: str,
+        post_only: bool,
+        reduce_only: bool,
+        stop_price: float | None,
+        stop_loss_price: float | None,
+        take_profit_price: float | None,
+    ) -> list[str]:
+        unsupported: list[str] = []
+        if raw_type not in {"LIMIT", "MARKET"}:
+            unsupported.append(f"order_type={raw_type}")
+        if norm_tif != "GTC":
+            unsupported.append(f"tif={norm_tif}")
+        if post_only or raw_type == "POST_ONLY":
+            unsupported.append("post_only")
+        if reduce_only:
+            unsupported.append("reduce_only")
+        if stop_price is not None:
+            unsupported.append("stop_price")
+        if stop_loss_price is not None or take_profit_price is not None:
+            unsupported.append("bracket_sl_tp")
+        return unsupported
+
+    def preview_order(
+        self,
+        *,
+        market: str,
+        symbol: str,
+        side: str,
+        order_type: str = "LIMIT",
+        size_mode: str = "usd",
+        amount: float = 0.0,
+        limit_price: float | None = None,
+        stop_price: float | None = None,
+        tif: str = "GTC",
+        post_only: bool = False,
+        reduce_only: bool = False,
+        stop_loss_price: float | None = None,
+        take_profit_price: float | None = None,
+        mode: str = "paper",
+    ) -> tuple[int, dict[str, Any]]:
+        m = _norm_market(market)
+        sym = _norm_symbol(symbol, m)
+        clean_mode = "live" if str(mode or "paper").strip().lower() == "live" else "paper"
+        norm_side = str(side or "BUY").strip().upper()
+        if norm_side not in {"BUY", "SELL"}:
+            return 400, {"ok": False, "code": "INVALID_SIDE", "error": f"无效的交易方向: {side}"}
+        norm_type = str(order_type or "LIMIT").strip().upper()
+        if norm_type not in {"LIMIT", "MARKET", "POST_ONLY", "STOP_LIMIT", "TWAP", "VWAP"}:
+            return 400, {"ok": False, "code": "INVALID_ORDER_TYPE", "error": f"无效的订单类型: {order_type}"}
+        norm_size_mode = str(size_mode or "usd").strip().lower()
+        norm_tif = str(tif or "GTC").strip().upper()
+        if norm_tif not in {"GTC", "IOC", "FOK", "DAY"}:
+            norm_tif = "GTC"
+
+        if isinstance(amount, bool):
+            return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单金额/数量格式无效"}
+        try:
+            raw_amt = float(amount)
+        except (TypeError, ValueError):
+            return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单金额/数量格式无效"}
+        if not math.isfinite(raw_amt) or raw_amt <= 0:
+            return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单金额/数量必须大于 0"}
+
+        parsed_limit, err = self._parse_optional_positive_float(limit_price, "限价价格")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": err}
+        parsed_stop, err = self._parse_optional_positive_float(stop_price, "触发止损价")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_STOP_PRICE", "error": err}
+        parsed_sl, err = self._parse_optional_positive_float(stop_loss_price, "止损价")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_STOP_LOSS", "error": err}
+        parsed_tp, err = self._parse_optional_positive_float(take_profit_price, "止盈价")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_TAKE_PROFIT", "error": err}
+
+        if clean_mode == "live" and norm_size_mode in {"nav_pct", "pct_nav", "risk_r", "risk_pct"}:
+            return 400, {
+                "ok": False,
+                "code": "LIVE_EQUITY_SIZING_UNSUPPORTED",
+                "error": "实盘模式禁止按模拟盘净值估算仓位占比/1R风险，请直接使用固定数量(asset)或名义金额(usd)。",
+            }
+
+        book = self.get_book_and_trades(m, sym, force=False)
+        quote = self._quote_from_book(book)
+        ref_px = parsed_limit if (parsed_limit is not None and norm_type in {"LIMIT", "POST_ONLY", "STOP_LIMIT"}) else (quote.ask if norm_side == "BUY" else quote.bid)
+        if not math.isfinite(ref_px) or ref_px <= 0:
+            ref_px = quote.mid
+        if not math.isfinite(ref_px) or ref_px <= 0:
+            return 400, {"ok": False, "code": "INVALID_REFERENCE_PRICE", "error": "无法获取有效市场参考价"}
+
+        acct = self._crypto_paper.snapshot(sym, float(book.get("mid_price", ref_px))) if m == "crypto" else self._tradfi_paper_snapshot(sym, float(book.get("mid_price", ref_px)))
+        equity = max(1.0, float(acct.get("equity", 10000.0) or 10000.0))
+
+        if norm_size_mode in {"usd", "usdt", "notional"}:
+            notional_usd = raw_amt
+            qty = notional_usd / ref_px
+        elif norm_size_mode in {"nav_pct", "pct_nav"}:
+            notional_usd = equity * (min(100.0, raw_amt) / 100.0)
+            qty = notional_usd / ref_px
+        elif norm_size_mode in {"risk_r", "risk_pct"}:
+            stop_dist_pct = 0.02
+            if parsed_sl is not None:
+                stop_dist_pct = max(0.0025, abs(ref_px - parsed_sl) / ref_px)
+            risk_usd = equity * (min(10.0, raw_amt) / 100.0)
+            notional_usd = min(equity, risk_usd / stop_dist_pct)
+            qty = notional_usd / ref_px
+        else:
+            qty = raw_amt
+            notional_usd = qty * ref_px
+
+        qty = round(qty, 6 if m == "crypto" else 4)
+        spread_bps = float(book.get("spread_bps") or 0.0)
+        if spread_bps <= 0 and quote.mid > 0 and quote.ask > quote.bid:
+            spread_bps = ((quote.ask - quote.bid) / quote.mid) * 10000.0
+
+        unsupported = self._unsupported_execution_features(
+            raw_type=norm_type,
+            norm_tif=norm_tif,
+            post_only=bool(post_only),
+            reduce_only=bool(reduce_only),
+            stop_price=parsed_stop,
+            stop_loss_price=parsed_sl,
+            take_profit_price=parsed_tp,
+        )
+
+        is_maker = norm_type == "LIMIT" and not post_only
+        impact_bps = 0.0 if is_maker else round(min(45.0, (spread_bps * 0.5) + math.sqrt(max(1.0, notional_usd) / 50000.0) * 1.8), 2)
+        fee_bps = (2.0 if is_maker else 5.0) if m == "crypto" else 0.3
+        est_fee_usd = round(notional_usd * fee_bps / 10000.0, 4)
+        eff_px = ref_px * (1.0 + (impact_bps / 10000.0) * (1.0 if norm_side == "BUY" else -1.0))
+        conc_pct = round((notional_usd / equity) * 100.0, 2)
+
+        warnings: list[str] = []
+        fat_finger = False
+        if unsupported:
+            warnings.append(f"当前交易引擎尚未实装以下执行特性，提交将被 Fail-Closed 拦截: {', '.join(unsupported)}")
+        if conc_pct >= 35.0:
+            warnings.append(f"单笔集中度偏高 ({conc_pct:.1f}% NAV)")
+        if conc_pct >= 65.0:
+            fat_finger = True
+            warnings.append("触发 Fat-Finger 集中度警戒 (>65% NAV)")
+        if spread_bps >= 25.0:
+            warnings.append(f"当前点差偏宽 ({spread_bps:.1f} bps)，建议改用限价单 (LIMIT)")
+
+        return 200, {
+            "ok": True,
+            "mode": clean_mode,
+            "executable": len(unsupported) == 0,
+            "unsupported_features": unsupported,
+            "market": m,
+            "symbol": sym,
+            "side": norm_side,
+            "order_type": norm_type,
+            "tif": norm_tif,
+            "post_only": bool(post_only or norm_type == "POST_ONLY"),
+            "reduce_only": bool(reduce_only),
+            "size_mode": norm_size_mode,
+            "qty": qty,
+            "ref_price": round(ref_px, 6),
+            "effective_price": round(eff_px, 6),
+            "notional_usd": round(notional_usd, 2),
+            "spread_bps": round(spread_bps, 2),
+            "est_impact_bps": impact_bps,
+            "est_fee_usd": est_fee_usd,
+            "post_trade_concentration_pct": conc_pct,
+            "fat_finger_blocked": fat_finger,
+            "warnings": warnings,
+        }
+
     def submit_order(
         self,
         *,
@@ -1513,6 +1751,12 @@ class TradingTerminalService:
         size_mode: str = "asset",
         amount: float = 0.0,
         limit_price: float | None = None,
+        stop_price: float | None = None,
+        tif: str = "GTC",
+        post_only: bool = False,
+        reduce_only: bool = False,
+        stop_loss_price: float | None = None,
+        take_profit_price: float | None = None,
         mode: str = "paper",
         live_confirmed: bool = False,
         confirm_symbol: str = "",
@@ -1522,13 +1766,47 @@ class TradingTerminalService:
         sym = _norm_symbol(symbol, m)
         clean_mode = "live" if str(mode or "paper").strip().lower() == "live" else "paper"
         norm_side = str(side or "BUY").strip().upper()
-        norm_type = str(order_type or "LIMIT").strip().upper()
+        raw_type = str(order_type or "LIMIT").strip().upper()
         norm_size_mode = str(size_mode or "asset").strip().lower()
+        norm_tif = str(tif or "GTC").strip().upper()
+        if norm_tif not in {"GTC", "IOC", "FOK", "DAY"}:
+            return 400, {"ok": False, "code": "INVALID_TIF", "error": f"无效的有效期指令 (TIF): {tif}"}
 
         if norm_side not in {"BUY", "SELL"}:
             return 400, {"ok": False, "code": "INVALID_SIDE", "error": f"无效的交易方向: {side}"}
-        if norm_type not in {"LIMIT", "MARKET"}:
+        if raw_type not in {"LIMIT", "MARKET", "POST_ONLY", "STOP_LIMIT", "TWAP", "VWAP"}:
             return 400, {"ok": False, "code": "INVALID_ORDER_TYPE", "error": f"无效的订单类型: {order_type}"}
+
+        parsed_stop, err = self._parse_optional_positive_float(stop_price, "触发止损价")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_STOP_PRICE", "error": err}
+        parsed_sl, err = self._parse_optional_positive_float(stop_loss_price, "止损价")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_STOP_LOSS", "error": err}
+        parsed_tp, err = self._parse_optional_positive_float(take_profit_price, "止盈价")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_TAKE_PROFIT", "error": err}
+
+        unsupported = self._unsupported_execution_features(
+            raw_type=raw_type,
+            norm_tif=norm_tif,
+            post_only=bool(post_only),
+            reduce_only=bool(reduce_only),
+            stop_price=parsed_stop,
+            stop_loss_price=parsed_sl,
+            take_profit_price=parsed_tp,
+        )
+        if unsupported:
+            return 400, {
+                "ok": False,
+                "code": "UNSUPPORTED_EXECUTION_FEATURE",
+                "unsupported_features": unsupported,
+                "error": (
+                    "下单已拒绝（Fail-Closed）：当前终端撮合与券商通道仅真实支持普通 LIMIT / MARKET（GTC），"
+                    f"禁止把 {', '.join(unsupported)} 静默降级为普通限价/市价裸单或伪造回填保护单。"
+                ),
+            }
+        norm_type = raw_type
         if isinstance(amount, bool):
             return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单数量/金额格式无效"}
         try:
@@ -1538,25 +1816,20 @@ class TradingTerminalService:
         if not math.isfinite(raw_amt) or raw_amt <= 0:
             return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单数量/金额必须大于 0"}
 
-        parsed_limit_price: float | None = None
-        if limit_price is not None and not (isinstance(limit_price, str) and not limit_price.strip()):
-            if isinstance(limit_price, bool):
-                return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": "限价价格格式无效"}
-            try:
-                lp_val = float(limit_price)
-            except (TypeError, ValueError):
-                return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": "限价价格格式无效"}
-            if not math.isfinite(lp_val) or lp_val <= 0:
-                return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": "限价价格必须为大于 0 的有限数值"}
-            parsed_limit_price = lp_val
+        parsed_limit_price, err = self._parse_optional_positive_float(limit_price, "限价价格")
+        if err:
+            return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": err}
+
+        if clean_mode == "live" and norm_size_mode in {"nav_pct", "pct_nav", "risk_r", "risk_pct"}:
+            return 400, {
+                "ok": False,
+                "code": "LIVE_EQUITY_SIZING_UNSUPPORTED",
+                "error": "实盘模式禁止按模拟盘净值估算仓位占比/1R风险，请使用固定数量(asset)或名义金额(usd)。",
+            }
 
         book = self.get_book_and_trades(m, sym, force=True)
         quote = self._quote_from_book(book)
-        ref_px = (
-            parsed_limit_price
-            if (norm_type == "LIMIT" and parsed_limit_price is not None)
-            else (quote.ask if norm_side == "BUY" else quote.bid)
-        )
+        ref_px = parsed_limit_price if (norm_type == "LIMIT" and parsed_limit_price is not None) else (quote.ask if norm_side == "BUY" else quote.bid)
         if not math.isfinite(ref_px) or ref_px <= 0:
             ref_px = quote.mid
         if not math.isfinite(ref_px) or ref_px <= 0:
@@ -1565,6 +1838,21 @@ class TradingTerminalService:
         if norm_size_mode in {"usd", "usdt", "notional"}:
             qty = raw_amt / ref_px
             notional_usd = raw_amt
+        elif norm_size_mode in {"nav_pct", "pct_nav"}:
+            acct0 = (
+                self._crypto_paper.snapshot(sym, float(book.get("mid_price", ref_px))) if m == "crypto" else self._tradfi_paper_snapshot(sym, float(book.get("mid_price", ref_px)))
+            )
+            eq0 = max(1.0, float(acct0.get("equity", 10000.0) or 10000.0))
+            notional_usd = eq0 * (min(100.0, raw_amt) / 100.0)
+            qty = notional_usd / ref_px
+        elif norm_size_mode in {"risk_r", "risk_pct"}:
+            acct0 = (
+                self._crypto_paper.snapshot(sym, float(book.get("mid_price", ref_px))) if m == "crypto" else self._tradfi_paper_snapshot(sym, float(book.get("mid_price", ref_px)))
+            )
+            eq0 = max(1.0, float(acct0.get("equity", 10000.0) or 10000.0))
+            stop_dist = 0.02
+            notional_usd = min(eq0, (eq0 * (min(10.0, raw_amt) / 100.0)) / stop_dist)
+            qty = notional_usd / ref_px
         else:
             qty = raw_amt
             notional_usd = qty * ref_px
@@ -1578,20 +1866,13 @@ class TradingTerminalService:
             # （feed_source 为 offline_reference / *_fallback / yahoo_l1_proxy 时均不可用于实盘定价）
             feed_src = str(book.get("feed_source") or "").strip().lower()
             untrusted_feed = (
-                (not feed_src)
-                or ("offline" in feed_src)
-                or ("fallback" in feed_src)
-                or ("proxy" in feed_src)
-                or (m == "tradfi" and not feed_src.startswith(("schwab", "ibkr")))
+                (not feed_src) or ("offline" in feed_src) or ("fallback" in feed_src) or ("proxy" in feed_src) or (m == "tradfi" and not feed_src.startswith(("schwab", "ibkr")))
             )
             if untrusted_feed:
                 return 409, {
                     "ok": False,
                     "code": "QUOTE_SOURCE_UNTRUSTED",
-                    "error": (
-                        "实盘下单已拒绝：当前行情来自离线参考/降级兜底/第三方代理源"
-                        f"（feed_source={feed_src or 'unknown'}），实盘定价必须使用券商实时行情。"
-                    ),
+                    "error": (f"实盘下单已拒绝：当前行情来自离线参考/降级兜底/第三方代理源（feed_source={feed_src or 'unknown'}），实盘定价必须使用券商实时行情。"),
                 }
             safety = self.check_live_safety(
                 market=m,
@@ -1655,11 +1936,7 @@ class TradingTerminalService:
                     exec_limit = (
                         round(quote.ask * 1.005, 2)
                         if (norm_type == "MARKET" and norm_side == "BUY")
-                        else (
-                            round(max(0.01, quote.bid * 0.995), 2)
-                            if (norm_type == "MARKET" and norm_side == "SELL")
-                            else round(ref_px, 2)
-                        )
+                        else (round(max(0.01, quote.bid * 0.995), 2) if (norm_type == "MARKET" and norm_side == "SELL") else round(ref_px, 2))
                     )
                     oid = self._tradfi_paper.submit_limit(sym, norm_side, qty, exec_limit)
                     self._tradfi_paper.sync({sym: quote})
@@ -1670,6 +1947,9 @@ class TradingTerminalService:
                         "limit_price": exec_limit,
                     }
                 acct = self._tradfi_paper_snapshot(sym, float(book.get("mid_price", ref_px)))
+            if isinstance(res, dict):
+                res.setdefault("requested_order_type", norm_type)
+                res.setdefault("tif", norm_tif)
             return 200, {
                 "ok": True,
                 "mode": "paper",
