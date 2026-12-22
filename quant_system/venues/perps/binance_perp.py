@@ -1295,7 +1295,7 @@ class BinanceOmniAdapter:
         )
 
     def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
-        return self.futures.cancel_order(symbol, order_id)
+        return self.futures.cancel_open_entry_order(symbol, order_id=str(order_id))
 
     def get_entry_order_status(
         self,

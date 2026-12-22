@@ -35,8 +35,11 @@ def test_round3_p1_1_chase_fill_mark_to_market_drift_fee_and_terminal_liquidatio
     )
     w_ret_expected = 0.50 * 1.10 / (1.0 + 0.50 * 0.10)  # 0.5238095238095238
     filled_expected = w_ret_expected * 0.65             # 0.3404761904761905
-    rem_expected = w_ret_expected - filled_expected     # 0.1833333333333333
     fee_expected = filled_expected * 0.001              # 0.0003404761904761905
+    bar0_hl_bps = (100.5 - 99.5) / 100.0 * 1e4
+    chase_bps = compute_chase_slippage_bps(0.0, 100.0, bar0_hl_bps, interval="15m", market="crypto")
+    net_chase_mult = 1.0 - fee_expected - filled_expected * chase_bps * 1e-4
+    rem_expected = w_ret_expected / net_chase_mult - filled_expected
 
     assert sim["queue_misses"] == 1
     assert sim["total_turnover"] == pytest.approx(filled_expected, rel=1e-12)
@@ -44,10 +47,8 @@ def test_round3_p1_1_chase_fill_mark_to_market_drift_fee_and_terminal_liquidatio
     assert sim["cost_fee_acc"] == pytest.approx(fee_expected, rel=1e-12)
 
     # 校验收盘权益严格按 eq_before_chase * (1 - abs_fd*fee_rate - abs_fd*(impact+chase)*1e-4) 扣费
-    bar0_hl_bps = (100.5 - 99.5) / 100.0 * 1e4
-    chase_bps = compute_chase_slippage_bps(0.0, 100.0, bar0_hl_bps, interval="15m", market="crypto")
     eq_before_chase = 1.0 + 0.50 * 0.10
-    expected_eq_close = eq_before_chase * (1.0 - fee_expected - filled_expected * chase_bps * 1e-4)
+    expected_eq_close = eq_before_chase * net_chase_mult
     assert sim["final_equity"] == pytest.approx(expected_eq_close, rel=1e-12)
     assert sim["cost_queue_acc"] == pytest.approx(filled_expected * chase_bps * 1e-4, rel=1e-12)
 
@@ -63,7 +64,8 @@ def test_round3_p1_1_chase_fill_mark_to_market_drift_fee_and_terminal_liquidatio
     hold_cost_exp = 0.50 * 0.01
     w_ret_hc = 0.50 * 1.10 / (1.0 + 0.50 * 0.10 - hold_cost_exp)
     filled_hc = w_ret_hc * 0.65
-    rem_hc = w_ret_hc - filled_hc
+    net_hc_mult = 1.0 - filled_hc * 0.001 - filled_hc * chase_bps * 1e-4
+    rem_hc = w_ret_hc / net_hc_mult - filled_hc
     assert sim_hc["total_turnover"] == pytest.approx(filled_hc, rel=1e-12)
     assert sim_hc["pos_sim"][1] == pytest.approx(rem_hc, rel=1e-12)
     assert sim_hc["cost_fee_acc"] == pytest.approx(filled_hc * 0.001, rel=1e-12)
@@ -107,8 +109,9 @@ def test_round3_p1_1_chase_fill_mark_to_market_drift_fee_and_terminal_liquidatio
     )
     assert sim_end_chase["terminal_position"] == pytest.approx(0.0)
     assert sim_end_chase["terminal_liquidation_delta"] == pytest.approx(rem_expected, rel=1e-12)
-    assert sim_end_chase["total_turnover"] == pytest.approx(w_ret_expected, rel=1e-12)
-    assert sim_end_chase["cost_fee_acc"] == pytest.approx(w_ret_expected * 0.001, rel=1e-12)
+    total_chase = filled_expected + rem_expected
+    assert sim_end_chase["total_turnover"] == pytest.approx(total_chase, rel=1e-12)
+    assert sim_end_chase["cost_fee_acc"] == pytest.approx(total_chase * 0.001, rel=1e-12)
 
 
 # =============================================================================

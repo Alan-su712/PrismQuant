@@ -782,7 +782,7 @@ def test_left_track_freeze_guard_blocks_mutations_and_allows_explicit_override(t
     assert routes_trading_settings.handle_trading_post(h5, srv, "/api/settings", {"log_level": "DEBUG"}) is True
     assert h5.status == 200 and h5.payload is not None and h5.payload["ok"] is True
 
-    # 6) 显式传入紧急/测试覆盖标放行
+    # 6) 任何 override 标志均不得绕过 90 天左轨冻结（4-P0-1）
     h6 = _FakeHandler()
     assert routes_trading_settings.handle_trading_post(
         h6,
@@ -790,7 +790,7 @@ def test_left_track_freeze_guard_blocks_mutations_and_allows_explicit_override(t
         "/api/settings",
         {"strategy_mode": "core_index", "override_left_track_freeze": True},
     ) is True
-    assert h6.status == 200 and h6.payload is not None and h6.payload["ok"] is True
+    assert h6.status == 403 and h6.payload is not None and h6.payload["code"] == "LEFT_TRACK_FROZEN"
 
 
 def test_realtime_mtm_crypto_symbols_dedup_cap_and_market_session_diagnostic(

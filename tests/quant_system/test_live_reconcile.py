@@ -277,12 +277,16 @@ def test_p0_2_exchange_positions_map_accepts_qty_and_alt_perps_emit_quantity() -
         p = urllib.parse.urlparse(url).path
         if p == "/api/v4/futures/usdt/accounts":
             return {"total": "100", "unrealised_pnl": "2", "available": "80"}
+        if p == "/api/v4/futures/usdt/contracts":
+            return [{"name": "ETH_USDT", "quanto_multiplier": "1", "order_price_round": "0.01"}]
         return [{"contract": "ETH_USDT", "size": -4, "entry_price": "3000", "mark_price": "2950"}]
 
     def _kc_tr(_m: str, url: str, _h: dict, _b: bytes | None, _t: float) -> dict:
         p = urllib.parse.urlparse(url).path
         if p == "/api/v1/account-overview":
             return {"code": "200000", "data": {"accountEquity": "150", "unrealisedPNL": "3", "availableBalance": "120"}}
+        if p == "/api/v1/contracts/active":
+            return {"code": "200000", "data": [{"symbol": "XBTUSDTM", "multiplier": "1", "tickSize": "0.01"}]}
         return {"code": "200000", "data": [{"symbol": "XBTUSDTM", "currentQty": 2, "avgEntryPrice": "60000", "markPrice": "60500"}]}
 
     def _hl_tr(_m: str, _u: str, _h: dict, body: bytes | None, _t: float) -> object:

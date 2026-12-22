@@ -37,7 +37,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-REPO_ROOT = Path(r"F:\PrismQuant")
+REPO_ROOT = Path(__file__).resolve().parents[2]
 REAL_RUNTIME_DIR = (REPO_ROOT / ".runtime").resolve()
 REAL_WAREHOUSE_DUCKDB = REPO_ROOT / ".runtime" / "quant_system" / "research_os" / "market_warehouse.duckdb"
 
@@ -1359,20 +1359,22 @@ def test_3b_p0_4_downsampled_turnover_conserved_synthetic_and_real_duckdb() -> N
         reconstructed = float(out["curves"][0]["hifi_turn"]) + float(np.sum(ext["full_turnover"]))
         assert math.isclose(reconstructed, true_turn, abs_tol=0.05)
 
-    real_panel = _load_real_duckdb_panel_readonly(market="crypto", interval="15m")
-    assert len(real_panel) >= 6
-    for rebal in (13, 14):
-        out_real = run_pure_math_cta_pipeline(
-            real_panel,
-            market="crypto",
-            interval="15m",
-            rebalance_bars=rebal,
-            fast_mode=True,
-        )
-        ext_real = _extract_cta_return_series(out_real, interval="15m", market="crypto")
-        true_real = float(out_real["stage_b_hifi_full"]["turnover"])
-        reconstructed_real = float(out_real["curves"][0]["hifi_turn"]) + float(np.sum(ext_real["full_turnover"]))
-        assert math.isclose(reconstructed_real, true_real, abs_tol=0.05)
+    # 真实 DuckDB 富数据仓仅存在于维护者本机；CI 无私有数据时保留合成回归并跳过真实仓库分支。
+    if REAL_WAREHOUSE_DUCKDB.is_file():
+        real_panel = _load_real_duckdb_panel_readonly(market="crypto", interval="15m")
+        assert len(real_panel) >= 6
+        for rebal in (13, 14):
+            out_real = run_pure_math_cta_pipeline(
+                real_panel,
+                market="crypto",
+                interval="15m",
+                rebalance_bars=rebal,
+                fast_mode=True,
+            )
+            ext_real = _extract_cta_return_series(out_real, interval="15m", market="crypto")
+            true_real = float(out_real["stage_b_hifi_full"]["turnover"])
+            reconstructed_real = float(out_real["curves"][0]["hifi_turn"]) + float(np.sum(ext_real["full_turnover"]))
+            assert math.isclose(reconstructed_real, true_real, abs_tol=0.05)
 
 
 def test_3b_p0_5_blind_validation_preserves_params_and_fails_closed(

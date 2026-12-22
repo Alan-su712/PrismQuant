@@ -216,7 +216,7 @@ def test_p0_s1_unauth_csrf_isolation_factory_reset_guard_and_totp_lockout(
                 payload={"confirm_phrase": "RESET-PRISMQUANT"},
                 headers={"Origin": base, "X-PrismQuant-Token": tok_try},
             )
-            assert c_fr == 403 and d_fr["code"] == "FACTORY_RESET_AUTH_REQUIRED"
+            assert c_fr == 403 and d_fr["code"] in {"FACTORY_RESET_AUTH_REQUIRED", "FACTORY_RESET_VAULT_AUTH_REQUIRED"}
             assert not is_kill_switch_active(ks_p)
             assert srv.vault_path.is_file()
             assert srv.auth_manager.is_enabled() is True

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -13,6 +14,14 @@ from quant_system.ops import init_supervisor as svc
 
 def _sleep_cmd(seconds: int = 30) -> list[str]:
     return [sys.executable, "-c", f"import time; time.sleep({seconds})"]
+
+
+def _prismquant_sleep_cmd(tmp_path, role: str, seconds: int = 30) -> list[str]:
+    """Spawn a process whose cmdline matches the hardened `-m prismquant <role>` shape."""
+    mod = tmp_path / "prismquant.py"
+    if not mod.exists():
+        mod.write_text(f"import time\ntime.sleep({int(seconds)})\n", encoding="utf-8")
+    return [sys.executable, "-m", "prismquant", role]
 
 
 def _wait_status(supervisor: svc.InitSupervisor, name: str, targets: tuple[str, ...], timeout_s: float = 10.0):
@@ -66,12 +75,14 @@ def test_restart_increments_backoff_without_sleep(tmp_path):
 
 
 def test_attach_to_existing_pid(tmp_path):
-    proc = subprocess.Popen(_sleep_cmd(30))
+    cmd = _prismquant_sleep_cmd(tmp_path, "shared")
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    proc = subprocess.Popen(cmd, cwd=tmp_path, env=env)
     try:
         svc.role_pid_path(tmp_path, "shared").parent.mkdir(parents=True, exist_ok=True)
         svc.role_pid_path(tmp_path, "shared").write_text(str(proc.pid), encoding="utf-8")
         supervisor = svc.InitSupervisor(app_dir=tmp_path)
-        state = supervisor.start(svc.ServiceSpec(name="shared", argv=_sleep_cmd(30)))
+        state = supervisor.start(svc.ServiceSpec(name="shared", argv=cmd, env=(("PYTHONPATH", str(tmp_path)),)))
         assert state.attached is True
         assert state.pid == proc.pid
         assert svc.pid_alive(proc.pid)
@@ -82,7 +93,8 @@ def test_attach_to_existing_pid(tmp_path):
 
 
 def test_stop_from_state_terminates_live_pid(tmp_path):
-    proc = subprocess.Popen(_sleep_cmd(30))
+    cmd = _prismquant_sleep_cmd(tmp_path, "dash")
+    proc = subprocess.Popen(cmd, cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(tmp_path)})
     try:
         state_dir = svc.state_path(tmp_path).parent
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -109,7 +121,11 @@ def test_stop_from_state_terminates_live_pid(tmp_path):
 
 def test_cli_status_json_and_text_render(tmp_path, capsys):
     supervisor = svc.InitSupervisor(app_dir=tmp_path)
-    supervisor.start(svc.ServiceSpec(name="sleeper", argv=_sleep_cmd(30)), attach=False)
+    cmd = _prismquant_sleep_cmd(tmp_path, "sleeper")
+    supervisor.start(
+        svc.ServiceSpec(name="sleeper", argv=cmd, env=(("PYTHONPATH", str(tmp_path)),)),
+        attach=False,
+    )
     try:
         rc = svc.cli_service(SimpleNamespace(action="status", json=True, app_dir=str(tmp_path)))
         assert rc == 0
