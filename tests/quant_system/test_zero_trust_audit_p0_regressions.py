@@ -14,16 +14,12 @@ Strict isolation guarantees:
 
 from __future__ import annotations
 
-import atexit
 import http.client
 import json
 import math
-import os
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.error
@@ -40,13 +36,6 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REAL_RUNTIME_DIR = (REPO_ROOT / ".runtime").resolve()
 REAL_WAREHOUSE_DUCKDB = REPO_ROOT / ".runtime" / "quant_system" / "research_os" / "market_warehouse.duckdb"
-
-_BOOT_TMP_DIR = Path(tempfile.mkdtemp(prefix="pq_zt_audit_reg_")).resolve()
-atexit.register(lambda: shutil.rmtree(_BOOT_TMP_DIR, ignore_errors=True))
-
-os.environ["PRISMQUANT_RUNTIME_DIR"] = str(_BOOT_TMP_DIR / "runtime")
-os.environ["PRISMQUANT_SECRETS_DIR"] = str(_BOOT_TMP_DIR / "secrets")
-os.environ["PRISMQUANT_VAULT_PATH"] = str(_BOOT_TMP_DIR / "secrets" / "sovereign-vault.pqv")
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
