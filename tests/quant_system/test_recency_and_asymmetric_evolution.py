@@ -210,6 +210,10 @@ def test_dispatcher_end_to_end_and_asymmetric_http_routes(tmp_path: Path) -> Non
     assert rep["ok"] is True
     assert rep["asymmetric_dispatch"]["ok"] is True
     assert len(rep["asymmetric_dispatch"]["elite_factors"]) >= 1
+    opt = rep["cta_optimization"]
+    assert opt["incremental_audit"]["status"] == "insufficient"
+    assert opt["elite_injected_ids"] == opt["selected_recipe"]["elite_factor_formulas"] == []
+    assert opt["selected_recipe"]["elite_blend_weight"] == 0.0
     assert rep["plain_brief"]["headline_cn"]
     assert len(rep["plain_brief"]["bullets_cn"]) == 4
     assert len(rep["plain_brief"]["bullets_en"]) == 4

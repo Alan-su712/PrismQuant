@@ -7,6 +7,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Styling;
 using Avalonia.Threading;
@@ -16,6 +17,7 @@ using PrismQuantDesktop.Controls;
 using PrismQuantDesktop.Dialogs;
 using PrismQuantDesktop.Services;
 using PrismQuantDesktop.Views;
+using SkiaSharp;
 
 namespace PrismQuantDesktop;
 
@@ -42,20 +44,32 @@ public sealed class MainWindow : Window
     private bool _bossStealthHidden;
     private readonly bool _preAuthenticated;
     private readonly bool _preBackendReady;
+    private readonly string _initialViewKey;
+    private readonly string? _initialUiMode;
+    private readonly bool? _initialThemeDark;
+    private readonly WorkspaceLinkBroker _linkBroker = new();
+    private EngineDockDrawer? _engineDrawer;
+    private readonly Dictionary<string, Button> _perspectiveBtns = new(StringComparer.OrdinalIgnoreCase);
 
     public string CurrentUiMode { get; private set; } = "dev";
     public bool IsDarkTheme { get; private set; } = true;
     public string BackdropMode { get; private set; } = "acrylic";
 
     private readonly Dictionary<string, IWorkstationView> _views = new();
+    private readonly LinkedList<string> _viewLru = new();
+    // 瘦身计划：保留首页（常驻）+ 当前页 + 最近 3 个活跃非首页（共最多 4 个非首页缓存视图）
+    private const int MaxNonHomeCachedViews = 4;
     private readonly Dictionary<string, TearOffWindow> _tearOffWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Button> _navBtns = new();
     private readonly Dictionary<string, Control> _navIcons = new();
     private readonly Dictionary<string, Button> _overlayNavBtns = new();
 
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    private readonly DispatcherTimer _pollTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(3.2) };
+    private readonly DispatcherTimer _resizeGuardTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
+    private readonly List<TextBlock> _compactTopBarLabels = [];
+    private Border? _brandPreviewBadge;
     private bool _pollInFlight;
 
     private WorkstationHost _host = null!;
@@ -70,6 +84,7 @@ public sealed class MainWindow : Window
 
     // UI elements
     private readonly Border _outerChrome;
+    private readonly Grid _topRoot;
     private readonly Grid _mainBlurGrid;
     private readonly Border _topBarBorder;
     private readonly Border _navRailBorder;
@@ -77,7 +92,14 @@ public sealed class MainWindow : Window
     private readonly Button _btnCopilot;
     private LumenCopilotWindow? _copilotWin;
     private readonly Popup _searchPopup;
-    private readonly Popup _notifPopup;
+    private readonly Border _notifOverlayScrim;
+    private readonly Image _notifBlurImg;
+    private readonly Border _notifTint;
+    private WriteableBitmap? _notifBlurBmp;
+    private bool _notifOpen;
+    private int _notifAnimGen;
+    private readonly TranslateTransform _notifTranslate = new(0, -10);
+    private readonly ScaleTransform _notifScale = new(0.96, 0.96);
     private readonly Border _guardianBanner;
     private readonly TextBlock _guardianBannerTitle;
     private readonly TextBlock _guardianBannerSub;
@@ -89,8 +111,12 @@ public sealed class MainWindow : Window
     private readonly Border _searchDropBorder;
     private readonly ListBox _searchDropList;
     private readonly TextBlock _searchHintTxt;
+    private readonly Grid _bodyGrid;
     private readonly Border _navOverlayScrim;
     private readonly Border _navOverlayDrawer;
+    private readonly Image _navDrawerBlurImg;
+    private readonly Border _navDrawerTint;
+    private WriteableBitmap? _navDrawerBlurBmp;
     private MiniTickerWindow? _miniTicker;
     private readonly Border _toastBorder;
     private readonly TextBlock _toastText;
@@ -105,7 +131,10 @@ public sealed class MainWindow : Window
     // 桌面端原生通知中心控件与心跳增量 diff 状态
     private readonly Border _notifBadgeBorder;
     private readonly TextBlock _notifBadgeTxt;
+    private readonly Control _notifBellIcon;
     private readonly Button _btnNotifBell;
+    private int _lastUnreadNotifCount;
+    private string _lastNotifRenderSig = string.Empty;
     private readonly Border _notifPanelBorder;
     private readonly StackPanel _notifListSp = new() { Spacing = 6 };
     private readonly Dictionary<string, Button> _notifCatBtns = new(StringComparer.OrdinalIgnoreCase);
@@ -120,8 +149,18 @@ public sealed class MainWindow : Window
         ? (Backend.LastStatus.Ready ? Backend.LastStatus.LaunchSource : "本地引擎在线")
         : $"离线 ({BackendEndpointService.CurrentBaseUrl})";
 
-    public MainWindow(PrismApiClient? sharedApi = null, BackendHostService? sharedBackend = null, bool preAuthenticated = false, bool preBackendReady = false)
+    public MainWindow(
+        PrismApiClient? sharedApi = null,
+        BackendHostService? sharedBackend = null,
+        bool preAuthenticated = false,
+        bool preBackendReady = false,
+        string? initialViewKey = null,
+        string? initialUiMode = null,
+        bool? initialThemeDark = null)
     {
+        _initialViewKey = string.IsNullOrWhiteSpace(initialViewKey) ? "home" : initialViewKey.Trim().ToLowerInvariant();
+        _initialUiMode = initialUiMode;
+        _initialThemeDark = initialThemeDark;
         Api = sharedApi ?? new PrismApiClient();
         Backend = sharedBackend ?? new BackendHostService();
         Guardian = new EngineGuardianService(Backend);
@@ -150,8 +189,9 @@ public sealed class MainWindow : Window
         Title = "PrismQuant · Lumen OS 原生量化终端";
         Width = 1500;
         Height = 920;
-        MinWidth = 1040;
-        MinHeight = 660;
+        // 严格缩放边界保护：防止窗口被拖过小时布局溢出导致整屏内容坍塌消失
+        MinWidth = 1160;
+        MinHeight = 720;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ExtendClientAreaToDecorationsHint = true;
         ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.NoChrome;
@@ -199,10 +239,13 @@ public sealed class MainWindow : Window
             GetMiniTickerVisible = () => _miniTicker?.IsVisible == true,
             OpenOnboardingWizardAction = step => _ = ShowOnboardingWizardAsync(step),
             ToggleNotificationCenterAction = () => ToggleNotificationCenter(),
+            LinkBroker = _linkBroker,
+            ToggleEngineDrawerAction = () => _engineDrawer?.Toggle(),
         };
 
         // ─── 构建根壳层 ──────────────────────────────────────────────
         var topRoot = new Grid();
+        _topRoot = topRoot;
         // 消除原先常驻 2px 进度条空行导致的顶栏下方双白线缝隙：进度条叠加在顶栏底部 0 占位
         _mainBlurGrid = new Grid { RowDefinitions = new RowDefinitions("42,Auto,*,32") };
 
@@ -217,8 +260,9 @@ public sealed class MainWindow : Window
 
         var topGrid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto,*"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
             Background = Brushes.Transparent,
+            ClipToBounds = true,
         };
         topBar.PointerPressed += (_, e) =>
         {
@@ -255,7 +299,7 @@ public sealed class MainWindow : Window
         };
         _topSearchBox.LostFocus += (_, _) =>
         {
-            _topSearchBorder?.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
+            if (_topSearchBorder != null) _topSearchBorder.BorderBrush = UiFactory.ResBrush("BorderSubtleBrush", "#26FFFFFF");
         };
         _topSearchBox.TextChanged += (_, _) => OpenSearchDrop(_topSearchBox.Text ?? "");
         _topSearchBox.KeyDown += TopSearch_KeyDown;
@@ -289,7 +333,7 @@ public sealed class MainWindow : Window
         leftTools.Children.Add(_topSearchBorder);
         Grid.SetColumn(leftTools, 0);
 
-        // 中：官方超椭圆三棱镜 Logo + 品牌（可拖动与双击最大化）
+        // 中：官方超椭圆三棱镜 Logo + 品牌（独立跨全宽正居中层，100% 物理居中、不被右栏挤偏；去掉冗余模块切换胶囊）
         var brandCenter = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -297,12 +341,14 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Spacing = 7,
             Background = Brushes.Transparent,
+            IsHitTestVisible = false,
         };
-        brandCenter.Children.Add(UiFactory.MakePrismLogo(21));
-        brandCenter.Children.Add(new TextBlock { Text = "PrismQuant", FontSize = 13.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        brandCenter.Children.Add(UiFactory.Badge("Preview", out _, "#FDE68A", "#2AF59E0B"));
-        brandCenter.Children.Add(UiFactory.Badge("Lumen OS 2.0", out _));
-        Grid.SetColumn(brandCenter, 1);
+        brandCenter.Children.Add(UiFactory.MakePrismLogo(20));
+        brandCenter.Children.Add(new TextBlock { Text = "PrismQuant", FontSize = 13.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, Tag = "keep_locale" });
+        var bLumen = UiFactory.Badge("Lumen OS 2.0", out var tLumen); tLumen.Tag = "keep_locale";
+        brandCenter.Children.Add(bLumen);
+        Grid.SetColumn(brandCenter, 0);
+        Grid.SetColumnSpan(brandCenter, 3);
 
         // 右：通知中心铃铛 + 迷你悬浮盯盘条 + 主题切换 + 锁屏 + Win11 三键
         var rightTools = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
@@ -322,15 +368,43 @@ public sealed class MainWindow : Window
             Child = _notifBadgeTxt,
         };
         var bellGrid = new Grid { Width = 28, Height = 26 };
-        bellGrid.Children.Add(UiFactory.MakeIcon("IconBell", 15));
+        _notifBellIcon = UiFactory.MakeIcon("IconBell", 15);
+        bellGrid.Children.Add(_notifBellIcon);
         bellGrid.Children.Add(_notifBadgeBorder);
         _btnNotifBell = new Button { Content = bellGrid, Classes = { "icon-btn" }, Width = 34, Height = 30, Margin = new Thickness(0, 0, 2, 0) };
         ToolTip.SetTip(_btnNotifBell, "通知中心（实时成交、风控熔断与价格预警）");
         _btnNotifBell.Click += (_, _) => ToggleNotificationCenter();
 
+        // DawnUI `06/private-balance`：一键隐私掩码按钮（遮蔽全部净值、现金与实盘余额）
+        var privTxt = new TextBlock { Text = "隐匿", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        _compactTopBarLabels.Add(privTxt);
+        var privInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        privInner.Children.Add(UiFactory.MakeIcon("IconShield", 13));
+        privInner.Children.Add(privTxt);
+        var btnPrivacy = new Button { Content = privInner, Classes = { "icon-btn" }, Height = 30, Padding = new Thickness(7, 0), Margin = new Thickness(0, 0, 2, 0) };
+        ToolTip.SetTip(btnPrivacy, "隐私模式：一键遮蔽所有账户净值与资金余额");
+        btnPrivacy.Click += (_, _) =>
+        {
+            _host.TogglePrivacyMask();
+            privTxt.Text = _host.PrivacyMasked ? LocaleService.T("已隐匿", "Masked") : LocaleService.T("隐匿", "Privacy");
+            MotionEngine.PlayPrivacyMaskMorph(_tickerEquityTxt);
+            MotionEngine.PlayPrivacyMaskMorph(_tickerCryptoTxt);
+            if (_host.PrivacyMasked)
+            {
+                _tickerEquityTxt.Text = LocaleService.T("美股 •••••• · 嘉信 ••••••", "US •••••• · Schwab ••••••");
+                _tickerCryptoTxt.Text = "Alpha-X ••••••";
+            }
+            else
+            {
+                _ = RefreshHeartbeatAndTickerAsync();
+            }
+        };
+
+        var guideTxt = new TextBlock { Text = "新手引导", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        _compactTopBarLabels.Add(guideTxt);
         var obInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         obInner.Children.Add(UiFactory.MakeIcon("IconSpark", 13.5, new SolidColorBrush(Color.Parse("#F59E0B"))));
-        obInner.Children.Add(new TextBlock { Text = "新手引导", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+        obInner.Children.Add(guideTxt);
         var btnGuide = new Button { Content = obInner, Classes = { "icon-btn" }, Height = 30, Padding = new Thickness(8, 0), Margin = new Thickness(0, 0, 2, 0) };
         ToolTip.SetTip(btnGuide, "打开 5 步交互式新手出厂引导向导");
         btnGuide.Click += (_, _) => _ = ShowOnboardingWizardAsync(0);
@@ -342,24 +416,31 @@ public sealed class MainWindow : Window
         ToolTip.SetTip(_btnCopilot, "呼出 / 收起 Lumen AI Co-Pilot 侧边指挥官抽屉 (Ctrl+J)");
         _btnCopilot.Click += (_, _) => ToggleCopilotDrawer();
 
+        var wsTxt = new TextBlock { Text = "多屏", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        _compactTopBarLabels.Add(wsTxt);
         var wsInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         wsInner.Children.Add(UiFactory.MakeIcon("IconMarket", 13.5));
-        wsInner.Children.Add(new TextBlock { Text = "多屏", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+        wsInner.Children.Add(wsTxt);
         var btnWorkspace = new Button { Content = wsInner, Classes = { "icon-btn" }, Height = 30, Padding = new Thickness(8, 0), Margin = new Thickness(0, 0, 2, 0) };
         ToolTip.SetTip(btnWorkspace, "机构多屏副窗弹出 (Tear-Off) 与工作区预设模板切换");
         btnWorkspace.Click += (_, _) => ShowWorkspaceMenu(btnWorkspace);
 
+        var tickerTxt = new TextBlock { Text = "盯盘条", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        _compactTopBarLabels.Add(tickerTxt);
         var tickerInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         tickerInner.Children.Add(UiFactory.MakeIcon("IconTrade", 13.5));
-        tickerInner.Children.Add(new TextBlock { Text = "盯盘条", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+        tickerInner.Children.Add(tickerTxt);
         var btnMiniTicker = new Button { Content = tickerInner, Classes = { "icon-btn" }, Height = 30, Padding = new Thickness(8, 0), Margin = new Thickness(0, 0, 2, 0) };
         ToolTip.SetTip(btnMiniTicker, "弹出 / 隐藏桌面端专属亚克力置顶悬浮盯盘条");
         btnMiniTicker.Click += (_, _) => ToggleMiniTicker();
 
+        var lockTxt = new TextBlock { Text = "锁屏", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        _compactTopBarLabels.Add(lockTxt);
         var lockInner = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
         lockInner.Children.Add(UiFactory.MakeIcon("IconLock", 13.5));
-        lockInner.Children.Add(new TextBlock { Text = "锁屏", FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+        lockInner.Children.Add(lockTxt);
         var btnLock = new Button { Content = lockInner, Classes = { "icon-btn" }, Height = 30, Padding = new Thickness(9, 0), Margin = new Thickness(2, 0, 6, 0) };
+        ToolTip.SetTip(btnLock, "锁定终端并返回登录门户");
         btnLock.Click += (_, _) => _ = LockAndShowLoginWindowAsync(callLogout: true);
 
         var div = new Border { Width = 1, Height = 16, Margin = new Thickness(0, 0, 4, 0) };
@@ -373,6 +454,7 @@ public sealed class MainWindow : Window
         btnClose.Click += (_, _) => HandleCloseRequested();
 
         rightTools.Children.Add(_btnNotifBell);
+        rightTools.Children.Add(btnPrivacy);
         rightTools.Children.Add(btnGuide);
         rightTools.Children.Add(_btnCopilot);
         rightTools.Children.Add(btnWorkspace);
@@ -464,6 +546,7 @@ public sealed class MainWindow : Window
 
         // 3. 主工作区：左 66px 导航轨 + 右 8 大终端视图 + CompactOverlay 120fps 抽屉
         var bodyGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("66,*") };
+        _bodyGrid = bodyGrid;
 
         var navRail = new Border { BorderThickness = new Thickness(0, 0, 1, 0) };
         _navRailBorder = navRail;
@@ -475,15 +558,18 @@ public sealed class MainWindow : Window
 
         var navDefs = new (string Key, string ShortLbl, string LongLbl, string IconKey, string Tip)[]
         {
-            ("home", "总览", "投资工作台", "IconHome", "投资工作台与策略监控 (Ctrl+1)"),
-            ("mission", "作战墙", "Lumen 作战墙", "IconSpark", "Lumen OS 专属 · 三市场跨资产共振作战墙 (Ctrl+0 · F11 大屏墙)"),
-            ("market", "市场", "市场分析", "IconMarket", "市场总览 · 12板块热力图与基本面 (Ctrl+2)"),
-            ("trade", "图表", "图表交易", "IconTrade", "K 线分析 · MACD/RSI、期权链与下单 (Ctrl+3)"),
-            ("crypto", "合约", "加密合约", "IconCrypto", "Alpha-X 加密合约与 Carry 雷达 (Ctrl+4)"),
-            ("research", "研究", "量化研究", "IconResearch", "量化科研台 · 机构治理与逐帧复盘影院 (Ctrl+5)"),
-            ("prediction", "预测", "预测市场", "IconPrediction", "Polymarket Route A 预测市场 (Ctrl+6)"),
-            ("risk", "风控", "组合风控", "IconShield", "组合风险归因、VaR/压力测试与对账中心 (Ctrl+7)"),
-            ("journal", "日志", "系统日志", "IconJournal", "系统日志与合规审计记录 (Ctrl+8)"),
+            ("home", "总览", "投资总览", "IconHome", "投资总览与策略监控 (Ctrl+1)"),
+            ("live", "实盘", "实盘持仓", "IconBank", "券商与交易所真实实盘持仓与集中度监控 (Ctrl+2)"),
+            ("terminal", "终端", "市场终端", "IconMarket", "Market Terminal · 可分屏停靠与色标联动分析台 (Ctrl+3)"),
+            ("engine", "引擎", "量化引擎", "IconCode", "Quant Engine · 策略生命周期与风控引擎主控台 (Ctrl+4)"),
+            ("trade", "下单", "图表交易", "IconTrade", "K 线分析 · MACD/RSI、期权链与完整下单 (Ctrl+5)"),
+            ("crypto", "合约", "加密合约", "IconCrypto", "Alpha-X 加密合约与 Carry 雷达"),
+            ("research", "科研", "AlphaForge 科研", "IconResearch", "防过拟合实验室、因子研究与回测 (Ctrl+6)"),
+            ("market", "板块", "市场分析", "IconSpark", "12 板块热力图与基本面扫描"),
+            ("prediction", "预测", "预测市场", "IconPrediction", "Polymarket Route A 预测市场 (Ctrl+7)"),
+            ("risk", "风控", "组合风控", "IconShield", "组合风险归因、VaR/压力测试与对账中心 (Ctrl+8)"),
+            ("mission", "作战墙", "Lumen 作战墙", "IconSpark", "Lumen OS 专属 · 三市场跨资产共振作战墙 (Ctrl+0 · F11)"),
+            ("journal", "日志", "系统日志", "IconJournal", "系统日志与合规审计记录 (Ctrl+9)"),
         };
 
         foreach (var d in navDefs)
@@ -546,9 +632,12 @@ public sealed class MainWindow : Window
         navRail.Child = navRailGrid;
         Grid.SetColumn(navRail, 0);
 
-        // 右侧主内容 + Toast
-        var hostGrid = new Grid();
-        _viewHost = new ContentControl();
+        // 右侧主内容 + 全局底部可停靠引擎监控抽屉 (Ctrl+~) + Toast
+        var hostGrid = new Grid { RowDefinitions = new RowDefinitions("*,Auto"), ClipToBounds = true };
+        _viewHost = new ContentControl { ClipToBounds = true };
+        Grid.SetRow(_viewHost, 0);
+        _engineDrawer = new EngineDockDrawer(_host);
+        Grid.SetRow(_engineDrawer, 1);
         _toastText = new TextBlock { FontSize = 12, FontWeight = FontWeight.Medium, TextWrapping = TextWrapping.Wrap };
         _toastBorder = new Border
         {
@@ -556,23 +645,25 @@ public sealed class MainWindow : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 18, 18),
+            Padding = new Thickness(14, 9),
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(14, 9),
             MaxWidth = 440,
             Child = _toastText,
         };
         _toastBorder.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceDialogBrush"));
         _toastBorder.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AccentBlueBrush"));
+        Grid.SetRow(_toastBorder, 0);
 
         hostGrid.Children.Add(_viewHost);
+        hostGrid.Children.Add(_engineDrawer);
         hostGrid.Children.Add(_toastBorder);
         Grid.SetColumn(hostGrid, 1);
 
-        // WinUI 3 CompactOverlay 120fps 纯 GPU 扩展抽屉（滑出时右侧视图 0 重排）
+        // WinUI 3 CompactOverlay 真·毛玻璃扩展抽屉（0.5× 降采样局部 Skia 高斯模糊底图 + 磨砂暗色玻璃罩 + 右侧折射高光边）
         _navOverlayScrim = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(0x42, 0x05, 0x06, 0x0A)),
+            Background = new SolidColorBrush(Color.FromArgb(0x4C, 0x05, 0x07, 0x0C)),
             IsVisible = false,
             Opacity = 0,
             ZIndex = 60,
@@ -618,18 +709,44 @@ public sealed class MainWindow : Window
         drawerGrid.Children.Add(drawerStack);
         drawerGrid.Children.Add(drawerBottom);
 
+        _navDrawerBlurImg = new Image
+        {
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false,
+        };
+        _navDrawerTint = new Border
+        {
+            IsHitTestVisible = false,
+            Background = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                GradientStops =
+                {
+                    new GradientStop(Color.FromArgb(0x94, 0x13, 0x19, 0x26), 0.0),
+                    new GradientStop(Color.FromArgb(0xA8, 0x0D, 0x12, 0x1C), 1.0),
+                },
+            },
+        };
+        var drawerLayerHost = new Grid { ClipToBounds = true };
+        drawerLayerHost.Children.Add(_navDrawerBlurImg);
+        drawerLayerHost.Children.Add(_navDrawerTint);
+        drawerLayerHost.Children.Add(drawerGrid);
+
         _navOverlayDrawer = new Border
         {
             Width = 210,
             HorizontalAlignment = HorizontalAlignment.Left,
             IsVisible = false,
             ZIndex = 65,
+            ClipToBounds = true,
+            Background = new SolidColorBrush(Color.FromArgb(0xD8, 0x10, 0x15, 0x20)),
             BorderThickness = new Thickness(0, 0, 1, 0),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF)),
+            BoxShadow = BoxShadows.Parse("12 0 32 0 #66000000"),
             RenderTransform = new TranslateTransform(-220, 0),
-            Child = drawerGrid,
+            Child = drawerLayerHost,
         };
-        _navOverlayDrawer.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceDialogBrush"));
-        _navOverlayDrawer.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderStrongBrush"));
         Grid.SetColumnSpan(_navOverlayDrawer, 2);
 
         bodyGrid.Children.Add(navRail);
@@ -639,12 +756,12 @@ public sealed class MainWindow : Window
         Grid.SetRow(bodyGrid, 2);
 
         // 4. 底部 32px 清爽 3 列状态栏（左核心状态 · 中独立任务进度区零重叠 · 右实时时钟）
-        var statusBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(12, 0) };
+        var statusBar = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(12, 0), ClipToBounds = true };
         _statusBarBorder = statusBar;
         statusBar.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSidebarBrush"));
         statusBar.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
-        var stGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"), VerticalAlignment = VerticalAlignment.Center };
+        var stGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"), VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
         _healthDot = new Avalonia.Controls.Shapes.Ellipse { Width = 7, Height = 7, Fill = new SolidColorBrush(Color.Parse("#EAB308")), Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
 
         var tickerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
@@ -723,7 +840,7 @@ public sealed class MainWindow : Window
         };
         _searchPopup.Opened += (_, _) => NativeWindowChrome.ApplyWin11PopupAcrylic(_searchDropBorder);
 
-        // ─── 右上角真·Win11 亚克力毛玻璃通知中心弹层（真实 PopupRoot DWM 高斯模糊） ─
+        // ─── 右上角内嵌零闪烁真高斯毛玻璃通知中心悬浮面板（告别 Win32 PopupRoot DWM 闪烁 + 120fps 丝滑展开） ─
         _notifDndChk = UiFactory.MakeToggle("免打扰", "提醒", NotificationCenterService.DoNotDisturb);
         _notifDndChk.IsCheckedChanged += (_, _) => NotificationCenterService.DoNotDisturb = _notifDndChk.IsChecked == true;
         var notifHdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto,Auto"), ColumnSpacing = 6, Margin = new Thickness(12, 10, 10, 6) };
@@ -755,30 +872,55 @@ public sealed class MainWindow : Window
         Grid.SetRow(notifHdr, 0); Grid.SetRow(notifCatRow, 1); Grid.SetRow(notifScroll, 2);
         notifGrid.Children.Add(notifHdr); notifGrid.Children.Add(notifCatRow); notifGrid.Children.Add(notifScroll);
 
+        _notifBlurImg = new Image
+        {
+            Width = 394,
+            Height = 466,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Stretch = Stretch.Fill,
+            IsHitTestVisible = false,
+        };
+        _notifTint = new Border { IsHitTestVisible = false };
+        var notifLayerHost = new Grid { ClipToBounds = true };
+        notifLayerHost.Children.Add(_notifBlurImg);
+        notifLayerHost.Children.Add(_notifTint);
+        notifLayerHost.Children.Add(notifGrid);
+
+        var notifClipBorder = new Border
+        {
+            CornerRadius = new CornerRadius(10),
+            ClipToBounds = true,
+            Child = notifLayerHost,
+        };
+
         _notifPanelBorder = new Border
         {
             Width = 396,
             MaxHeight = 468,
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(0),
-            Child = notifGrid,
+            CornerRadius = new CornerRadius(10),
+            BorderThickness = new Thickness(1),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            ZIndex = 93,
+            IsVisible = false,
+            Opacity = 0.0,
+            RenderTransformOrigin = new RelativePoint(0.86, 0.0, RelativeUnit.Relative),
+            RenderTransform = new TransformGroup { Children = { _notifScale, _notifTranslate } },
+            Child = notifClipBorder,
         };
-        _notifPanelBorder.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfacePopupGlassBrush"));
+        UpdateNotifPanelTheme(IsDarkTheme);
 
-        _notifPopup = new Popup
+        _notifOverlayScrim = new Border
         {
-            PlacementTarget = _btnNotifBell,
-            Placement = PlacementMode.Bottom,
-            HorizontalOffset = 48,
-            VerticalOffset = 6,
-            IsLightDismissEnabled = true,
-            Child = _notifPanelBorder,
+            Background = Brushes.Transparent,
+            IsVisible = false,
+            ZIndex = 92,
         };
-        _notifPopup.Opened += (_, _) =>
+        _notifOverlayScrim.PointerPressed += (_, e) =>
         {
-            NativeWindowChrome.ApplyWin11PopupAcrylic(_notifPanelBorder);
-            LocaleService.ApplyToTree(_notifPanelBorder);
-            MotionEngine.PlayFlyoutIn(_notifPanelBorder, -8);
+            CloseNotificationCenter();
+            e.Handled = true;
         };
 
         _mainBlurGrid.Children.Add(topBar);
@@ -787,8 +929,7 @@ public sealed class MainWindow : Window
         _mainBlurGrid.Children.Add(bodyGrid);
         _mainBlurGrid.Children.Add(statusBar);
         _mainBlurGrid.Children.Add(_searchPopup);
-        _mainBlurGrid.Children.Add(_notifPopup);
-        MotionEngine.StartBreathPulse(_healthDot);
+        _healthDot.Opacity = 1.0; // 静态实心状态点（已移除永久呼吸动画，杜绝空闲态整窗持续重合成）
 
         _hotkeys = new GlobalHotkeyService(ToggleSpotlight, ToggleBossKeyStealth);
         DragDrop.SetAllowDrop(this, true);
@@ -796,6 +937,8 @@ public sealed class MainWindow : Window
 
         _modalScrim = new Border { IsVisible = false, Opacity = 0, ZIndex = 100, IsHitTestVisible = false };
         topRoot.Children.Add(_mainBlurGrid);
+        topRoot.Children.Add(_notifOverlayScrim);
+        topRoot.Children.Add(_notifPanelBorder);
         topRoot.Children.Add(_modalScrim);
 
         _outerChrome = new Border { Child = topRoot };
@@ -805,7 +948,11 @@ public sealed class MainWindow : Window
         ModalBlurHost.Register(this, _mainBlurGrid, _modalScrim, () => IsDarkTheme);
 
         Api.OnAuthRequired += () => Dispatcher.UIThread.Post(() => _ = LockAndShowLoginWindowAsync(callLogout: false));
-        _clockTimer.Tick += (_, _) => _statusClockTxt.Text = DateTime.Now.ToString("MM/dd HH:mm:ss");
+        _clockTimer.Tick += (_, _) =>
+        {
+            if (!IsVisible || WindowState == WindowState.Minimized) return;
+            _statusClockTxt.Text = DateTime.Now.ToString("MM/dd HH:mm:ss");
+        };
         _clockTimer.Start();
         _pollTimer.Tick += async (_, _) =>
         {
@@ -823,6 +970,46 @@ public sealed class MainWindow : Window
         };
         _pollTimer.Start();
         _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); MotionEngine.PlayToastOut(_toastBorder); };
+        _resizeGuardTimer.Tick += (_, _) =>
+        {
+            _resizeGuardTimer.Stop();
+            SkiaResonanceCanvas.GlobalResizePaused = false;
+            // 缩放结束后强制恢复根容器与当前视图可见性与重绘，彻底杜绝 WinUIComposition 缩放黑屏/界面消失
+            _mainBlurGrid.Opacity = 1.0;
+            _viewHost.Opacity = 1.0;
+            if (_viewHost.Content is Control activeCtrl)
+            {
+                activeCtrl.Opacity = 1.0;
+                activeCtrl.InvalidateMeasure();
+                activeCtrl.InvalidateVisual();
+            }
+            if (_notifOpen)
+                PositionNotificationPanel();
+            InvalidateVisual();
+        };
+        PropertyChanged += (_, ev) =>
+        {
+            if (ev.Property == ClientSizeProperty || ev.Property == BoundsProperty)
+            {
+                ApplyResponsiveChromeLayout(ClientSize.Width > 0 ? ClientSize.Width : Bounds.Width);
+                if (_notifOpen) PositionNotificationPanel();
+                // 高速拖拽缩放期间 120ms 防抖暂停高频 3D 帧，避免 SwapChain 竞争导致界面消失
+                SkiaResonanceCanvas.GlobalResizePaused = true;
+                _resizeGuardTimer.Stop();
+                _resizeGuardTimer.Start();
+            }
+            else if (ev.Property == WindowStateProperty && WindowState != WindowState.Minimized)
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    SkiaResonanceCanvas.GlobalResizePaused = false;
+                    _mainBlurGrid.Opacity = 1.0;
+                    _viewHost.Opacity = 1.0;
+                    if (_viewHost.Content is Control c) { c.Opacity = 1.0; c.InvalidateVisual(); }
+                    ApplyResponsiveChromeLayout(ClientSize.Width > 0 ? ClientSize.Width : Bounds.Width);
+                }, DispatcherPriority.Render);
+            }
+        };
 
         PointerPressed += (_, e) =>
         {
@@ -839,6 +1026,19 @@ public sealed class MainWindow : Window
                 _ = HandleCloseRequestedAsync();
             }
         };
+    }
+
+    private void ApplyResponsiveChromeLayout(double width)
+    {
+        if (width <= 0) return;
+        bool compactTop = width < 1420;
+        bool ultraCompact = width < 1260;
+        foreach (var lbl in _compactTopBarLabels)
+            lbl.IsVisible = !compactTop;
+        if (_brandPreviewBadge != null)
+            _brandPreviewBadge.IsVisible = !ultraCompact;
+        if (_topSearchBorder != null)
+            _topSearchBorder.Width = ultraCompact ? 168 : (compactTop ? 206 : 256);
     }
 
     private static bool IsDescendantOf(Visual node, Visual ancestor)
@@ -873,17 +1073,23 @@ public sealed class MainWindow : Window
     private async Task RunMainWindowOpenedCoreAsync()
     {
         MemoryRazorService.MarkMilestone("MainWindowOpened");
-        ApplyTheme(IsDarkTheme, persist: false);
-        // 剃刀计划：冷启仅实例化首页 HomeView（其余 9 大重型视图全部按需懒加载，冷启耗时与内存暴降！）
-        var homeView = (HomeView)GetOrCreateView("home");
-        homeView.HydrateFromCacheSync();
-        _viewHost.Content = homeView;
+        if (_initialThemeDark.HasValue) IsDarkTheme = _initialThemeDark.Value;
+        ApplyTheme(IsDarkTheme, persist: _initialThemeDark.HasValue);
+        if (!string.IsNullOrWhiteSpace(_initialUiMode))
+            ApplyUiMode(_initialUiMode);
+
+        // 剃刀计划：冷启仅实例化默认首屏视图（总览 HomeView 为第一首屏，其余按需懒加载）
+        string bootKey = string.IsNullOrWhiteSpace(_initialViewKey) ? "home" : _initialViewKey;
+        _activeKey = bootKey;
+        var bootView = GetOrCreateView(bootKey);
+        if (bootView is HomeView hvBoot) hvBoot.HydrateFromCacheSync();
+        _viewHost.Content = bootView;
         ApplyFontSettings(FontManagerService.CurrentFontPreset, FontManagerService.CurrentRenderMode, persist: false);
         BuildQuickSearchItems();
-        SelectNavVisuals("home", animateIcon: false);
+        SelectNavVisuals(bootKey, animateIcon: false);
         MemoryRazorService.MarkMilestone("FirstFrameMounted");
 
-        LocaleService.LocaleChanged += _ => Dispatcher.UIThread.Post(() =>
+        LocaleService.LanguageChanged += _ => Dispatcher.UIThread.Post(() =>
         {
             LocaleService.ApplyToTree(this);
             foreach (var v in _views.Values)
@@ -898,12 +1104,12 @@ public sealed class MainWindow : Window
                 pvObj.OnLocaleChanged();
             if (_views.TryGetValue("settings", out var sv) && sv is SettingsView svObj)
                 svObj.OnLocaleChanged();
-            RefreshNotificationCenterUi();
+            RefreshNotificationCenterUi(forceListRebuild: true);
             LocaleService.ApplyToTree(_notifPanelBorder);
             if (_miniTicker is Visual mtVis)
                 LocaleService.ApplyToTree(mtVis);
         });
-        if (LocaleService.IsEnglish)
+        if (!LocaleService.IsDefaultChinese)
             LocaleService.ApplyToTree(this);
 
         bool ok = _preBackendReady;
@@ -940,8 +1146,11 @@ public sealed class MainWindow : Window
             if (TrayHostService.AutoShowMiniTicker) ToggleMiniTicker(true);
 
             await Task.WhenAll(tCfg, RefreshHeartbeatAndTickerAsync(), RefreshCurrentViewAsync(silent: true));
+            if (_engineDrawer != null) _ = _engineDrawer.RefreshAsync(silent: true);
             MemoryRazorService.MarkMilestone("HomeLiveSynced", flushToDisk: true);
 
+            if (FirstRunDetector.LoadPreferences().Completed)
+                _onboardingChecked = true;
             if (!_onboardingChecked && auth.Ok && auth.Data.ValueKind == System.Text.Json.JsonValueKind.Object && auth.Data.GetBool("should_show_onboarding"))
             {
                 _onboardingChecked = true;
@@ -975,14 +1184,22 @@ public sealed class MainWindow : Window
         catch { }
     }
 
-    /// <summary>剃刀计划 · 按需懒加载视图工厂：冷启仅创建首页，其余 9 大工作区首次点击时毫秒级创建并同步主题/字体/语言。</summary>
+    /// <summary>剃刀计划 · 按需懒加载视图工厂：冷启仅创建首页，其余重型工作区首次点击时毫秒级创建，并由 LRU 自动回收闲置重页。</summary>
     private IWorkstationView GetOrCreateView(string key)
     {
         string norm = (key ?? "home").Trim().ToLowerInvariant();
-        if (_views.TryGetValue(norm, out var cached)) return cached;
-
-        IWorkstationView created = norm switch
+        string targetKey = norm is "live" or "terminal" or "engine" or "mission" or "market" or "trade" or "crypto" or "research" or "prediction" or "risk" or "journal" or "settings" ? norm : "home";
+        if (_views.TryGetValue(targetKey, out var cached))
         {
+            TouchViewLru(targetKey);
+            return cached;
+        }
+
+        IWorkstationView created = targetKey switch
+        {
+            "live" => new LivePositionsView(_host),
+            "terminal" => new MarketTerminalView(_host),
+            "engine" => new QuantEngineView(_host),
             "mission" => new LumenMissionControlView(_host, ToggleWallboardMode),
             "market" => new MarketView(_host),
             "trade" => new TradeView(_host),
@@ -994,8 +1211,8 @@ public sealed class MainWindow : Window
             "settings" => new SettingsView(_host),
             _ => new HomeView(_host),
         };
-        string targetKey = norm is "mission" or "market" or "trade" or "crypto" or "research" or "prediction" or "risk" or "journal" or "settings" ? norm : "home";
         _views[targetKey] = created;
+        TouchViewLru(targetKey);
 
         // 首次构建即同步当前主题、亚克力、字体与语言，零闪烁
         bool glass = NativeWindowChrome.ParseBackdrop(BackdropMode) is WindowBackdropKind.Acrylic or WindowBackdropKind.Mica;
@@ -1012,7 +1229,7 @@ public sealed class MainWindow : Window
                 case RiskVaultView rk: rk.ApplyTheme(!IsDarkTheme, glass); break;
                 case LumenMissionControlView ms: ms.ApplyTheme(!IsDarkTheme); break;
             }
-            if (LocaleService.IsEnglish && created is Visual vis)
+            if (!LocaleService.IsDefaultChinese && created is Visual vis)
             {
                 LocaleService.ApplyToTree(vis);
                 if (created is SettingsView sv) sv.OnLocaleChanged();
@@ -1155,6 +1372,9 @@ public sealed class MainWindow : Window
         }
 
         NativeWindowChrome.ApplyWin11Chrome(this, dark, backdropKind);
+        UpdateNotifPanelTheme(dark);
+        if (_notifOpen)
+            PositionNotificationPanel();
         try { SkiaMarketGrid.SetGlobalTheme(!dark, glass); } catch { }
         try { if (_views.TryGetValue("home", out var hv) && hv is HomeView h) h.ApplyTheme(!dark, glass); } catch { }
         try { if (_views.TryGetValue("market", out var mv) && mv is MarketView m) m.ApplyTheme(!dark, glass); } catch { }
@@ -1177,9 +1397,44 @@ public sealed class MainWindow : Window
         return false;
     }
 
+    private void TouchViewLru(string targetKey)
+    {
+        if (string.Equals(targetKey, "home", StringComparison.OrdinalIgnoreCase)) return;
+        var existing = _viewLru.Find(targetKey);
+        if (existing != null) _viewLru.Remove(existing);
+        _viewLru.AddFirst(targetKey);
+    }
+
+    private void EvictIdleViewsIfNeeded(string activeKey)
+    {
+        bool evicted = false;
+        var node = _viewLru.Last;
+        while (_viewLru.Count > MaxNonHomeCachedViews && node != null)
+        {
+            var prev = node.Previous;
+            string k = node.Value;
+            if (!string.Equals(k, "home", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(k, activeKey, StringComparison.OrdinalIgnoreCase))
+            {
+                if (_views.TryGetValue(k, out var view) && !ReferenceEquals(_viewHost.Content, view))
+                {
+                    _viewLru.Remove(node);
+                    _views.Remove(k);
+                    if (view is IDisposable disp)
+                    {
+                        try { disp.Dispose(); } catch { }
+                    }
+                    evicted = true;
+                }
+            }
+            node = prev;
+        }
+        if (evicted) MemoryRazorService.ScheduleIdleGc("view_lru_evict");
+    }
+
     public void NavigateTo(string key)
     {
-        string targetKey = key is "home" or "mission" or "market" or "trade" or "crypto" or "research" or "prediction" or "risk" or "journal" or "settings" ? key : "home";
+        string targetKey = key is "home" or "live" or "terminal" or "engine" or "mission" or "market" or "trade" or "crypto" or "research" or "prediction" or "risk" or "journal" or "settings" ? key : "home";
         bool samePage = string.Equals(_activeKey, targetKey, StringComparison.OrdinalIgnoreCase) && _viewHost.Content != null;
         _activeKey = targetKey;
         if (_navExpanded) SetNavDrawerOpen(false);
@@ -1187,12 +1442,17 @@ public sealed class MainWindow : Window
         var view = GetOrCreateView(targetKey);
         if (!samePage)
         {
+            // 先同步预置首帧起点再挂载进 _viewHost，彻底杜绝第一帧闪现终点态再拉回起点的抽动
+            if (view is Control preCtrl) MotionEngine.PreparePageEntrance(preCtrl);
             _viewHost.Content = view;
             if (view is Control ctrl) MotionEngine.PlayPageEntrance(ctrl);
+            // 切走后再回收超出 LRU 上限的闲置重型视图（确保当前页已完成挂载）
+            EvictIdleViewsIfNeeded(targetKey);
         }
-        if (LocaleService.IsEnglish && view is Visual vis)
+        if (!LocaleService.IsDefaultChinese && view is Visual vis)
             Dispatcher.UIThread.Post(() => LocaleService.ApplyToTree(vis));
-        _ = RefreshCurrentViewAsync(silent: targetKey == "research");
+        // 切页始终走静默 SWR 后台刷新（所有视图已接入 PrismApiClient 全站统一 SWR 缓存），绝不显示阻塞转圈
+        _ = RefreshCurrentViewAsync(silent: true);
     }
 
     public void NavigateToSettingsSection(string sectionKey)
@@ -1207,8 +1467,17 @@ public sealed class MainWindow : Window
             UiFactory.SetExclusiveClass(btn, "nav-item-active", "nav-item", k == key);
         foreach (var (k, btn) in _overlayNavBtns)
             UiFactory.SetExclusiveClass(btn, "set-nav-active", "set-nav", k == key);
+        foreach (var (k, btn) in _perspectiveBtns)
+        {
+            bool active = string.Equals(k, key, StringComparison.OrdinalIgnoreCase);
+            btn.Classes.Set("accent", active);
+            btn.Background = active ? new SolidColorBrush(Color.Parse("#2563EB")) : Brushes.Transparent;
+            btn.Foreground = active ? Brushes.White : UiFactory.ResBrush("TextMutedBrush", "#94A3B8");
+        }
         if (animateIcon && _navIcons.TryGetValue(key, out var ico))
             MotionEngine.PlayIconMicroAnimation(ico, key);
+        if (animateIcon && _navBtns.TryGetValue(key, out var navBtn))
+            MotionEngine.PlayTactileSpring(navBtn);
     }
 
     private void ToggleNavExpand() => SetNavDrawerOpen(!_navExpanded);
@@ -1217,7 +1486,36 @@ public sealed class MainWindow : Window
     {
         if (_navExpanded == open) return;
         _navExpanded = open;
+        if (open) RefreshNavDrawerBlur();
         MotionEngine.PlayDrawerSlide(_navOverlayDrawer, _navOverlayScrim, open, hiddenOffsetX: -220);
+    }
+
+    /// <summary>
+    /// 局部真高斯近似毛玻璃（Win32 Screen DC 降采样 + 3-pass 纯托管可分离盒式模糊）：
+    /// 严禁对含自定义 SKCanvas 的 _bodyGrid 调用 RenderTargetBitmap.Render（会引发渲染栈溢出崩溃）。
+    /// </summary>
+    private void RefreshNavDrawerBlur()
+    {
+        try
+        {
+            if (_navOverlayDrawer.IsVisible) return;
+            double drawerW = _navOverlayDrawer.Width > 0 ? _navOverlayDrawer.Width : 210;
+            double bodyH = _bodyGrid.Bounds.Height;
+            if (bodyH < 40 || _bodyGrid.Bounds.Width < 80) return;
+
+            var outWb = FrostedGlassCapture.CaptureBlurredRegion(this, _bodyGrid, 0, 0, drawerW, bodyH, blurRadius: 5, maxSampleSide: 180);
+            if (outWb != null)
+            {
+                var old = _navDrawerBlurBmp;
+                _navDrawerBlurBmp = outWb;
+                _navDrawerBlurImg.Source = outWb;
+                old?.Dispose();
+            }
+        }
+        catch
+        {
+            // 回退到 Border 自身的深色磨砂半透明背景，绝不崩溃或白屏
+        }
     }
 
     // ─── 登录流转、托盘、搜索、弹窗 ─────────────────────────────────
@@ -1357,6 +1655,15 @@ public sealed class MainWindow : Window
         try { _miniTicker?.Close(); } catch { }
         foreach (var tw in _tearOffWindows.Values.ToList()) { try { tw.Close(); } catch { } }
         _tearOffWindows.Clear();
+        foreach (var v in _views.Values.ToList())
+        {
+            if (v is IDisposable disp)
+            {
+                try { disp.Dispose(); } catch { }
+            }
+        }
+        _views.Clear();
+        _viewLru.Clear();
         App.RemoveTrayIcon();
         try { Backend.Dispose(); } catch { }
         Close();
@@ -1391,6 +1698,7 @@ public sealed class MainWindow : Window
             _consecutiveHealthMisses = 0;
             UpdateBackendBadge(true);
             _statusPingTxt.Text = LocaleService.Tr($"心跳 {sw.ElapsedMilliseconds}ms");
+            Api.RecordExternalEnginePing(sw.ElapsedMilliseconds);
         }
         else
         {
@@ -1460,7 +1768,11 @@ public sealed class MainWindow : Window
             double eq = st.GetNum("equity", 0);
             double radarEq = radar.GetNum("liquidation_value_usd", 0);
             string modeTag = stRes.Data.GetPathStr("paper", "system", "execution_mode").Equals("live", StringComparison.OrdinalIgnoreCase) ? "实盘" : "模拟盘";
-            if (radarEq > 0)
+            if (_host.PrivacyMasked)
+            {
+                _tickerEquityTxt.Text = LocaleService.T("美股 •••••• · 嘉信 ••••••", "US •••••• · Schwab ••••••");
+            }
+            else if (radarEq > 0)
             {
                 MotionEngine.AnimateNumericValue(_tickerEquityTxt, radarEq, v => LocaleService.Tr($"美股{modeTag} ${eq:N2} · 嘉信 ${v:N2}"));
             }
@@ -1490,7 +1802,11 @@ public sealed class MainWindow : Window
             var ax = crRes.Data.GetObj("alpha_x");
             double axEq = ax.GetNum("equity_usd", 0);
             double dd = ax.GetNum("current_drawdown_pct", 0);
-            if (axEq > 0)
+            if (_host.PrivacyMasked)
+            {
+                _tickerCryptoTxt.Text = "Alpha-X ••••••";
+            }
+            else if (axEq > 0)
             {
                 MotionEngine.AnimateNumericValue(_tickerCryptoTxt, axEq, v => LocaleService.Tr($"Alpha-X ${v:N2} (回撤 {dd:F2}%)"));
             }
@@ -1590,6 +1906,7 @@ public sealed class MainWindow : Window
 
     private void OnBackendSseEvent(BackendStreamEvent ev)
     {
+        _engineDrawer?.AppendStreamEvent(ev.EventType, ev.Data);
         Dispatcher.UIThread.Post(() =>
         {
             if (_isLocked) return;
@@ -1629,7 +1946,8 @@ public sealed class MainWindow : Window
         try
         {
             await view.RefreshAsync(silent);
-            if (view is Visual vis)
+            // 仅非简体中文模式才遍历翻译 UI 树，彻底消除默认模式下每 5 秒整棵 Visual Tree DFS 扫描卡顿！
+            if (!LocaleService.IsDefaultChinese && view is Visual vis)
                 LocaleService.ApplyToTree(vis);
         }
         catch (Exception ex) { ShowToast(LocaleService.T($"刷新失败：{ex.Message}", $"Refresh failed: {ex.Message}"), "error"); }
@@ -1794,31 +2112,203 @@ public sealed class MainWindow : Window
 
     public void ToggleNotificationCenter()
     {
-        bool open = !_notifPopup.IsOpen;
-        if (open)
+        if (_notifOpen) CloseNotificationCenter();
+        else OpenNotificationCenter();
+    }
+
+    private void UpdateNotifPanelTheme(bool dark)
+    {
+        if (dark)
         {
-            CloseSearchDrop();
-            NotificationCenterService.MarkAllRead();
-            RefreshNotificationCenterUi();
-            _notifPopup.IsOpen = true;
+            _notifPanelBorder.Background = new SolidColorBrush(Color.FromArgb(0xDC, 0x10, 0x16, 0x22));
+            _notifPanelBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x36, 0xFF, 0xFF, 0xFF));
+            _notifPanelBorder.BoxShadow = BoxShadows.Parse("0 16 40 0 #75000000");
+            _notifTint.Background = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                GradientStops =
+                {
+                    new GradientStop(Color.FromArgb(0x88, 0x13, 0x19, 0x26), 0.0),
+                    new GradientStop(Color.FromArgb(0xA4, 0x0D, 0x12, 0x1C), 1.0),
+                },
+            };
         }
         else
         {
-            _notifPopup.IsOpen = false;
+            _notifPanelBorder.Background = new SolidColorBrush(Color.FromArgb(0xE8, 0xF4, 0xF7, 0xFC));
+            _notifPanelBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x2E, 0x0F, 0x17, 0x2A));
+            _notifPanelBorder.BoxShadow = BoxShadows.Parse("0 14 34 0 #260F172A");
+            _notifTint.Background = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                GradientStops =
+                {
+                    new GradientStop(Color.FromArgb(0x9C, 0xF4, 0xF7, 0xFC), 0.0),
+                    new GradientStop(Color.FromArgb(0xB8, 0xE7, 0xEE, 0xF7), 1.0),
+                },
+            };
         }
     }
 
-    private void RefreshNotificationCenterUi()
+    private (double Left, double Top, double Width, double MaxH) PositionNotificationPanel()
+    {
+        double rootW = _topRoot.Bounds.Width > 0 ? _topRoot.Bounds.Width : ClientSize.Width;
+        double rootH = _topRoot.Bounds.Height > 0 ? _topRoot.Bounds.Height : ClientSize.Height;
+        double panelW = 396;
+        double bellRight = rootW - 220;
+        double bellBottom = 38;
+        var pt = _btnNotifBell.TranslatePoint(new Point(_btnNotifBell.Bounds.Width, _btnNotifBell.Bounds.Height), _topRoot);
+        if (pt.HasValue)
+        {
+            bellRight = pt.Value.X;
+            bellBottom = pt.Value.Y;
+        }
+        double left = Math.Clamp(bellRight - panelW + 34, 10, Math.Max(10, rootW - panelW - 12));
+        double top = Math.Clamp(bellBottom + 6, 44, Math.Max(44, rootH - 140));
+        double maxH = Math.Min(468, Math.Max(160, rootH - top - 16));
+
+        _notifPanelBorder.Margin = new Thickness(left, top, 0, 0);
+        _notifPanelBorder.MaxHeight = maxH;
+        _notifBlurImg.Width = panelW - 2;
+        _notifBlurImg.Height = 466;
+        return (left, top, panelW, maxH);
+    }
+
+    /// <summary>
+    /// 局部真高斯近似毛玻璃底图（Win32 Screen DC 降采样 + 3-pass 纯托管盒式模糊）：
+    /// 严禁对含自定义 SKCanvas 的 _mainBlurGrid 调用 RenderTargetBitmap.Render（会引发渲染栈防护页耗尽崩溃）。
+    /// 固定按 466px 高采样并由外层圆角容器裁剪，切换分类改变面板高度时毛玻璃光影 1:1 对齐零拉伸。
+    /// </summary>
+    private void RefreshNotificationPanelBlur(double left, double top, double panelW, double maxH)
+    {
+        try
+        {
+            if (_notifPanelBorder.IsVisible) return;
+            double rootW = _mainBlurGrid.Bounds.Width;
+            double rootH = _mainBlurGrid.Bounds.Height;
+            if (rootW < 120 || rootH < 120) return;
+
+            double imgW = Math.Max(64, panelW - 2);
+            double imgH = 466;
+            double capH = Math.Min(imgH, Math.Max(120, Math.Max(maxH, rootH - top - 1)));
+            var outWb = FrostedGlassCapture.CaptureBlurredRegion(this, _mainBlurGrid, left + 1, top + 1, imgW, capH, blurRadius: 5, maxSampleSide: 160);
+            if (outWb != null)
+            {
+                _notifBlurImg.Height = capH;
+                var old = _notifBlurBmp;
+                _notifBlurBmp = outWb;
+                _notifBlurImg.Source = outWb;
+                old?.Dispose();
+            }
+        }
+        catch
+        {
+            // 回退到 Border 半透明纯色底，不崩不白屏
+        }
+    }
+
+    private void OpenNotificationCenter()
+    {
+        CloseSearchDrop();
+        NotificationCenterService.MarkAllRead();
+        RefreshNotificationCenterUi(forceListRebuild: false);
+        if (!LocaleService.IsDefaultChinese)
+            LocaleService.ApplyToTree(_notifPanelBorder);
+
+        bool wasHidden = !_notifPanelBorder.IsVisible;
+        var (left, top, panelW, maxH) = PositionNotificationPanel();
+        if (wasHidden)
+        {
+            _notifPanelBorder.Opacity = 0.0;
+            _notifTranslate.Y = -10.0;
+            _notifScale.ScaleX = 0.955;
+            _notifScale.ScaleY = 0.955;
+            RefreshNotificationPanelBlur(left, top, panelW, maxH);
+            _notifOverlayScrim.IsVisible = true;
+            _notifPanelBorder.IsVisible = true;
+        }
+        else
+        {
+            _notifOverlayScrim.IsVisible = true;
+        }
+
+        _notifOpen = true;
+        RunNotifTransition(open: true);
+    }
+
+    private void CloseNotificationCenter()
+    {
+        if (!_notifOpen && !_notifPanelBorder.IsVisible) return;
+        _notifOpen = false;
+        _notifOverlayScrim.IsVisible = false;
+        RunNotifTransition(open: false);
+    }
+
+    /// <summary>原生 VSync 120fps+ 丝滑展开/收起动画，代次号打断反转零跳帧、零 HWND 闪烁。</summary>
+    private void RunNotifTransition(bool open)
+    {
+        int gen = ++_notifAnimGen;
+        double startOp = _notifPanelBorder.Opacity;
+        double startY = _notifTranslate.Y;
+        double startS = _notifScale.ScaleX;
+        double endOp = open ? 1.0 : 0.0;
+        double endY = open ? 0.0 : -8.0;
+        double endS = open ? 1.0 : 0.96;
+        double durationMs = open ? 185.0 : 125.0;
+        var sw = Stopwatch.StartNew();
+
+        void Step(TimeSpan _)
+        {
+            if (gen != _notifAnimGen) return;
+            double raw = Math.Clamp(sw.Elapsed.TotalMilliseconds / durationMs, 0.0, 1.0);
+            double ease = open
+                ? 1.0 - Math.Pow(1.0 - raw, 3.0) // CubicEaseOut
+                : raw * raw * raw;                // CubicEaseIn
+
+            _notifPanelBorder.Opacity = startOp + (endOp - startOp) * ease;
+            _notifTranslate.Y = startY + (endY - startY) * ease;
+            double sc = startS + (endS - startS) * ease;
+            _notifScale.ScaleX = sc;
+            _notifScale.ScaleY = sc;
+
+            if (raw < 1.0)
+            {
+                RequestAnimationFrame(Step);
+            }
+            else if (!open)
+            {
+                _notifPanelBorder.IsVisible = false;
+            }
+        }
+
+        RequestAnimationFrame(Step);
+    }
+
+    private void RefreshNotificationCenterUi() => RefreshNotificationCenterUi(forceListRebuild: false);
+
+    private void RefreshNotificationCenterUi(bool forceListRebuild)
     {
         int unread = NotificationCenterService.UnreadCount;
+        bool newArrived = unread > _lastUnreadNotifCount && unread > 0;
+        _lastUnreadNotifCount = unread;
         _notifBadgeBorder.IsVisible = unread > 0;
         _notifBadgeTxt.Text = unread > 99 ? "99+" : unread.ToString();
+        // DawnUI `01/bell-toggle`：新通知到达时铃铛物理阻尼摇摆 + 未读红点弹性弹出
+        if (newArrived) MotionEngine.PlayBellRing(_notifBellIcon, _notifBadgeBorder);
 
         foreach (var (ck, btn) in _notifCatBtns)
             UiFactory.SetExclusiveClass(btn, "seg-active", "seg", string.Equals(ck, _activeNotifCat, StringComparison.OrdinalIgnoreCase));
 
-        _notifListSp.Children.Clear();
         var items = NotificationCenterService.GetSnapshot(_activeNotifCat);
+        string firstKey = items.Count > 0 ? $"{items[0].Id}:{items[0].CreatedAt.Ticks}" : "empty";
+        string sig = $"{_activeNotifCat}|{LocaleService.CurrentLanguage}|{items.Count}|{firstKey}";
+        if (!forceListRebuild && _notifListSp.Children.Count > 0 && string.Equals(sig, _lastNotifRenderSig, StringComparison.Ordinal))
+            return;
+        _lastNotifRenderSig = sig;
+
+        _notifListSp.Children.Clear();
         if (items.Count == 0)
         {
             _notifListSp.Children.Add(new TextBlock
@@ -1944,7 +2434,22 @@ public sealed class MainWindow : Window
             new("> 启动 5 步出厂引导向导", "重跑开箱向导：运行模式、外观材质与首个策略", "向导", "IconSpark", "onboarding wizard 引导 出厂 向导 新手", () => _ = ShowOnboardingWizardAsync(0)),
             new("> 弹出 / 隐藏迷你悬浮盯盘条", "置顶亚克力实时行情浮窗", "指令", "IconTrade", "ticker mini 悬浮 盯盘条 置顶", () => ToggleMiniTicker()),
             new("> 呼出 Lumen AI Co-Pilot 指挥官", "居中可自由拖动的大模型对话与审批窗", "Ctrl+J", "IconBrain", "ai copilot 指挥官 诊断 对话", () => ToggleCopilotDrawer()),
-            new("> 切换 简体中文 ⇄ English", "全局控件与 Skia 图表即时双语切换", "指令", "IconGlobe", "lang english chinese 英文 中文 语言", () => LocaleService.SetLanguage(LocaleService.IsEnglish ? "zh-CN" : "en-US", true)),
+            new("> 切换语言 / Switch Language", "支持 简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español", "指令", "IconGlobe", "lang language 英文 中文 繁体 日语 韩语 德语 法语 西班牙语 english chinese japanese korean german french spanish", () =>
+            {
+                var langs = LocaleService.SupportedLanguages;
+                int idx = Array.FindIndex(langs, x => string.Equals(x.Code, LocaleService.CurrentLanguage, StringComparison.OrdinalIgnoreCase));
+                var next = langs[(idx + 1) % langs.Length];
+                LocaleService.SetLanguage(next.Code, true);
+                ShowToast($"{next.NativeLabel} ({next.Code})");
+            }),
+            new("> 语言: 简体中文", "zh-CN", "语言", "IconGlobe", "zh-cn simplified chinese 简体中文", () => LocaleService.SetLanguage("zh-CN", true)),
+            new("> 语言: 繁體中文", "zh-TW", "语言", "IconGlobe", "zh-tw traditional chinese 繁體中文 繁体", () => LocaleService.SetLanguage("zh-TW", true)),
+            new("> Language: English", "en-US", "语言", "IconGlobe", "en-us english 英文 英语", () => LocaleService.SetLanguage("en-US", true)),
+            new("> 言語: 日本語", "ja-JP", "语言", "IconGlobe", "ja-jp japanese 日本語 日语", () => LocaleService.SetLanguage("ja-JP", true)),
+            new("> 언어: 한국어", "ko-KR", "语言", "IconGlobe", "ko-kr korean 한국어 韩语", () => LocaleService.SetLanguage("ko-KR", true)),
+            new("> Sprache: Deutsch", "de-DE", "语言", "IconGlobe", "de-de german deutsch 德语", () => LocaleService.SetLanguage("de-DE", true)),
+            new("> Langue: Français", "fr-FR", "语言", "IconGlobe", "fr-fr french francais 法语", () => LocaleService.SetLanguage("fr-FR", true)),
+            new("> Idioma: Español", "es-ES", "语言", "IconGlobe", "es-es spanish espanol 西班牙语", () => LocaleService.SetLanguage("es-ES", true)),
             new("> 最小化到系统托盘后台运行", "隐藏主窗并弹出托盘提示，量化引擎继续后台驻留", "指令", "IconServer", "tray 托盘 后台 隐藏", () => MinimizeToTrayWithNotice()),
             new("> 紧急停止全部交易", "打开 Kill Switch 撤销活动开仓单", "Alt+Shift+K", "IconKill", "kill stop 紧急停止 熔断", () => OpenKillDialog()),
         ];
@@ -2010,7 +2515,14 @@ public sealed class MainWindow : Window
         }
     }
 
-    private void CloseSearchDrop() => _searchPopup.IsOpen = false;
+    private void CloseSearchDrop()
+    {
+        if (!_searchPopup.IsOpen) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            try { _searchPopup.IsOpen = false; } catch { }
+        }, DispatcherPriority.Background);
+    }
 
     private void ExecuteSelectedSearch()
     {
@@ -2063,7 +2575,7 @@ public sealed class MainWindow : Window
         else
         {
             CloseSearchDrop();
-            _notifPopup.IsOpen = false;
+            CloseNotificationCenter();
             win.ShowCentered(this);
         }
     }
@@ -2071,7 +2583,7 @@ public sealed class MainWindow : Window
     public void OpenCopilotWithPrompt(string question)
     {
         CloseSearchDrop();
-        _notifPopup.IsOpen = false;
+        CloseNotificationCenter();
         EnsureCopilotWindow().AskExternally(question, this);
     }
 
@@ -2159,7 +2671,7 @@ public sealed class MainWindow : Window
         {
             if (_wallboardMode) { ToggleWallboardMode(); e.Handled = true; return; }
             if (_copilotWin?.IsVisible == true) { _copilotWin.Hide(); e.Handled = true; return; }
-            if (_notifPopup.IsOpen) { _notifPopup.IsOpen = false; e.Handled = true; return; }
+            if (_notifOpen) { CloseNotificationCenter(); e.Handled = true; return; }
             if (_searchPopup.IsOpen) { CloseSearchDrop(); e.Handled = true; return; }
             if (_navExpanded) { SetNavDrawerOpen(false); e.Handled = true; return; }
         }
@@ -2175,16 +2687,17 @@ public sealed class MainWindow : Window
         }
         else if (ctrl && e.Key == Key.R) { e.Handled = true; _ = RefreshCurrentViewAsync(); }
         else if (alt && shift && e.Key == Key.K) { e.Handled = true; OpenKillDialog(); }
+        else if (ctrl && e.Key == Key.Oem3) { e.Handled = true; _engineDrawer?.Toggle(); }
         else if (ctrl && e.Key == Key.D0) { e.Handled = true; NavigateTo("mission"); }
         else if (ctrl && e.Key == Key.D1) { e.Handled = true; NavigateTo("home"); }
-        else if (ctrl && e.Key == Key.D2) { e.Handled = true; NavigateTo("market"); }
-        else if (ctrl && e.Key == Key.D3) { e.Handled = true; NavigateTo("trade"); }
-        else if (ctrl && e.Key == Key.D4) { e.Handled = true; NavigateTo("crypto"); }
-        else if (ctrl && e.Key == Key.D5) { e.Handled = true; NavigateTo("research"); }
-        else if (ctrl && e.Key == Key.D6) { e.Handled = true; NavigateTo("prediction"); }
-        else if (ctrl && e.Key == Key.D7) { e.Handled = true; NavigateTo("risk"); }
-        else if (ctrl && e.Key == Key.D8) { e.Handled = true; NavigateTo("journal"); }
-        else if (ctrl && e.Key == Key.D9) { e.Handled = true; NavigateTo("settings"); }
+        else if (ctrl && e.Key == Key.D2) { e.Handled = true; NavigateTo("live"); }
+        else if (ctrl && e.Key == Key.D3) { e.Handled = true; NavigateTo("terminal"); }
+        else if (ctrl && e.Key == Key.D4) { e.Handled = true; NavigateTo("engine"); }
+        else if (ctrl && e.Key == Key.D5) { e.Handled = true; NavigateTo("trade"); }
+        else if (ctrl && e.Key == Key.D6) { e.Handled = true; NavigateTo("research"); }
+        else if (ctrl && e.Key == Key.D7) { e.Handled = true; NavigateTo("prediction"); }
+        else if (ctrl && e.Key == Key.D8) { e.Handled = true; NavigateTo("risk"); }
+        else if (ctrl && e.Key == Key.D9) { e.Handled = true; NavigateTo("journal"); }
     }
 
     private static string GetFallbackUsSessionPhase()
@@ -2208,3 +2721,4 @@ public sealed class MainWindow : Window
         catch { return "closed"; }
     }
 }
+

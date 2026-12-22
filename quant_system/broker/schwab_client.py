@@ -616,7 +616,13 @@ class SchwabClient:
                 side_r = str(leg.get("instruction") or "").strip().upper()
                 qty_r = _to_float(row.get("quantity", leg.get("quantity")))
                 px_r = _to_float(row.get("price"))
-                created = _to_utc_datetime(row.get("enteredTime"), fallback=now_ref)
+                created = _to_utc_datetime(
+                    row.get("enteredTime"),
+                    fallback=datetime.min.replace(tzinfo=timezone.utc),
+                )
+                row_status = str(row.get("status") or "").strip().upper()
+                if row_status in (TERMINAL_ORDER_STATUSES - {"FILLED"}):
+                    continue
                 px_tol = 1e-4 if clean_price < 1.0 else 1e-2
                 if (
                     oid

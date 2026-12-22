@@ -18,6 +18,9 @@ public sealed record ActionMenuItem(string Label, Action? OnClick, bool IsSepara
 /// </summary>
 public static class UiFactory
 {
+    public static Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension DynRes(string key)
+        => new(key);
+
     public static IBrush ResBrush(string key, string fallbackHex = "#F3F3F5")
     {
         if (Application.Current?.TryFindResource(key, out var val) == true && val is IBrush b)
@@ -142,16 +145,6 @@ public static class UiFactory
         };
         border.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceCardBrush"));
         border.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-        border.PointerEntered += (_, _) =>
-        {
-            border.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceElevatedBrush"));
-            border.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderHoverBrush"));
-        };
-        border.PointerExited += (_, _) =>
-        {
-            border.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceCardBrush"));
-            border.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-        };
         return border;
     }
 
@@ -510,89 +503,122 @@ public static class UiFactory
 
     private static void AttachSplitterBounds(GridSplitter sp, bool isHorizontal)
     {
+        bool applying = false;
         void ApplyBounds()
         {
-            if (sp.Parent is not Grid g) return;
-            if (isHorizontal)
+            if (applying || sp.Parent is not Grid g) return;
+            applying = true;
+            try
             {
-                int idx = Grid.GetColumn(sp);
-                if (idx <= 0 || idx >= g.ColumnDefinitions.Count - 1) return;
-                var a = g.ColumnDefinitions[idx - 1];
-                var b = g.ColumnDefinitions[idx + 1];
-                var (origMinA, origMaxA) = GetOrigColBounds(a);
-                var (origMinB, origMaxB) = GetOrigColBounds(b);
-                double avail = g.Bounds.Width;
-                if (avail <= 200) return;
-                double otherW = 0;
-                for (int i = 0; i < g.ColumnDefinitions.Count; i++)
+                if (isHorizontal)
                 {
-                    if (i == idx - 1 || i == idx + 1) continue;
-                    otherW += g.ColumnDefinitions[i].ActualWidth > 0
-                        ? g.ColumnDefinitions[i].ActualWidth
-                        : (g.ColumnDefinitions[i].Width.IsAbsolute ? g.ColumnDefinitions[i].Width.Value : 0);
-                }
-                double pairTotal = Math.Max(360, avail - otherW);
-                if (a.Width.IsStar && b.Width.IsStar)
-                {
-                    double minA = Math.Min(pairTotal * 0.42, Math.Max(origMinA, pairTotal * 0.22));
-                    double minB = Math.Min(pairTotal * 0.42, Math.Max(origMinB, pairTotal * 0.22));
-                    a.MinWidth = minA;
-                    b.MinWidth = minB;
-                    // 三栏双 Splitter 共享列不写死窄 MaxWidth，依靠两侧硬性 MinWidth 自然封顶（永不互相锁死）
-                    bool multiSplit = g.ColumnDefinitions.Count > 3;
-                    if (!multiSplit)
+                    int idx = Grid.GetColumn(sp);
+                    if (idx <= 0 || idx >= g.ColumnDefinitions.Count - 1) return;
+                    var a = g.ColumnDefinitions[idx - 1];
+                    var b = g.ColumnDefinitions[idx + 1];
+                    var (origMinA, origMaxA) = GetOrigColBounds(a);
+                    var (origMinB, origMaxB) = GetOrigColBounds(b);
+                    double avail = g.Bounds.Width;
+                    if (avail <= 200) return;
+                    double otherW = 0;
+                    for (int i = 0; i < g.ColumnDefinitions.Count; i++)
                     {
-                        a.MaxWidth = Math.Min(origMaxA, Math.Max(minA + 40, pairTotal - minB));
-                        b.MaxWidth = Math.Min(origMaxB, Math.Max(minB + 40, pairTotal - minA));
+                        if (i == idx - 1 || i == idx + 1) continue;
+                        otherW += g.ColumnDefinitions[i].ActualWidth > 0
+                            ? g.ColumnDefinitions[i].ActualWidth
+                            : (g.ColumnDefinitions[i].Width.IsAbsolute ? g.ColumnDefinitions[i].Width.Value : 0);
+                    }
+                    double pairTotal = Math.Max(360, avail - otherW);
+                    if (a.Width.IsStar && b.Width.IsStar)
+                    {
+                        double minA = Math.Min(pairTotal * 0.42, Math.Max(origMinA, pairTotal * 0.22));
+                        double minB = Math.Min(pairTotal * 0.42, Math.Max(origMinB, pairTotal * 0.22));
+                        if (Math.Abs(a.MinWidth - minA) > 0.5) a.MinWidth = minA;
+                        if (Math.Abs(b.MinWidth - minB) > 0.5) b.MinWidth = minB;
+                        // 三栏双 Splitter 共享列不写死窄 MaxWidth，依靠两侧硬性 MinWidth 自然封顶（永不互相锁死）
+                        bool multiSplit = g.ColumnDefinitions.Count > 3;
+                        if (!multiSplit)
+                        {
+                            double maxA = Math.Min(origMaxA, Math.Max(minA + 40, pairTotal - minB));
+                            double maxB = Math.Min(origMaxB, Math.Max(minB + 40, pairTotal - minA));
+                            if (Math.Abs(a.MaxWidth - maxA) > 0.5) a.MaxWidth = maxA;
+                            if (Math.Abs(b.MaxWidth - maxB) > 0.5) b.MaxWidth = maxB;
+                        }
+                    }
+                    else
+                    {
+                        double minA = Math.Max(140, origMinA);
+                        double minB = Math.Max(140, origMinB);
+                        if (Math.Abs(a.MinWidth - minA) > 0.5) a.MinWidth = minA;
+                        if (Math.Abs(b.MinWidth - minB) > 0.5) b.MinWidth = minB;
+                        if (a.Width.IsAbsolute)
+                        {
+                            double maxA = Math.Min(origMaxA, Math.Max(minA + 40, avail * 0.45));
+                            if (Math.Abs(a.MaxWidth - maxA) > 0.5) a.MaxWidth = maxA;
+                        }
+                        if (b.Width.IsAbsolute)
+                        {
+                            double maxB = Math.Min(origMaxB, Math.Max(minB + 40, avail * 0.45));
+                            if (Math.Abs(b.MaxWidth - maxB) > 0.5) b.MaxWidth = maxB;
+                        }
                     }
                 }
                 else
                 {
-                    a.MinWidth = Math.Max(140, origMinA);
-                    b.MinWidth = Math.Max(140, origMinB);
-                    if (a.Width.IsAbsolute) a.MaxWidth = Math.Min(origMaxA, Math.Max(a.MinWidth + 40, avail * 0.45));
-                    if (b.Width.IsAbsolute) b.MaxWidth = Math.Min(origMaxB, Math.Max(b.MinWidth + 40, avail * 0.45));
+                    int idx = Grid.GetRow(sp);
+                    if (idx <= 0 || idx >= g.RowDefinitions.Count - 1) return;
+                    var a = g.RowDefinitions[idx - 1];
+                    var b = g.RowDefinitions[idx + 1];
+                    var (origMinA, origMaxA) = GetOrigRowBounds(a);
+                    var (origMinB, origMaxB) = GetOrigRowBounds(b);
+                    double avail = g.Bounds.Height;
+                    if (avail <= 200) return;
+                    double otherH = 0;
+                    for (int i = 0; i < g.RowDefinitions.Count; i++)
+                    {
+                        if (i == idx - 1 || i == idx + 1) continue;
+                        otherH += g.RowDefinitions[i].ActualHeight > 0
+                            ? g.RowDefinitions[i].ActualHeight
+                            : (g.RowDefinitions[i].Height.IsAbsolute ? g.RowDefinitions[i].Height.Value : 0);
+                    }
+                    double pairTotal = Math.Max(280, avail - otherH);
+                    if (a.Height.IsStar && b.Height.IsStar)
+                    {
+                        double minA = Math.Min(pairTotal * 0.42, Math.Max(origMinA, pairTotal * 0.22));
+                        double minB = Math.Min(pairTotal * 0.42, Math.Max(origMinB, pairTotal * 0.22));
+                        if (Math.Abs(a.MinHeight - minA) > 0.5) a.MinHeight = minA;
+                        if (Math.Abs(b.MinHeight - minB) > 0.5) b.MinHeight = minB;
+                        bool multiSplit = g.RowDefinitions.Count > 3;
+                        if (!multiSplit)
+                        {
+                            double maxA = Math.Min(origMaxA, Math.Max(minA + 40, pairTotal - minB));
+                            double maxB = Math.Min(origMaxB, Math.Max(minB + 40, pairTotal - minA));
+                            if (Math.Abs(a.MaxHeight - maxA) > 0.5) a.MaxHeight = maxA;
+                            if (Math.Abs(b.MaxHeight - maxB) > 0.5) b.MaxHeight = maxB;
+                        }
+                    }
+                    else
+                    {
+                        double minA = Math.Max(110, origMinA);
+                        double minB = Math.Max(110, origMinB);
+                        if (Math.Abs(a.MinHeight - minA) > 0.5) a.MinHeight = minA;
+                        if (Math.Abs(b.MinHeight - minB) > 0.5) b.MinHeight = minB;
+                        if (a.Height.IsAbsolute)
+                        {
+                            double maxA = Math.Min(origMaxA, Math.Max(minA + 40, avail * 0.50));
+                            if (Math.Abs(a.MaxHeight - maxA) > 0.5) a.MaxHeight = maxA;
+                        }
+                        if (b.Height.IsAbsolute)
+                        {
+                            double maxB = Math.Min(origMaxB, Math.Max(minB + 40, avail * 0.50));
+                            if (Math.Abs(b.MaxHeight - maxB) > 0.5) b.MaxHeight = maxB;
+                        }
+                    }
                 }
             }
-            else
+            finally
             {
-                int idx = Grid.GetRow(sp);
-                if (idx <= 0 || idx >= g.RowDefinitions.Count - 1) return;
-                var a = g.RowDefinitions[idx - 1];
-                var b = g.RowDefinitions[idx + 1];
-                var (origMinA, origMaxA) = GetOrigRowBounds(a);
-                var (origMinB, origMaxB) = GetOrigRowBounds(b);
-                double avail = g.Bounds.Height;
-                if (avail <= 200) return;
-                double otherH = 0;
-                for (int i = 0; i < g.RowDefinitions.Count; i++)
-                {
-                    if (i == idx - 1 || i == idx + 1) continue;
-                    otherH += g.RowDefinitions[i].ActualHeight > 0
-                        ? g.RowDefinitions[i].ActualHeight
-                        : (g.RowDefinitions[i].Height.IsAbsolute ? g.RowDefinitions[i].Height.Value : 0);
-                }
-                double pairTotal = Math.Max(280, avail - otherH);
-                if (a.Height.IsStar && b.Height.IsStar)
-                {
-                    double minA = Math.Min(pairTotal * 0.42, Math.Max(origMinA, pairTotal * 0.22));
-                    double minB = Math.Min(pairTotal * 0.42, Math.Max(origMinB, pairTotal * 0.22));
-                    a.MinHeight = minA;
-                    b.MinHeight = minB;
-                    bool multiSplit = g.RowDefinitions.Count > 3;
-                    if (!multiSplit)
-                    {
-                        a.MaxHeight = Math.Min(origMaxA, Math.Max(minA + 40, pairTotal - minB));
-                        b.MaxHeight = Math.Min(origMaxB, Math.Max(minB + 40, pairTotal - minA));
-                    }
-                }
-                else
-                {
-                    a.MinHeight = Math.Max(110, origMinA);
-                    b.MinHeight = Math.Max(110, origMinB);
-                    if (a.Height.IsAbsolute) a.MaxHeight = Math.Min(origMaxA, Math.Max(a.MinHeight + 40, avail * 0.50));
-                    if (b.Height.IsAbsolute) b.MaxHeight = Math.Min(origMaxB, Math.Max(b.MinHeight + 40, avail * 0.50));
-                }
+                applying = false;
             }
         }
 
@@ -624,7 +650,7 @@ public static class UiFactory
         sp.DragCompleted += (_, _) => ApplyBounds();
     }
 
-    /// <summary>现代 KPI 悬浮玻璃指标卡。</summary>
+    /// <summary>现代 KPI 悬浮玻璃指标卡（纯净静态边框，零闪烁高光）。</summary>
     public static Border KpiGlassCard(string label, TextBlock valueTxt, TextBlock? subTxt = null)
     {
         var sp = new StackPanel { Spacing = 3 };
@@ -634,14 +660,14 @@ public static class UiFactory
         return new Border { Classes = { "bento-pane" }, Padding = new Thickness(12, 9), Child = sp };
     }
 
-    /// <summary>居中磨砂玻璃加载遮罩（带 120fps 不定长光条与动态阶段文案）。</summary>
+    /// <summary>居中磨砂玻璃加载遮罩（纯净圆角卡片 + 点阵加载，无流光描边）。</summary>
     public static Border MakeLoaderOverlay(out TextBlock labelTxt)
     {
         labelTxt = new TextBlock { Text = "引擎计算中…", FontSize = 12.5, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Center };
-        var bar = new ProgressBar { IsIndeterminate = true, Width = 180, Height = 3, MinHeight = 3, Margin = new Thickness(0, 8, 0, 0) };
+        var dotLoader = new PrismQuantDesktop.Controls.SkiaDotMatrixLoader { Width = 172, Height = 46, Margin = new Thickness(0, 8, 0, 0) };
         var cardStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         cardStack.Children.Add(labelTxt);
-        cardStack.Children.Add(bar);
+        cardStack.Children.Add(dotLoader);
 
         var pill = new Border
         {

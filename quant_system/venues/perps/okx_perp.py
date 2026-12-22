@@ -560,23 +560,37 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            out.append(
-                normalize_open_order_record(
-                    venue="okx",
-                    symbol=from_okx_swap_id(str(row.get("instId") or "")),
-                    order_id=row.get("ordId"),
-                    client_order_id=row.get("clOrdId"),
-                    side=row.get("side"),
-                    order_type=row.get("ordType") or "LIMIT",
-                    status=row.get("state") or "LIVE",
-                    reduce_only=parse_bool_flag(row.get("reduceOnly")),
-                    close_position=False,
-                    quantity=row.get("sz"),
-                    filled_quantity=row.get("accFillSz"),
-                    price=row.get("px"),
-                    raw=row,
-                )
+            row_sym = from_okx_swap_id(str(row.get("instId") or ""))
+            # 适配器出口统一为基础币数量：sz/accFillSz 为张数，需乘合约面值 ct_val；
+            # 若 instruments 缺失（如急停撤单场景），保留单号/方向/reduceOnly 供撤单且绝不把张数误当基础币。
+            ct_val: float | None = None
+            try:
+                ct_val = float(self._resolve_valid_contract_meta(row_sym)["ct_val"])
+            except BrokerError as meta_err:
+                if not getattr(meta_err, "_fail_closed_meta", False):
+                    raise
+            sz_ct = to_float(row.get("sz"), 0.0)
+            fill_ct = to_float(row.get("accFillSz"), 0.0)
+            rec = normalize_open_order_record(
+                venue="okx",
+                symbol=row_sym,
+                order_id=row.get("ordId"),
+                client_order_id=row.get("clOrdId"),
+                side=row.get("side"),
+                order_type=row.get("ordType") or "LIMIT",
+                status=row.get("state") or "LIVE",
+                reduce_only=parse_bool_flag(row.get("reduceOnly")),
+                close_position=False,
+                quantity=(sz_ct * ct_val) if ct_val is not None else 0.0,
+                filled_quantity=(fill_ct * ct_val) if ct_val is not None else 0.0,
+                price=row.get("px"),
+                raw=row,
             )
+            rec["contracts"] = abs(sz_ct)
+            rec["filled_contracts"] = abs(fill_ct)
+            if ct_val is None:
+                rec["ct_val_missing"] = True
+            out.append(rec)
         return out
 
     def cancel_open_entry_order(
@@ -663,11 +677,14 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
             }
         raw_st = str(row.get("state") or "UNKNOWN").strip().upper()
         st = {"CANCELED": "CANCELED", "FILLED": "FILLED", "LIVE": "OPEN", "PARTIALLY_FILLED": "PARTIALLY_FILLED"}.get(raw_st, raw_st)
+        fill_ct = abs(to_float(row.get("accFillSz"), 0.0))
+        ct_val = float(self._resolve_valid_contract_meta(from_okx_swap_id(inst_id))["ct_val"])
         return {
             "found": True,
             "status": st,
             "terminal": st in PERP_TERMINAL_ORDER_STATUSES,
-            "filled_quantity": abs(to_float(row.get("accFillSz"), 0.0)),
+            "filled_quantity": fill_ct * ct_val,
+            "filled_contracts": fill_ct,
             "order_id": str(row.get("ordId") or order_id or ""),
             "client_order_id": str(row.get("clOrdId") or client_order_id or ""),
             "reduce_only": parse_bool_flag(row.get("reduceOnly")),

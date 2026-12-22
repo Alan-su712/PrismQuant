@@ -18,6 +18,7 @@ public partial class App : Application
     private CancellationTokenSource? _wakeCts;
     private MainWindow? _mainWin;
     private LoginWindow? _activeLoginWin;
+    private FirstRunSetupWindow? _activeOobeWin;
     private PrismApiClient? _sharedApi;
     private BackendHostService? _sharedBackend;
 
@@ -71,29 +72,73 @@ public partial class App : Application
         var api = _sharedApi!;
         var backend = _sharedBackend!;
 
-        // 1. 桌面优先（Desktop-First）双检：探测本地看板是否在线；若离线则立刻在后台静默拉起全栈（看板 + 量化引擎）
+        // 1. 桌面优先（Desktop-First）双检：探测本地看板是否在线；若离线则立刻在后台静默拉起全栈（内置一体机 Python 引擎 + 看板）
         bool alreadyUp = await BackendHostService.ProbeHealthAsync(650);
         if (!alreadyUp && BackendEndpointService.IsLocalManaged && EngineGuardianService.Config.AutoStartFullStack)
         {
-            // 不阻塞第一帧弹出，立即在后台静默拉起全栈量化引擎 + 看板
             _ = Task.Run(() => backend.EnsureFullStackReadyAsync(preferFullStack: true));
         }
 
         ApiResult quickAuth = alreadyUp
             ? await api.GetAsync("/api/auth/status", suppressAuthEvent: true, timeoutSec: 3)
             : new ApiResult { Ok = false };
-        if (quickAuth.Ok)
+
+        bool? serverAuthEnabled = quickAuth.Ok ? quickAuth.Data.GetBool("enabled") : null;
+        bool serverAuthed = quickAuth.Ok && quickAuth.Data.GetBool("authenticated");
+        bool? serverOnboardingDone = quickAuth.Ok ? quickAuth.Data.GetBool("onboarding_completed") : null;
+
+        // 2. 纯新手出厂引导 (OOBE) 检测：首次安装/未完成引导且未开启管理员密码保护时，直接弹出 OOBE 而非登录窗
+        var eval = FirstRunDetector.Evaluate(serverAuthEnabled, serverOnboardingDone);
+        if (eval.ShouldShowOobe)
         {
-            bool enabled = quickAuth.Data.GetBool("enabled");
-            bool authed = quickAuth.Data.GetBool("authenticated");
-            if (!enabled || authed)
+            var oobeWin = new FirstRunSetupWindow(api, backend, eval.EngineInfo);
+            _activeOobeWin = oobeWin;
+            var oobeTcs = new TaskCompletionSource<FirstRunSetupResult?>();
+            oobeWin.Closed += (_, _) =>
             {
-                await LaunchMainWindowAsync(desktop, api, backend, backendReady: true);
+                if (ReferenceEquals(_activeOobeWin, oobeWin)) _activeOobeWin = null;
+                oobeTcs.TrySetResult(oobeWin.Result);
+            };
+            oobeWin.Show();
+            oobeWin.Activate();
+
+            var res = await oobeTcs.Task;
+            if (res == null || !res.Completed)
+            {
+                try { backend.Dispose(); } catch { }
+                desktop.Shutdown(0);
                 return;
             }
+
+            string startView = MapWorkspaceToViewKey(res.DefaultWorkspace);
+            string uiMode = string.Equals(res.Persona, "novice", StringComparison.OrdinalIgnoreCase) ? "novice" : "dev";
+            await LaunchMainWindowAsync(
+                desktop,
+                api,
+                backend,
+                backendReady: res.BackendReady,
+                initialViewKey: startView,
+                initialUiMode: uiMode,
+                initialThemeDark: res.ThemeDark);
+            return;
         }
 
-        // 2. 需登录或引擎正在后台拉起：第一帧居中弹出登录窗，始终传入 backend 以便掉线时随时一键/自动拉起
+        // 3. 非首次启动：若未开启本地管理员保护（免密态），即便一体机冷启仍在预热也直入主窗，绝不误弹登录窗
+        if (!eval.HasAdminPasswordProtection || serverAuthed)
+        {
+            string savedView = MapWorkspaceToViewKey(eval.SavedPrefs.DefaultWorkspace);
+            string savedMode = string.Equals(eval.SavedPrefs.Persona, "novice", StringComparison.OrdinalIgnoreCase) ? "novice" : "dev";
+            await LaunchMainWindowAsync(
+                desktop,
+                api,
+                backend,
+                backendReady: alreadyUp,
+                initialViewKey: savedView,
+                initialUiMode: savedMode);
+            return;
+        }
+
+        // 4. 已开启管理员密码保护且尚未登录：第一帧居中弹出独立安全登录窗
         string endpointLabel = BackendEndpointService.CurrentBaseUrl;
         var loginWin = new LoginWindow(
             api,
@@ -116,7 +161,8 @@ public partial class App : Application
         bool ok = await tcs.Task;
         if (ok)
         {
-            await LaunchMainWindowAsync(desktop, api, backend, backendReady: true);
+            string savedView = MapWorkspaceToViewKey(eval.SavedPrefs.DefaultWorkspace);
+            await LaunchMainWindowAsync(desktop, api, backend, backendReady: true, initialViewKey: savedView);
         }
         else
         {
@@ -125,9 +171,32 @@ public partial class App : Application
         }
     }
 
-    private Task LaunchMainWindowAsync(IClassicDesktopStyleApplicationLifetime desktop, PrismApiClient api, BackendHostService backend, bool backendReady)
+    private static string MapWorkspaceToViewKey(string? ws) => (ws ?? "").Trim().ToLowerInvariant() switch
     {
-        var mainWin = new MainWindow(api, backend, preAuthenticated: true, preBackendReady: backendReady);
+        "engine" => "engine",
+        "research" or "alphaforge" => "research",
+        "terminal" or "market" => "terminal",
+        "live" => "live",
+        _ => "home",
+    };
+
+    private Task LaunchMainWindowAsync(
+        IClassicDesktopStyleApplicationLifetime desktop,
+        PrismApiClient api,
+        BackendHostService backend,
+        bool backendReady,
+        string? initialViewKey = null,
+        string? initialUiMode = null,
+        bool? initialThemeDark = null)
+    {
+        var mainWin = new MainWindow(
+            api,
+            backend,
+            preAuthenticated: true,
+            preBackendReady: backendReady,
+            initialViewKey: initialViewKey,
+            initialUiMode: initialUiMode,
+            initialThemeDark: initialThemeDark);
         _mainWin = mainWin;
         desktop.MainWindow = mainWin;
         EnsureTrayIconMounted(desktop);

@@ -50,6 +50,13 @@ _BINANCE_RV_DEFAULT_TX: TransportFn = make_json_transport(venue_label="Binance R
 
 # Broadie-Glasserman-Kou (1997) 离散监控修正系数 beta = -zeta(1/2) / sqrt(2*pi)
 BGK_DISCRETE_MONITORING_BETA: float = 0.582597
+# Polymarket 加密触碰障碍盘官方按 Binance 1 分钟 K 线高低点判定（1/60 小时）
+POLYMARKET_BINANCE_1M_HOURS: float = 1.0 / 60.0
+# Vanna-Volga / 跳跃方差去偏折算权重：仅将翅膀高于 ATM 恐慌溢价的 35% 计入连续扩散波动率
+BARRIER_SKEW_DIFFUSION_WEIGHT: float = 0.35
+# 路径依赖美式单触碰盘相对欧式数字期权额外要求的净安全边际（百分点）与单事件凯利封顶
+TOUCH_BARRIER_EXTRA_MIN_EDGE_PCT: float = 2.5
+TOUCH_BARRIER_MAX_KELLY_CAP: float = 0.02
 
 _SURFACE_CACHE_LOCK = threading.Lock()
 _SURFACE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -651,10 +658,18 @@ def interpolate_surface_iv_and_forward(
                 return float(iv0 * (1.0 - w) + iv1 * w)
         return float(pts[0][1])
 
+    def _scale_fwd(exp_item: dict[str, Any]) -> float:
+        fwd_0 = float(exp_item["forward_price"])
+        t_0 = float(exp_item["t_yr"])
+        if spot_fb > 0.0 and fwd_0 > 0.0:
+            carry_rate = max(-0.35, min(0.35, math.log(fwd_0 / spot_fb) / max(t_0, 1e-4)))
+            return spot_fb * math.exp(carry_rate * target_t_yr)
+        return fwd_0
+
     if target_t_yr <= exps[0]["t_yr"]:
-        return _iv_at_exp(exps[0], strike), float(exps[0]["forward_price"])
+        return _iv_at_exp(exps[0], strike), _scale_fwd(exps[0])
     if target_t_yr >= exps[-1]["t_yr"]:
-        return _iv_at_exp(exps[-1], strike), float(exps[-1]["forward_price"])
+        return _iv_at_exp(exps[-1], strike), _scale_fwd(exps[-1])
 
     for i in range(len(exps) - 1):
         e0 = exps[i]
@@ -682,9 +697,9 @@ def price_crypto_strike_from_surface(
     target_t_yr: float,
     vrp_ratio: float = 0.90,
     spot_price: float | None = None,
-    monitoring_interval_hours: float = 1.0,
+    monitoring_interval_hours: float = POLYMARKET_BINANCE_1M_HOURS,
 ) -> dict[str, Any] | None:
-    """按 Breeden-Litzenberger 数字价差（欧式）或真实现货+漂移+BGK离散修正 GBM 反射（美式单触及）计算 P 测度公允概率。"""
+    """按 Breeden-Litzenberger 数字价差（欧式）或真实现货+漂移+去跳跃扩散波动率+BGK离散修正 GBM 反射（美式单触及）计算 P 测度公允概率。"""
     norm_surf = _normalize_deribit_surface(surface)
     if not norm_surf.get("expiries") or norm_surf.get("atm_iv") is None:
         return None
@@ -696,14 +711,23 @@ def price_crypto_strike_from_surface(
 
     vrp = max(0.78, min(1.02, float(vrp_ratio)))
     iv_p = max(0.05, min(3.0, iv_q * vrp))
+    atm_iv_q_raw, _ = interpolate_surface_iv_and_forward(norm_surf, fwd, target_t_yr)
+    atm_iv_q = (
+        float(atm_iv_q_raw)
+        if (atm_iv_q_raw is not None and math.isfinite(float(atm_iv_q_raw)) and float(atm_iv_q_raw) > 0.0)
+        else float(norm_surf.get("atm_iv") or iv_q)
+    )
+    atm_iv_p = max(0.05, min(3.0, atm_iv_q * vrp))
+    iv_diff = iv_p
     pt = str(payoff_type or "EURO_ABOVE").strip().upper()
 
     spot = float(spot_price) if (spot_price is not None and math.isfinite(float(spot_price)) and float(spot_price) > 0.0) else float(norm_surf.get("spot_price") or 0.0)
     if not (math.isfinite(spot) and spot > 0.0):
         return None
 
-    r_minus_q = max(-1.5, min(1.5, math.log(fwd / spot) / max(1e-6, target_t_yr)))
+    r_minus_q = max(-0.35, min(0.35, math.log(fwd / spot) / max(1e-6, target_t_yr)))
     bgk_eff_strike: float | None = None
+    prob_no_override: float | None = None
 
     if pt in {"EURO_ABOVE", "EURO_BELOW"}:
         # Breeden-Litzenberger 精确数字看涨价差：自动包含波动率微笑斜率，并强制校验单调与凸性（防负密度）
@@ -731,37 +755,55 @@ def price_crypto_strike_from_surface(
         prob_yes = p_above if pt == "EURO_ABOVE" else (1.0 - p_above)
         method = "BREEDEN_LITZENBERGER_SMILE"
     else:
-        # 美式单触及障碍期权：严格基于真实现货价 S_0 + 远期基差漂移 (r - q) + Broadie-Glasserman-Kou 离散监控修正
+        # 美式单触及障碍期权：对翅膀高于 ATM 的恐慌偏度做跳跃方差去偏折算，避免把左尾 Skew 误当连续扩散高估触碰概率
+        if iv_p > atm_iv_p:
+            iv_diff = max(0.05, min(3.0, atm_iv_p + BARRIER_SKEW_DIFFUSION_WEIGHT * (iv_p - atm_iv_p)))
+        else:
+            iv_diff = iv_p
         is_up = pt == "TOUCH_UP"
         if (is_up and spot >= strike_usd) or ((not is_up) and spot <= strike_usd):
             prob_yes = 0.995
+            prob_no_override = 0.005
             bgk_eff_strike = strike_usd
         else:
-            mon_h = max(0.0, float(monitoring_interval_hours)) if math.isfinite(float(monitoring_interval_hours)) else 1.0
+            mon_h = (
+                max(0.0, float(monitoring_interval_hours))
+                if math.isfinite(float(monitoring_interval_hours))
+                else POLYMARKET_BINANCE_1M_HOURS
+            )
             dt_yr = mon_h / (24.0 * 365.0)
-            bgk_shift = BGK_DISCRETE_MONITORING_BETA * iv_p * math.sqrt(dt_yr)
-            h_eff = strike_usd * math.exp(bgk_shift if is_up else -bgk_shift)
-            bgk_eff_strike = h_eff
 
-            s = iv_p * math.sqrt(target_t_yr)
-            mu = r_minus_q - 0.5 * iv_p * iv_p
-            b = math.log(h_eff / spot)
-            if is_up:
-                d1 = (-b + mu * target_t_yr) / max(1e-9, s)
-                d2 = (-b - mu * target_t_yr) / max(1e-9, s)
-            else:
-                d1 = (b - mu * target_t_yr) / max(1e-9, s)
-                d2 = (b + mu * target_t_yr) / max(1e-9, s)
-            exponent = 2.0 * mu * b / max(1e-9, iv_p * iv_p)
-            raw_p = _norm_cdf(d1) + _scaled_norm_cdf(exponent, d2)
-            prob_yes = max(0.005, min(0.995, raw_p))
+            def _touch_prob(sigma: float) -> tuple[float, float]:
+                bgk_shift = BGK_DISCRETE_MONITORING_BETA * sigma * math.sqrt(dt_yr)
+                h_eff = strike_usd * math.exp(bgk_shift if is_up else -bgk_shift)
+                s = sigma * math.sqrt(target_t_yr)
+                mu = r_minus_q - 0.5 * sigma * sigma
+                b = math.log(h_eff / spot)
+                if is_up:
+                    d1 = (-b + mu * target_t_yr) / max(1e-9, s)
+                    d2 = (-b - mu * target_t_yr) / max(1e-9, s)
+                else:
+                    d1 = (b - mu * target_t_yr) / max(1e-9, s)
+                    d2 = (b + mu * target_t_yr) / max(1e-9, s)
+                exponent = 2.0 * mu * b / max(1e-9, sigma * sigma)
+                raw_p = _norm_cdf(d1) + _scaled_norm_cdf(exponent, d2)
+                return max(0.005, min(0.995, raw_p)), h_eff
+
+            # YES 侧使用去偏扩散波动率防追高；NO 侧上限保留原始翼部含跳跃波动率，严禁单概率双向复用裸卖尾险
+            prob_yes, bgk_eff_strike = _touch_prob(iv_diff)
+            if iv_p > iv_diff:
+                prob_yes_raw, _ = _touch_prob(iv_p)
+                prob_no_override = max(0.005, min(0.995, 1.0 - prob_yes_raw))
         method = "GBM_REFLECTION_ONE_TOUCH"
 
+    prob_no = (1.0 - prob_yes) if prob_no_override is None else prob_no_override
     return {
         "prob_yes": round(prob_yes, 4),
-        "prob_no": round(1.0 - prob_yes, 4),
+        "prob_no": round(prob_no, 4),
         "iv_q_pct": round(iv_q * 100.0, 2),
         "iv_p_pct": round(iv_p * 100.0, 2),
+        "iv_diffusion_p_pct": round(iv_diff * 100.0, 2),
+        "atm_iv_p_pct": round(atm_iv_p * 100.0, 2),
         "vrp_ratio": round(vrp, 3),
         "spot_price": round(spot, 2),
         "forward_price": round(fwd, 2),
@@ -829,8 +871,8 @@ def build_deribit_shadow_hedge(
         super_prob = round(1.0 - max(0.01, min(0.99, (c_lo - c_mid) / max(1.0, strike_usd - k_lo_near))), 4)
 
     poly_side_prob = float(entry_prob)
-    hedge_prob_for_side = tight_prob if ((side_u == "YES") == (pt != "EURO_BELOW")) else (1.0 - tight_prob)
-    super_prob_for_side = super_prob if ((side_u == "YES") == (pt != "EURO_BELOW")) else (1.0 - super_prob)
+    hedge_prob_for_side = tight_prob if side_u == "YES" else (1.0 - tight_prob)
+    super_prob_for_side = super_prob if side_u == "YES" else (1.0 - super_prob)
     super_rep_edge_pct = round((super_prob_for_side - poly_side_prob) * 100.0, 2)
     pin_zone_width = round(abs(k_hi_near - k_lo_near), 2)
     basis_risk = "HIGH_TOUCH_BARRIER" if pt.startswith("TOUCH") else "MEDIUM_TWAP_VS_SPOT"
@@ -1000,38 +1042,35 @@ def scan_deribit_crypto_strike_opportunities(
         bk_n = clob_books.get(tok_n) if tok_n else None
 
         m_yes = float(prices[0])
-        book_source = "GAMMA_FALLBACK"
+        book_source_y = "GAMMA_FALLBACK"
+        book_source_n = "GAMMA_FALLBACK"
         vwap_y = to_float(mk.get("bestAsk"), min(0.98, m_yes + 0.01))
         bid_y = to_float(mk.get("bestBid"), max(0.02, m_yes - 0.01))
         vwap_n = max(0.02, min(0.98, round(1.0 - bid_y, 4)))
-        depth_ok_y = True
-        depth_ok_n = True
+        depth_ok_y = False
+        depth_ok_n = False
         slip_y = 0.0
         slip_n = 0.0
 
         if isinstance(bk_y, dict) and ((bk_y.get("asks") or []) or (bk_y.get("bids") or [])):
-            book_source = "CLOB_L2"
             bb = to_float(bk_y.get("best_bid"), 0.0)
             ba = to_float(bk_y.get("best_ask"), 1.0)
-            if bb > 0.0 and ba < 1.0 and ba >= bb - 0.005:
-                m_yes = round(0.5 * (bb + ba), 4)
             fy = simulate_clob_fill(bk_y, side="BUY", stake_usd=probe_stake)
             if fy.get("ok"):
+                book_source_y = "CLOB_L2"
+                if bb > 0.0 and ba < 1.0 and ba > bb:
+                    m_yes = round(0.5 * (bb + ba), 4)
                 vwap_y = float(fy["vwap_price"])
                 slip_y = float(fy["slippage_bps"])
                 depth_ok_y = bool(fy["depth_ok"] and slip_y <= 250.0 and 0.05 <= vwap_y <= 0.95)
-            else:
-                depth_ok_y = False
 
         if isinstance(bk_n, dict) and ((bk_n.get("asks") or []) or (bk_n.get("bids") or [])):
-            book_source = "CLOB_L2"
             fn_fill = simulate_clob_fill(bk_n, side="BUY", stake_usd=probe_stake)
             if fn_fill.get("ok"):
+                book_source_n = "CLOB_L2"
                 vwap_n = float(fn_fill["vwap_price"])
                 slip_n = float(fn_fill["slippage_bps"])
                 depth_ok_n = bool(fn_fill["depth_ok"] and slip_n <= 250.0 and 0.05 <= vwap_n <= 0.95)
-            else:
-                depth_ok_n = False
 
         ccy = sem["asset"]
         vrp_win_days = _select_vrp_window_days(rem_days)
@@ -1042,23 +1081,34 @@ def scan_deribit_crypto_strike_opportunities(
             payoff_type=sem["payoff_type"],
             target_t_yr=rem_days / 365.0,
             vrp_ratio=vrp_eff,
+            monitoring_interval_hours=POLYMARKET_BINANCE_1M_HOURS,
         )
         if priced is None:
             continue
 
         # 温和贝叶斯收缩（78% Deribit P-测度 + 22% 盘口共识），避免极端翼部模型噪声
         p_deribit_yes = float(priced["prob_yes"])
+        p_deribit_no = float(priced["prob_no"])
         cal_yes = round(max(0.02, min(0.98, 0.78 * p_deribit_yes + 0.22 * m_yes)), 4)
-        cal_no = round(1.0 - cal_yes, 4)
+        cal_no = round(max(0.02, min(0.98, 0.78 * p_deribit_no + 0.22 * (1.0 - m_yes))), 4)
+
+        is_touch_barrier = sem["payoff_type"] in {"TOUCH_UP", "TOUCH_DOWN"}
+        spot_now = max(1e-9, float(priced["spot_price"]))
+        barrier_dist_pct = abs(math.log(max(1e-9, float(sem["strike_usd"])) / spot_now)) * 100.0
+        eff_iv_pct = float(priced.get("iv_diffusion_p_pct") or priced["iv_p_pct"])
+        daily_sigma_pct = eff_iv_pct / math.sqrt(365.0)
+        min_no_touch_dist_pct = max(2.2, 0.75 * daily_sigma_pct)
+        wick_guard_blocked_no = bool(is_touch_barrier and barrier_dist_pct < min_no_touch_dist_pct)
 
         fees_enabled = bool(mk.get("feesEnabled", True))
         fee_y = compute_polymarket_taker_fee_rate(vwap_y) if fees_enabled else 0.0
         fee_n = compute_polymarket_taker_fee_rate(vwap_n) if fees_enabled else 0.0
 
         edge_y = (cal_yes - vwap_y - fee_y) * 100.0 if depth_ok_y else -99.0
-        edge_n = (cal_no - vwap_n - fee_n) * 100.0 if depth_ok_n else -99.0
+        edge_n = -99.0 if wick_guard_blocked_no else ((cal_no - vwap_n - fee_n) * 100.0 if depth_ok_n else -99.0)
+        eff_min_edge = float(min_edge_pct) + (TOUCH_BARRIER_EXTRA_MIN_EDGE_PCT if is_touch_barrier else 0.0)
 
-        if edge_y >= edge_n and edge_y >= float(min_edge_pct):
+        if edge_y >= edge_n and edge_y >= eff_min_edge:
             action = "BET_YES"
             chosen_edge = round(edge_y, 2)
             entry_p = round(vwap_y, 4)
@@ -1066,7 +1116,8 @@ def scan_deribit_crypto_strike_opportunities(
             chosen_fee = fee_y
             chosen_slip = slip_y
             chosen_depth_ok = depth_ok_y
-        elif edge_n > edge_y and edge_n >= float(min_edge_pct):
+            chosen_book_source = book_source_y
+        elif edge_n > edge_y and edge_n >= eff_min_edge:
             action = "BET_NO"
             chosen_edge = round(edge_n, 2)
             entry_p = round(vwap_n, 4)
@@ -1074,6 +1125,7 @@ def scan_deribit_crypto_strike_opportunities(
             chosen_fee = fee_n
             chosen_slip = slip_n
             chosen_depth_ok = depth_ok_n
+            chosen_book_source = book_source_n
         else:
             action = "PASS"
             chosen_edge = round(max(edge_y, edge_n), 2)
@@ -1082,13 +1134,14 @@ def scan_deribit_crypto_strike_opportunities(
             chosen_fee = fee_y if edge_y >= edge_n else fee_n
             chosen_slip = slip_y if edge_y >= edge_n else slip_n
             chosen_depth_ok = depth_ok_y if edge_y >= edge_n else depth_ok_n
+            chosen_book_source = book_source_y if edge_y >= edge_n else book_source_n
 
         kelly_w = (
             binary_fractional_kelly(
                 calibrated_prob=chosen_cal,
                 market_price=min(0.98, entry_p + chosen_fee),
                 kelly_fraction=kelly_fraction,
-                max_event_cap=0.04,
+                max_event_cap=TOUCH_BARRIER_MAX_KELLY_CAP if is_touch_barrier else 0.04,
             )
             if action != "PASS"
             else 0.0
@@ -1132,10 +1185,16 @@ def scan_deribit_crypto_strike_opportunities(
             "forward_price": priced["forward_price"],
             "deribit_iv_q_pct": priced["iv_q_pct"],
             "deribit_iv_p_pct": priced["iv_p_pct"],
+            "deribit_iv_diffusion_p_pct": priced.get("iv_diffusion_p_pct"),
+            "atm_iv_p_pct": priced.get("atm_iv_p_pct"),
             "vrp_ratio": priced["vrp_ratio"],
             "vrp_window_days": vrp_win_days,
             "pricing_method": priced["pricing_method"],
+            "barrier_dist_pct": round(barrier_dist_pct, 3),
+            "wick_guard_blocked_no": wick_guard_blocked_no,
+            "effective_min_edge_pct": round(eff_min_edge, 2),
             "deribit_prob_yes": p_deribit_yes,
+            "deribit_prob_no": p_deribit_no,
             "market_prob_yes": round(m_yes, 4),
             "calibrated_prob_yes": cal_yes,
             "calibrated_prob_no": cal_no,
@@ -1144,7 +1203,7 @@ def scan_deribit_crypto_strike_opportunities(
             "net_edge_pct": chosen_edge,
             "taker_fee_pct": round(chosen_fee * 100.0, 2),
             "suggested_stake_usd": stake_usd,
-            "book_source": book_source,
+            "book_source": chosen_book_source,
             "clob_depth_ok": chosen_depth_ok,
             "entry_slippage_bps": round(chosen_slip, 1),
             "liquidity_usd": round(to_float(mk.get("liquidityNum", mk.get("liquidity")), 0.0), 2),
@@ -1245,6 +1304,17 @@ def execute_deribit_surface_paper_entries(
         if not bool(r.get("clob_depth_ok", False)):
             continue
         side_s = "YES" if act == "BET_YES" else "NO"
+        payoff_t = str(r.get("payoff_type") or "").strip().upper()
+        is_touch_barrier = payoff_t in {"TOUCH_UP", "TOUCH_DOWN"}
+        if is_touch_barrier and side_s == "NO":
+            if bool(r.get("wick_guard_blocked_no")):
+                continue
+            sp_val = to_float(r.get("spot_price"), 0.0)
+            st_val = to_float(r.get("strike_usd"), 0.0)
+            eff_iv_r = to_float(r.get("deribit_iv_diffusion_p_pct", r.get("deribit_iv_p_pct")), 55.0)
+            min_no_dist_r = max(2.2, 0.75 * (eff_iv_r / math.sqrt(365.0)))
+            if sp_val > 0.0 and st_val > 0.0 and (abs(math.log(st_val / sp_val)) * 100.0) < min_no_dist_r:
+                continue
         sym = infer_underlying_symbol(str(r.get("question") or ""), str(r.get("underlying_symbol") or ""))
         if sym and (sym, side_s) in held_asset_side:
             continue
@@ -1254,6 +1324,9 @@ def execute_deribit_surface_paper_entries(
         if not (0.12 <= entry_p <= float(max_entry_prob)):
             continue
         net_edge_pct = float(r.get("net_edge_pct") or 0.0)
+        eff_req_edge = to_float(r.get("effective_min_edge_pct"), 0.0)
+        if eff_req_edge > 0.0 and net_edge_pct < eff_req_edge:
+            continue
         odds_mult = 1.0
         if entry_p > float(high_price_threshold):
             if net_edge_pct < float(high_price_min_edge_pct):
@@ -1261,15 +1334,22 @@ def execute_deribit_surface_paper_entries(
             odds_mult = 0.55
 
         cal_s = float(r.get("calibrated_prob_yes") if side_s == "YES" else r.get("calibrated_prob_no"))
-        raw_s = float(r.get("deribit_prob_yes") if side_s == "YES" else (1.0 - float(r.get("deribit_prob_yes") or 0.5)))
+        raw_s = float(
+            r.get("deribit_prob_yes")
+            if side_s == "YES"
+            else (r.get("deribit_prob_no") if r.get("deribit_prob_no") is not None else (1.0 - float(r.get("deribit_prob_yes") or 0.5)))
+        )
         mkt_s = float(r.get("market_prob_yes") if side_s == "YES" else (1.0 - float(r.get("market_prob_yes") or 0.5)))
-        raw_stake = round(min(float(max_single_stake_usd), float(r.get("suggested_stake_usd") or 0.0) * eff_brier_mult * odds_mult), 2)
+        stake_cap = float(max_single_stake_usd) * 0.60 if is_touch_barrier else float(max_single_stake_usd)
+        raw_stake = round(min(stake_cap, float(r.get("suggested_stake_usd") or 0.0) * eff_brier_mult * odds_mult), 2)
         if raw_stake < 2.0:
             continue
 
         corr = check_correlated_exposure_cap(
             tracked_positions,
             underlying_symbol=sym,
+            question=str(r.get("question") or ""),
+            payoff_type=str(r.get("payoff_type") or ""),
             end_date=r.get("end_date"),
             side=side_s,
             stake_usd=raw_stake,

@@ -419,7 +419,7 @@ def build_evidence_payload(repo_root: Path | None = None) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "project": "PrismQuant",
-        "surface": "Lumen OS 1.5",
+        "surface": "Lumen OS 2.0",
         "version": _PKG_VERSION,
         "headline": {
             "title": "Evidence & Falsification Ledger",
@@ -842,7 +842,7 @@ def render_evidence_html(payload: dict[str, Any]) -> str:
   <div class="wrap">
     <div class="topbar">
       <div>
-        <div class="brand-kicker">PrismQuant v{html.escape(str(payload.get("version", "0.35.0")))} · Lumen OS 1.5</div>
+        <div class="brand-kicker">PrismQuant v{html.escape(str(payload.get("version", "0.35.0")))} · Lumen OS 2.0</div>
         <h1>Evidence &amp; Falsification Ledger</h1>
         <p class="lead">{html.escape(str(hl.get("tagline", "")))}</p>
       </div>

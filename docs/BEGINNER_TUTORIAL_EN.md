@@ -1,6 +1,6 @@
-# PrismQuant `v0.35.0` · Lumen OS 1.5 Beginner's Guide
+# PrismQuant `v0.40.0` · Lumen OS 2.0 Beginner's Guide
 
-> **Welcome to PrismQuant `v0.35.0` (PyPI `prismquant-os`, powered by Lumen OS 1.5)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
+> **Welcome to PrismQuant `v0.40.0` (PyPI `prismquant-os`, powered by Lumen OS 2.0)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
 > Every venue starts safely locked in **Paper Mode** (zero real funds touched). Both the Web Dashboard (default Android 16 Material You M3 Expressive, switchable zero-reload to Classic Aurora Glass) and CLI support **instant 8-language switching** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) and run 100% locally with `$0` LLM API cost required.
 
 ---
@@ -16,7 +16,7 @@
 Option A (PyPI quick install):
 ```powershell
 pip install prismquant-os
-pquant --version   # Expected: pquant 0.35.0
+pquant --version   # Expected: pquant 0.40.0
 ```
 
 Option B (editable source install):
@@ -52,12 +52,12 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 - **US Equities**: `http://127.0.0.1:8770/?venue=schwab`
 - **Binance Crypto**: `http://127.0.0.1:8770/?venue=binance`
 
-### 3. Tour of the Floating Top Bar (Lumen OS 1.5)
+### 3. Tour of the Floating Top Bar (Lumen OS 2.0)
 - **Left Brand & Heartbeat**: `PrismQuant · Lumen OS` live sync indicator and clock.
 - **Center Workspaces & Standalone Risk Command Center**:
   1. **Markets & Trade**: Equity telemetry, TradingView Lightweight Charts liquid-glass K-line stage, positions/fills, and engine controls;
   2. **Risk Center (`3×2` 6-Layer Defense)**: Full-symmetry L1–L6 Risk Command Center across All Markets / US Equities / Crypto Perps (with global perpetual leverage hard ceiling `<= 30x` and mandatory risk modal at `>= 5x`), Exposure Matrix, and live Interception Audit Stream;
-  3. **Research OS (Lumen OS 1.5)**: 6-step quantitative research workbench (Overview / Features / Factor Lab / Fast Backtest / Regime HMM / CTA), custom 22px liquid-glass date picker, and damped-spring LLM Dispatcher drawer;
+  3. **Research OS (Lumen OS 2.0)**: 6-step quantitative research workbench (Overview / Features / Factor Lab / Fast Backtest / Regime HMM / CTA), custom 22px liquid-glass date picker, and damped-spring LLM Dispatcher drawer;
   4. **Trading Terminal**: Standalone 3-column manual terminal (K-line `GET /api/terminal/klines` + Order Ticket + L2/L1 Order Book & Trades, with opt-in session-scoped 1-Click Fast Live Order);
   5. **Prediction**: Polymarket live markets, Net Edge calibration, and Brier Score ledger.
 - **Right Utility Cluster**:
@@ -69,7 +69,7 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 
 ---
 
-## Step 3: Using Each Market, Trading Terminal & Lumen OS 1.5
+## Step 3: Using Each Market, Trading Terminal & Lumen OS 2.0
 
 ### A. US Equities (Charles Schwab / IBKR)
 1. **Select Venue**: Open **Settings → Venues & Guides** and select **Charles Schwab** or **IBKR**;
@@ -85,7 +85,7 @@ Open isolated workspaces side by side in separate browser tabs without cross-tal
 - Click **Trading Terminal** in the top bar for instant full-market symbol search (scoped automatically to your active venue), interactive charts, L2 depth10 / L1 quotes, and simulated or live order tickets;
 - Locked to **Paper Mode** by default; switching to **Live** requires passing the 4-layer safety gate (`KILL_SWITCH` + `PrismVault` + single-order cap + manual ticker confirmation).
 
-### D. Lumen OS 1.5 Research Workbench
+### D. Lumen OS 2.0 Research Workbench
 - Seed data via `pquant data init --demo --market all` (offline demo) or `pquant data sync --market crypto --interval 1h --limit 2000` (real 1h bars + Bybit/OKX Funding & OI);
 - Walk through all 5 labs: 6-factor race (`Overview`) → real tick Footprint & leak-free feature screening (`Features`) → safe AST formula sandbox (`Factor Lab`) → strictly causal 4-State HMM (`Regime`) → hard-locked 80/20 OOS & Walk-Forward (`Strategy`).
 
@@ -128,4 +128,4 @@ Skip Vault setup while exploring Paper Mode. Before moving to live capital:
 - **Q5: How do I cleanly reset paper capital back to `$10,000`?**  
   Run `pquant reset-paper` (archives old ledgers automatically). Prediction Market paper balance resets via its top-right **Reset** button.
 - **Q6: Where do I find system version, repository URL, and legal notices?**  
-  Open **Settings → About System** at the bottom of the settings sidebar for PrismQuant × Lumen OS 1.5 details, GitHub links, copyright, and risk disclosures.
+  Open **Settings → About System** at the bottom of the settings sidebar for PrismQuant × Lumen OS 2.0 details, GitHub links, copyright, and risk disclosures.

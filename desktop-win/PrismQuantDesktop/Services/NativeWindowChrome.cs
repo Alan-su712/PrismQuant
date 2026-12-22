@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -35,6 +36,9 @@ public static class NativeWindowChrome
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+    private sealed record AppliedDwmState(IntPtr Handle, bool IsDark, WindowBackdropKind Backdrop);
+    private static readonly ConditionalWeakTable<TopLevel, AppliedDwmState> AppliedTopLevels = new();
 
     public static bool IsCurrentThemeDark =>
         Application.Current?.ActualThemeVariant != ThemeVariant.Light;
@@ -75,10 +79,22 @@ public static class NativeWindowChrome
         bool isDark = isDarkOverride ?? IsCurrentThemeDark;
         try
         {
+            var handle = topLevel.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (handle != IntPtr.Zero
+                && AppliedTopLevels.TryGetValue(topLevel, out var prev)
+                && prev.Handle == handle
+                && prev.IsDark == isDark
+                && prev.Backdrop == WindowBackdropKind.Acrylic)
+            {
+                return;
+            }
+
             topLevel.TransparencyLevelHint = [WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.Mica, WindowTransparencyLevel.None];
             topLevel.Background = Brushes.Transparent;
             ApplyCrispTextRenderOptions(topLevel);
             ApplyDwmAttributes(topLevel, isDark, WindowBackdropKind.Acrylic);
+            if (handle != IntPtr.Zero)
+                AppliedTopLevels.AddOrUpdate(topLevel, new AppliedDwmState(handle, isDark, WindowBackdropKind.Acrylic));
         }
         catch { }
     }
@@ -104,17 +120,22 @@ public static class NativeWindowChrome
     public static void ApplyWin11PopupAcrylic(Control? popupContent, bool? isDarkOverride = null)
     {
         if (popupContent == null) return;
-        void ApplyNow()
+        bool TryApplyNow()
         {
             try
             {
                 var top = TopLevel.GetTopLevel(popupContent);
-                if (top != null) ApplyWin11Acrylic(top, isDarkOverride);
+                if (top == null) return false;
+                var handle = top.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+                ApplyWin11Acrylic(top, isDarkOverride);
+                return handle != IntPtr.Zero;
             }
-            catch { }
+            catch { return false; }
         }
-        ApplyNow();
-        Dispatcher.UIThread.Post(ApplyNow, DispatcherPriority.Render);
+
+        // 若同步阶段已拿到 HWND 并完成 DWM 材质设置，不再二次 Post(Render) 重建亚克力背板避免闪烁
+        if (!TryApplyNow())
+            Dispatcher.UIThread.Post(() => TryApplyNow(), DispatcherPriority.Render);
     }
 
     private static void ApplyDwmAttributes(TopLevel topLevel, bool isDark, WindowBackdropKind backdrop)

@@ -108,11 +108,34 @@ def _normalize_crypto_factor_symbol(explicit: str = "", question: str = "") -> s
     return infer_underlying_symbol(question, "")
 
 
+_BEARISH_QUESTION_RE = re.compile(
+    r"\b(?:below|under|dip\s+to|drop\s+to|fall\s+to|crash\s+to|lower\s+than|less\s+than)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _crypto_beta_direction(side: str, question: str = "", payoff_type: str = "") -> str:
+    """将 (side, payoff_type/question) 映射为加密标的真实经济方向 LONG_BETA / SHORT_BETA。"""
+    sd = str(side or "").strip().upper()
+    if sd not in {"YES", "NO"}:
+        return ""
+    pt = str(payoff_type or "").strip().upper()
+    if pt in {"EURO_BELOW", "TOUCH_DOWN"}:
+        is_bearish = True
+    elif pt in {"EURO_ABOVE", "TOUCH_UP"}:
+        is_bearish = False
+    else:
+        is_bearish = bool(_BEARISH_QUESTION_RE.search(str(question or "")))
+    is_long_beta = (sd == "NO") if is_bearish else (sd == "YES")
+    return "LONG_BETA" if is_long_beta else "SHORT_BETA"
+
+
 def check_correlated_exposure_cap(
     positions: list[dict[str, Any]],
     *,
     underlying_symbol: str = "",
     question: str = "",
+    payoff_type: str = "",
     end_date: str | None,
     side: str,
     stake_usd: float,
@@ -147,9 +170,12 @@ def check_correlated_exposure_cap(
     nav = max(50.0, float(nav_raw or 1000.0))
 
     wk = expiry_week_bucket(end_date)
+    req_beta_dir = _crypto_beta_direction(sd, question, payoff_type)
     used_sym_usd = 0.0
     used_crypto_same_side_usd = 0.0
     used_crypto_opp_side_usd = 0.0
+    used_crypto_lit_same_usd = 0.0
+    used_crypto_lit_opp_usd = 0.0
     used_crypto_total_usd = 0.0
 
     for p in positions or []:
@@ -161,10 +187,15 @@ def check_correlated_exposure_cap(
         if p_sym in _ALL_CRYPTO_CODES:
             used_crypto_total_usd += p_stake
         if p_sym in CRYPTO_HIGH_BETA_GROUP:
-            if p_side == sd:
+            p_beta_dir = _crypto_beta_direction(p_side, str(p.get("question") or ""), str(p.get("payoff_type") or ""))
+            if p_beta_dir and p_beta_dir == req_beta_dir:
                 used_crypto_same_side_usd += p_stake
-            elif p_side in {"YES", "NO"}:
+            elif p_beta_dir in {"LONG_BETA", "SHORT_BETA"}:
                 used_crypto_opp_side_usd += p_stake
+            if p_side == sd:
+                used_crypto_lit_same_usd += p_stake
+            elif p_side in {"YES", "NO"}:
+                used_crypto_lit_opp_usd += p_stake
         if p_sym != sym:
             continue
         used_sym_usd += p_stake
@@ -193,7 +224,11 @@ def check_correlated_exposure_cap(
     eff_rem_usd = rem_sym_usd
     scale_reason = "SCALED_TO_SYMBOL_CAP"
     cap_beta_usd = round(nav * float(max_crypto_same_side_pct), 2)
-    net_beta_same_usd = round(max(0.0, used_crypto_same_side_usd - used_crypto_opp_side_usd), 2)
+    # 经济 Beta 净同向与字面 YES/NO 净同侧取保守上界（防 ABOVE YES + DIP NO 方向互抵，也防跨币同侧事件拥挤）
+    net_beta_same_usd = round(
+        max(0.0, used_crypto_same_side_usd - used_crypto_opp_side_usd, used_crypto_lit_same_usd - used_crypto_lit_opp_usd),
+        2,
+    )
     cap_crypto_total_usd = round(nav * float(max_crypto_total_pct), 2)
 
     if sym in CRYPTO_HIGH_BETA_GROUP:
@@ -620,10 +655,14 @@ class PredictionPaperLedger:
             if stake <= 0.5:
                 return {"ok": False, "reason": "预测资金池可用现金不足"}
 
-            # 禁止同一 market_id 重复叠加下注超过单事件上限
+            # 禁止同一 market_id 重复叠加下注或早退/已结算后重入建仓
             positions = self.state.setdefault("positions", [])
-            if any(str(p.get("market_id")) == str(market_id) for p in positions):
+            settled = self.state.setdefault("settled", [])
+            mid_str = str(market_id)
+            if any(str(p.get("market_id")) == mid_str for p in positions):
                 return {"ok": False, "reason": "该事件已存在模拟持仓，避免相关性集中叠加"}
+            if any(str(s.get("market_id")) == mid_str for s in settled):
+                return {"ok": False, "reason": "该事件已早退或已结算，禁止重复建仓"}
 
             # 账本级不可绕过跨币高 Beta 因子组相关性硬锁
             init_cap = max(50.0, float(self.state.get("initial_capital_usd") or self.initial_capital or 1000.0))
@@ -632,6 +671,7 @@ class PredictionPaperLedger:
                 positions,
                 underlying_symbol=inferred_sym,
                 question=str(question or ""),
+                payoff_type=str(meta.get("payoff_type") or ""),
                 end_date=str(end_date_val) if end_date_val else None,
                 side=s,
                 stake_usd=stake,
@@ -1192,10 +1232,25 @@ class PredictionPaperLedger:
         self,
         *,
         market_id: str,
-        outcome_yes_won: bool,
+        outcome_yes_won: bool | None = None,
+        payout_per_share: float | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        """当事件公布官方结算结果后，结算盈亏并更新模型 vs 市场的 Brier Score 统计（同时为同市场已早退单回填 Brier）。"""
+        """当事件公布官方结算结果（含 VOID/50-50 作废平局）后，结算盈亏并更新 Brier Score 统计。"""
+        is_void_5050 = False
+        eff_pps: float | None = None
+        if payout_per_share is not None:
+            try:
+                eff_pps = float(payout_per_share)
+            except (TypeError, ValueError):
+                return {"ok": False, "reason": f"非法 payout_per_share: {payout_per_share}"}
+            if (not math.isfinite(eff_pps)) or eff_pps < 0.0 or eff_pps > 1.0:
+                return {"ok": False, "reason": f"payout_per_share 超出 [0, 1]: {payout_per_share}"}
+            if outcome_yes_won is None and abs(eff_pps - 0.5) <= 0.01:
+                is_void_5050 = True
+        elif outcome_yes_won is None:
+            return {"ok": False, "reason": "必须提供 outcome_yes_won 或 payout_per_share"}
+
         with FileLock(self.path.with_suffix(".lock")):
             self.state = _load_ledger_unlocked(self.path, initial_capital=self.initial_capital)
             ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -1203,46 +1258,70 @@ class PredictionPaperLedger:
             positions = self.state.setdefault("positions", [])
             target_idx = next((i for i, p in enumerate(positions) if str(p.get("market_id")) == str(market_id)), None)
             if target_idx is None:
-                # 即使原持仓已在到期前早退，官方结算公布时仍必须回填其待补 Brier 样本
-                backfilled = self._backfill_early_exit_brier_unlocked(
-                    market_id=str(market_id),
-                    outcome_yes_won=bool(outcome_yes_won),
-                    ref_now=ref_now,
-                )
-                if backfilled:
-                    self.state["updated_utc"] = ts
-                    self._save_unlocked()
-                    first = backfilled[0]
-                    return {
-                        "ok": True,
-                        "pnl_usd": 0.0,
-                        "model_brier": first["model_brier"],
-                        "market_brier": first["market_brier"],
-                        "early_exit_brier_backfilled": len(backfilled),
-                    }
+                # 即使原持仓已在到期前早退，官方二元结算公布时仍必须回填其待补 Brier 样本
+                if outcome_yes_won is not None:
+                    backfilled = self._backfill_early_exit_brier_unlocked(
+                        market_id=str(market_id),
+                        outcome_yes_won=bool(outcome_yes_won),
+                        ref_now=ref_now,
+                    )
+                    if backfilled:
+                        self.state["updated_utc"] = ts
+                        self._save_unlocked()
+                        first = backfilled[0]
+                        return {
+                            "ok": True,
+                            "pnl_usd": 0.0,
+                            "model_brier": first["model_brier"],
+                            "market_brier": first["market_brier"],
+                            "early_exit_brier_backfilled": len(backfilled),
+                        }
                 return {"ok": False, "reason": f"未找到市场 {market_id} 的活跃预测持仓"}
             pos = positions.pop(target_idx)
 
-            side = str(pos["side"]).upper()
-            side_won = (side == "YES" and outcome_yes_won) or (side == "NO" and not outcome_yes_won)
-            y = 1.0 if side_won else 0.0
-            payout = float(pos["shares"]) * y
-            pnl = round(payout - float(pos["stake_usd"]), 2)
-
+            shares_f = float(pos["shares"])
+            stake_f = float(pos["stake_usd"])
             p_model = float(pos["calibrated_prob_side"])
             p_mid = float(pos.get("mid_market_prob_side") or pos["entry_prob"])
             p_entry = float(pos["entry_prob"])
-            model_brier = round((p_model - y) ** 2, 4)
-            mkt_brier = round((p_mid - y) ** 2, 4)
-            entry_cost_brier = round((p_entry - y) ** 2, 4)
+            if not all(math.isfinite(v) for v in (shares_f, stake_f, p_model, p_mid, p_entry)):
+                positions.insert(target_idx, pos)
+                return {"ok": False, "reason": f"市场 {market_id} 持仓含非有限数值，拒绝结算"}
+
+            side = str(pos["side"]).upper()
+            if is_void_5050:
+                side_won: bool | None = None
+                y = round(eff_pps if eff_pps is not None else 0.5, 4)
+                model_brier: float | None = None
+                mkt_brier: float | None = None
+                entry_cost_brier: float | None = None
+                settlement_type = "VOID_50_50"
+            elif eff_pps is not None and outcome_yes_won is None:
+                side_won = None
+                y = eff_pps if side == "YES" else (1.0 - eff_pps)
+                model_brier = None
+                mkt_brier = None
+                entry_cost_brier = None
+                settlement_type = "CUSTOM_PAYOUT"
+            else:
+                side_won = (side == "YES" and bool(outcome_yes_won)) or (side == "NO" and not bool(outcome_yes_won))
+                y = 1.0 if side_won else 0.0
+                model_brier = round((p_model - y) ** 2, 4)
+                mkt_brier = round((p_mid - y) ** 2, 4)
+                entry_cost_brier = round((p_entry - y) ** 2, 4)
+                settlement_type = "BINARY_EXPIRY"
+
+            payout = round(shares_f * y, 2)
+            pnl = round(payout - stake_f, 2)
 
             self.state["cash_usd"] = round(float(self.state["cash_usd"]) + payout, 2)
             self.state["realized_pnl_usd"] = round(float(self.state.get("realized_pnl_usd") or 0.0) + pnl, 2)
             self.state.setdefault("settled", []).append({
                 **pos,
+                "settlement_type": settlement_type,
                 "outcome_won": side_won,
                 "expiry_outcome_won": side_won,
-                "payout_usd": round(payout, 2),
+                "payout_usd": payout,
                 "pnl_usd": pnl,
                 "model_brier": model_brier,
                 "market_brier": mkt_brier,
@@ -1250,15 +1329,21 @@ class PredictionPaperLedger:
                 "settled_utc": ts,
                 "brier_available_utc": ts,
             })
-            backfilled = self._backfill_early_exit_brier_unlocked(
-                market_id=str(market_id),
-                outcome_yes_won=bool(outcome_yes_won),
-                ref_now=ref_now,
+            backfilled = (
+                self._backfill_early_exit_brier_unlocked(
+                    market_id=str(market_id),
+                    outcome_yes_won=bool(outcome_yes_won),
+                    ref_now=ref_now,
+                )
+                if outcome_yes_won is not None
+                else []
             )
             self.state["updated_utc"] = ts
             self._save_unlocked()
             return {
                 "ok": True,
+                "settlement_type": settlement_type,
+                "payout_usd": payout,
                 "pnl_usd": pnl,
                 "model_brier": model_brier,
                 "market_brier": mkt_brier,

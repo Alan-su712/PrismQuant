@@ -836,7 +836,7 @@ internal static class LocaleDictionary
         ["当前已是最新版本"] = "Already up to date",
         ["安全拉取已完成"] = "Safe pull update completed",
         ["本软件使用以下优秀开源组件：\n• Avalonia UI (MIT)\n• FluentAvaloniaUI (MIT)\n• SkiaSharp / Google Skia (MIT / BSD)\n• DuckDB & Python FastAPI 生态\n• Xiaomi MiSans 字体（官方免费商用）"] = "Built with open-source software:\n• Avalonia UI (MIT)\n• FluentAvaloniaUI (MIT)\n• SkiaSharp / Google Skia (MIT / BSD)\n• DuckDB & Python FastAPI\n• Xiaomi MiSans Font (Official Free Commercial License)",
-        ["v0.34.0 Preview · Lumen OS 1.5\n• 全新 Avalonia 11 + Skia 原生 4K 渲染桌面端。"] = "v0.34.0 Preview · Lumen OS 1.5\n• Brand-new Avalonia 11 + Skia native 4K desktop workstation.",
+        ["v0.34.0 Preview · Lumen OS 2.0\n• 全新 Avalonia 11 + Skia 原生 4K 渲染桌面端。"] = "v0.34.0 Preview · Lumen OS 2.0\n• Brand-new Avalonia 11 + Skia native 4K desktop workstation.",
         // 通知中心与审批闭环
         ["通知中心"] = "Notifications",
         ["免打扰"] = "DND",
@@ -1095,15 +1095,16 @@ internal static class LocaleDictionary
         ["浏览器同步"] = "Browser Sync",
         ["用户数据目录"] = "User Data Directory",
 
-        // ─── v0.40.0 Preview / 制作人员 / 风险设置 Web 补齐 ───
-        ["出品与作者"] = "Studio & Author",
+        // ─── v0.41.0 Preview / 制作人员 / 风险设置 Web 补齐 ───
+        ["出品工作室"] = "Studio",
+        ["出品与作者"] = "Studio",
         ["软件版本"] = "Software Version",
-        ["关于 v0.40.0 Preview 预览版与问题反馈"] = "About v0.40.0 Preview & Issue Reporting",
-        ["本版本由 Prism Studio 与核心作者 Alan Su (@Alan-su712) 持续高频迭代。Preview 预览版用于第一时间交付最新量化研究、多市场通道与 Win11 原生亚克力特性；如您遇到任何 Bug、渲染异常、券商适配或功能建议，请及时前往 GitHub Issues 提出议题。"] = "Actively developed by Prism Studio & Alan Su (@Alan-su712). The Preview channel ships the latest quant research, multi-venue routing, and Win11 native acrylic features early. If you encounter any bug, layout issue, or have feedback, please open an issue on GitHub Issues.",
+        ["关于 v0.41.0 Preview 预览版与问题反馈"] = "About v0.41.0 Preview & Issue Reporting",
+        ["本版本由 Prism Studio 持续高频迭代。Preview 预览版用于第一时间交付最新量化研究、多市场通道与 Win11 原生亚克力特性；如您遇到任何 Bug、渲染异常、券商适配或功能建议，请及时前往 GitHub Issues 提出议题。"] = "Actively developed by Prism Studio. The Preview channel ships the latest quant research, multi-venue routing, and Win11 native acrylic features early. If you encounter any bug, layout issue, or have feedback, please open an issue on GitHub Issues.",
         ["提交 GitHub Issue ↗"] = "Report Issue on GitHub ↗",
         ["GitHub 提交 Issue ↗"] = "GitHub Issues ↗",
         ["预览版说明与问题反馈"] = "Preview Notice & Feedback",
-        ["当前版本由 Prism Studio (Alan Su) 持续高频迭代，部分实验性量化与多屏功能仍处于 Preview 预览验证期。如遇任何 Bug、界面错位或功能建议，欢迎及时前往 GitHub 提交 Issue！"] = "Actively developed by Prism Studio (Alan Su). Some experimental quant & multi-desk features are in Preview. If you hit any bug or have suggestions, please report an issue on GitHub!",
+        ["当前版本由 Prism Studio 持续高频迭代，部分实验性量化与多屏功能仍处于 Preview 预览验证期。如遇任何 Bug、界面错位或功能建议，欢迎及时前往 GitHub 提交 Issue！"] = "Actively developed by Prism Studio. Some experimental quant & multi-desk features are in Preview. If you hit any bug or have suggestions, please report an issue on GitHub!",
         ["Windows 11 原生量化研究与执行工作台 · Lumen OS 2.0 · Prism Studio"] = "Windows 11 Native Quant Workstation · Lumen OS 2.0 · Prism Studio",
         ["实盘硬门禁已底层锁死：试水上限 ≤$100 · 1.0× 零融资 · 仅整股 · 3 个月 (90/60 天) 模拟验收"] = "Live Hard Gate Immutable: Pilot Cap ≤$100 · 1.0× No Margin · Whole Shares Only · 90/60-Day Paper Verification",
         ["委托有效期 (TIF)"] = "Time-In-Force (TIF)",
@@ -1118,7 +1119,7 @@ internal static class LocaleDictionary
         ["关闭"] = "Close",
 
         // ─── 新手引导向导 (OnboardingWindow 完整 5 步) ───
-        ["v0.40.0 Preview · 出厂引导"] = "v0.40.0 Preview · Setup Wizard",
+        ["v0.41.0 Preview · 出厂引导"] = "v0.41.0 Preview · Setup Wizard",
         ["欢迎使用 PrismQuant Windows 11 原生量化工作台"] = "Welcome to PrismQuant Windows 11 Native Quant Workstation",
         ["跳过引导"] = "Skip Setup",
         ["上一步"] = "Back",
@@ -1349,6 +1350,20 @@ internal static class LocaleDictionary
         ["呼出 AI 指挥官 →"] = "Open AI Copilot →",
         ["Lumen 作战墙 →"] = "Mission Control →",
         ["组合风控与对账 →"] = "Risk & Reconcile →",
+        ["隐匿"] = "Privacy",
+        ["已隐匿"] = "Masked",
+        ["停止"] = "Stop",
+        ["↓ 新内容 · 回到最新"] = "↓ New Output · Jump to Latest",
+        ["长按 1 秒确认急停"] = "Hold 1s to Kill",
+        ["长按 1 秒解除急停"] = "Hold 1s to Resume",
+        ["液位蓄力中 · 请勿松手…"] = "Holding · Keep Pressed...",
+        ["正在解锁 · 请勿松手…"] = "Unlocking · Keep Pressed...",
+        ["✓ 已触发急停"] = "✓ Kill Activated",
+        ["✓ 已解除急停"] = "✓ Resumed",
+        ["向右滑动滑块 → 立即触发紧急停止"] = "Slide Right → Trigger Kill Switch",
+        ["向右滑动滑块 → 确认解除紧急停止"] = "Slide Right → Clear Kill Switch",
+        ["已触发紧急停止…"] = "Kill Switch Activated...",
+        ["正在解除紧急停止…"] = "Clearing Kill Switch...",
     };
 
     internal static readonly (string Zh, string En)[] ExtraPhrases =

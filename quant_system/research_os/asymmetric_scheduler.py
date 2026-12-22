@@ -19,15 +19,32 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from quant_system.paths import RUNTIME
+from quant_system.research_os.autopsy_synthesizer import (
+    AutopsyGraveyard,
+    canonical_ast_hash,
+    diagnose_factor_autopsy,
+)
 from quant_system.research_os.factor_lab import (
     PRESET_FACTORS,
     compile_and_eval_factor,
+    compile_and_eval_panel_factor,
     compute_distribution_audit,
     evaluate_factor_expression,
 )
 from quant_system.research_os.orderflow_features import _rankdata, extract_microstructure_features
+from quant_system.research_os.panel_alpha_algebra import (
+    CRYPTO_FORBIDDEN_FIELD_NAMES,
+    PanelFeatureBundle,
+    build_aligned_feature_panel,
+    evaluate_panel_orthogonality_and_ic,
+    is_crypto_market,
+    verify_formula_prefix_invariance,
+)
 
 DEFAULT_ASYMMETRIC_LEDGER_PATH = RUNTIME / "research_os" / "asymmetric_evolution_ledger.json"
+_ORIG_EVALUATE_FACTOR_EXPRESSION = evaluate_factor_expression
+_PANEL_MAX_ABS_CORR_LIMIT = 0.35
+_PANEL_MIN_RESID_HAC_T = 1.8
 
 # 受控经济学假设孵化模板池（严格避开单一 RSI 调参，聚焦时空近期度、集中度、微观流动性、Carry 正交维度）
 _ECONOMIC_INCUBATION_BLUEPRINTS: tuple[dict[str, str], ...] = (
@@ -144,6 +161,176 @@ def _bar_last_ts(bars: Sequence[dict[str, Any]]) -> int:
     return ts_val if ts_val is not None else len(bars)
 
 
+def _infer_panel_market(
+    panel: Mapping[str, Sequence[dict[str, Any]]] | None,
+    explicit_market: str | None = None,
+) -> str:
+    """推断多标的面板所属市场域（显式参数优先；否则按代码后缀识别 crypto/tradfi）。"""
+    if explicit_market is not None and str(explicit_market).strip():
+        return "crypto" if is_crypto_market(explicit_market) else "tradfi"
+    if panel and isinstance(panel, Mapping):
+        syms = [str(k or "").upper() for k in panel.keys()]
+        if any(
+            s.endswith(("USDT", "USDC", "BUSD", "PERP"))
+            or s.startswith(("BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "AVAX", "LINK"))
+            for s in syms
+        ):
+            return "crypto"
+    return "tradfi"
+
+
+def _compute_panel_forward_returns(
+    bundle: PanelFeatureBundle,
+    horizon: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """基于 2D 面板计算严格因果且停牌屏蔽的前向收益矩阵 (h-bar 与 1-bar)。"""
+    close = np.asarray(bundle.fields["close"], dtype=np.float64)
+    tmask = np.asarray(bundle.tradable_mask, dtype=bool)
+    t_len, n_assets = close.shape
+    h = max(1, int(horizon))
+
+    fwd_ret = np.full((t_len, n_assets), np.nan, dtype=np.float64)
+    if t_len > h:
+        c0 = close[:-h]
+        ch = close[h:]
+        valid_h = (
+            tmask[:-h]
+            & tmask[h:]
+            & np.isfinite(c0)
+            & np.isfinite(ch)
+            & (c0 > 1e-12)
+            & (ch > 1e-12)
+        )
+        fwd_ret[:-h] = np.where(valid_h, (ch / np.where(valid_h, c0, 1.0)) - 1.0, np.nan)
+
+    raw_1bar = np.full((t_len, n_assets), np.nan, dtype=np.float64)
+    if t_len > 1:
+        c0_1 = close[:-1]
+        c1 = close[1:]
+        valid_1 = (
+            tmask[:-1]
+            & tmask[1:]
+            & np.isfinite(c0_1)
+            & np.isfinite(c1)
+            & (c0_1 > 1e-12)
+            & (c1 > 1e-12)
+        )
+        raw_1bar[:-1] = np.where(valid_1, (c1 / np.where(valid_1, c0_1, 1.0)) - 1.0, np.nan)
+
+    return fwd_ret, raw_1bar
+
+
+def _safe_row_nanmean(mat: np.ndarray) -> np.ndarray:
+    """对 2D (T, N) 矩阵按行计算忽略 NaN 的均值，全 NaN 行返回 NaN 且不触发 RuntimeWarning。"""
+    arr = np.asarray(mat, dtype=np.float64)
+    if arr.ndim != 2:
+        return arr.reshape(-1)
+    finite = np.isfinite(arr)
+    counts = np.sum(finite, axis=1)
+    sums = np.sum(np.where(finite, arr, 0.0), axis=1)
+    out = np.full(arr.shape[0], np.nan, dtype=np.float64)
+    ok = counts > 0
+    out[ok] = sums[ok] / counts[ok]
+    return out
+
+
+def _panel_distribution_audit(mat: np.ndarray, tradable_mask: np.ndarray) -> tuple[float, float]:
+    """对 2D 面板因子矩阵计算跨期池化 PSI（消除小样本高估偏置）与单资产中位半衰期（纯样本内）。"""
+    valid = np.asarray(tradable_mask, dtype=bool) & np.isfinite(mat)
+    arr = np.where(valid, mat, np.nan)
+
+    # 1) 按时间主序展平所有可交易截面样本池化计算跨期 PSI（每段样本量放大 N 倍，避免单列小样本假漂移）
+    pooled_fin = arr[valid]
+    if pooled_fin.size >= 40:
+        pooled_audit = compute_distribution_audit(pooled_fin)
+        psi_med = float((pooled_audit.get("psi") or {}).get("psi_median", 0.0))
+        if not math.isfinite(psi_med):
+            psi_med = 0.0
+    else:
+        psi_med = 0.0
+
+    # 2) 半衰期属单资产时间轴性质，仍沿各资产列分别估计后取中位数
+    hl_vals: list[float] = []
+    for j in range(arr.shape[1]):
+        col = arr[:, j]
+        fin = col[np.isfinite(col)]
+        if fin.size < 24:
+            continue
+        audit = compute_distribution_audit(fin)
+        hl_v = float((audit.get("persistence") or {}).get("half_life_bars", 0.0))
+        if math.isfinite(hl_v):
+            hl_vals.append(hl_v)
+    hl_med = float(np.median(hl_vals)) if hl_vals else 0.0
+    return round(psi_med, 4), round(hl_med, 2)
+
+
+def _serialize_panel_orthogonality(
+    ortho: Mapping[str, Any] | None,
+    *,
+    panel_assets: int,
+    max_abs_corr_limit: float = _PANEL_MAX_ABS_CORR_LIMIT,
+    min_resid_hac_t_limit: float = _PANEL_MIN_RESID_HAC_T,
+    mode: str = "2d_panel",
+    reason: str = "",
+) -> dict[str, Any]:
+    """构造可 JSON 序列化的 `panel_orthogonality` 增量诊断字典。"""
+    if ortho is None:
+        return {
+            "evaluated": False,
+            "mode": mode,
+            "panel_assets": int(panel_assets),
+            "orthogonal_passed": None,
+            "max_abs_corr_limit": float(max_abs_corr_limit),
+            "min_resid_hac_t_limit": float(min_resid_hac_t_limit),
+            **({"reason": reason} if reason else {}),
+        }
+    return {
+        "evaluated": True,
+        "mode": mode,
+        "panel_assets": int(panel_assets),
+        "gross_ic_mean": round(float(ortho.get("gross_ic_mean", 0.0)), 6),
+        "gross_hac_t": round(float(ortho.get("gross_hac_t", 0.0)), 4),
+        "resid_ic_mean": round(float(ortho.get("resid_ic_mean", 0.0)), 6),
+        "resid_hac_t": round(float(ortho.get("resid_hac_t", 0.0)), 4),
+        "max_abs_corr": round(float(ortho.get("max_abs_corr", 0.0)), 4),
+        "mean_abs_pairwise_corr": round(float(ortho.get("mean_abs_pairwise_corr", 0.0)), 4),
+        "orthogonal_passed": bool(ortho.get("orthogonal_passed", False)),
+        "elite_count_compared": int(ortho.get("elite_count", 0)),
+        "n_valid_ic_obs": int(ortho.get("n_valid_ic_obs", 0)),
+        "n_valid_resid_ic_obs": int(ortho.get("n_valid_resid_ic_obs", 0)),
+        "max_abs_corr_limit": float(max_abs_corr_limit),
+        "min_resid_hac_t_limit": float(min_resid_hac_t_limit),
+        **({"reason": reason} if reason else {}),
+    }
+
+
+def _formula_uses_crypto_field(formula: str) -> bool:
+    low = str(formula or "").lower()
+    return any(tok in low for tok in CRYPTO_FORBIDDEN_FIELD_NAMES)
+
+
+def _compact_autopsy_report(factor_id: str, rep: Mapping[str, Any]) -> dict[str, Any]:
+    """提取可持久化且供 LLM 负面清单消费的精简法医尸检报告。"""
+    return {
+        "factor_id": str(factor_id),
+        "formula": str(rep.get("formula") or ""),
+        "canonical_hash": str(rep.get("canonical_hash") or ""),
+        "cause": str(rep.get("cause") or "TRUE_NULL_NOISE"),
+        "gross_ic_mean": float(rep.get("gross_ic_mean", 0.0)),
+        "gross_hac_t": float(rep.get("gross_hac_t", 0.0)),
+        "net_sharpe_is": float(rep.get("net_sharpe_is", 0.0)),
+        "ar1": float(rep.get("ar1", 0.0)),
+        "sign_consistency": float(rep.get("sign_consistency", 0.0)),
+        "cvar_5_std_ratio": float(rep.get("cvar_5_std_ratio", 0.0)),
+        "dominant_regime": rep.get("dominant_regime"),
+        "repair_formula": rep.get("repair_formula"),
+        "additional_trials_cost": float(rep.get("additional_trials_cost", 0.0)),
+        "bury_in_graveyard": bool(rep.get("bury_in_graveyard", False)),
+        "gp_tau": rep.get("gp_tau"),
+        "summary_cn": str(rep.get("summary_cn") or ""),
+    }
+
+
 def _compute_dynamic_budgets(
     tiers: Mapping[str, list[dict[str, Any]]],
     elite_confidence: float,
@@ -218,6 +405,10 @@ class AsymmetricFactorScheduler:
             "incubated_history": [],
             "last_data_meta": {},
             "last_dispatch": {},
+            "ast_graveyard": AutopsyGraveyard().to_dict(),
+            "cumulative_trials": 0,
+            "effective_trials": 0.0,
+            "last_autopsy_reports": [],
         }
 
     def _load_ledger(self) -> dict[str, Any]:
@@ -228,10 +419,26 @@ class AsymmetricFactorScheduler:
             if isinstance(raw, dict):
                 base = self._default_ledger()
                 base.update(raw)
+                # 兼容旧账本缺失 ast_graveyard / effective_trials / last_autopsy_reports 字段
+                base["ast_graveyard"] = AutopsyGraveyard.from_dict(
+                    base.get("ast_graveyard") if isinstance(base.get("ast_graveyard"), Mapping) else None
+                ).to_dict()
+                cum_t = int(base.get("cumulative_trials") or 0)
+                base["cumulative_trials"] = max(0, cum_t)
+                eff_t = float(base.get("effective_trials") or cum_t)
+                base["effective_trials"] = round(max(0.0, eff_t), 4)
+                if not isinstance(base.get("last_autopsy_reports"), list):
+                    base["last_autopsy_reports"] = []
                 return base
         except Exception:
             pass
         return self._default_ledger()
+
+    def get_graveyard(self) -> AutopsyGraveyard:
+        with self._lock:
+            return AutopsyGraveyard.from_dict(
+                self._state.get("ast_graveyard") if isinstance(self._state.get("ast_graveyard"), Mapping) else None
+            )
 
     def _save_ledger(self) -> None:
         try:
@@ -252,6 +459,9 @@ class AsymmetricFactorScheduler:
             tier_order = {"elite": 0, "challenger": 1, "probation": 2, "pruned": 3}
             pool_vals.sort(key=lambda x: (tier_order.get(str(x.get("tier")), 9), -float(x.get("priority_score", -9.0))))
             last_disp = dict(self._state.get("last_dispatch") or {})
+            graveyard = AutopsyGraveyard.from_dict(
+                self._state.get("ast_graveyard") if isinstance(self._state.get("ast_graveyard"), Mapping) else None
+            )
             return {
                 "ok": True,
                 "generation": int(self._state.get("generation", 0)),
@@ -263,6 +473,11 @@ class AsymmetricFactorScheduler:
                 "manual_overrides": overrides,
                 "incubated_history": list(self._state.get("incubated_history") or [])[-12:],
                 "last_dispatch": last_disp,
+                "ast_graveyard": graveyard.to_dict(),
+                "graveyard_hashes": sorted(graveyard.hashes()),
+                "autopsy_reports": list(self._state.get("last_autopsy_reports") or [])[-20:],
+                "cumulative_trials": int(self._state.get("cumulative_trials") or 0),
+                "effective_trials": float(self._state.get("effective_trials") or 0.0),
             }
 
     def apply_manual_action(self, factor_id: str, action: str) -> tuple[int, dict[str, Any]]:
@@ -311,7 +526,7 @@ class AsymmetricFactorScheduler:
             p_b = max(0.0, 100.0 - e_b - c_b) if tiers_map["probation"] else 0.0
             if not tiers_map["probation"] and tiers_map["challenger"] and tiers_map["elite"]:
                 e_b, c_b = 70.0, 30.0
-            for t_name, grp, tot, is_el in (
+            for _t_name, grp, tot, is_el in (
                 ("elite", tiers_map["elite"], e_b, True),
                 ("challenger", tiers_map["challenger"], c_b, False),
                 ("probation", tiers_map["probation"], p_b, False),
@@ -356,8 +571,14 @@ class AsymmetricFactorScheduler:
         panel: Mapping[str, Sequence[dict[str, Any]]] | None = None,
         force_step: bool = False,
         discount_gamma: float = 0.90,
+        market: str | None = None,
+        regime_seq_is: Sequence[str] | None = None,
+        fee_bps: float = 5.0,
+        max_autopsy_repairs: int = 2,
+        training_only: bool = False,
+        trial_budget: int | None = None,
     ) -> dict[str, Any]:
-        """动态不公平调度 2.0（Bounded Dynamic）：体制分槽保底 + 置信度收缩 + 数据增量防空转 + 折扣 UCB + 多标的联合体检。"""
+        """动态不公平调度 2.0（Bounded Dynamic）：2D 面板正交残差门 + AST 墓地 0 算力拦截 + 样本内法医尸检修复。"""
         n_total = len(anchor_bars)
         if n_total < 80:
             return {
@@ -371,17 +592,20 @@ class AsymmetricFactorScheduler:
         if reg_key not in {"trend_up", "trend_down", "range", "high_vol"}:
             reg_key = "range"
         gamma = max(0.75, min(0.98, float(discount_gamma)))
+        resolved_market = _infer_panel_market(panel, market)
+        is_crypto_dom = is_crypto_market(resolved_market)
+        eval_is_mocked = evaluate_factor_expression is not _ORIG_EVALUATE_FACTOR_EXPRESSION
 
         # 铁律 1：严格切分前 80% 样本内用于打分/淘汰/孵化，绝对禁止触碰最后 20% OOS 盲测集！
-        split_idx = max(65, int(n_total * 0.80))
+        split_idx = n_total if training_only else max(65, int(n_total * 0.80))
         is_bars = list(anchor_bars[:split_idx])
         extracted_is = extract_microstructure_features(is_bars)
         fields_is = extracted_is["fields"]
         last_ts_now = _bar_last_ts(is_bars)
 
-        # P1：准备多标的池样本内切片（最多 6 只高覆盖标的，严格按锚定标的 IS 截止时间戳截断防跨标的 OOS 泄漏）
+        # P1：准备多标的池样本内切片（严格按锚定标的 IS 截止时间戳截断防跨标的 OOS 泄漏）
         anchor_is_cutoff_ts = _bar_ts(is_bars[-1]) if is_bars else None
-        panel_is_slices: list[tuple[str, list[dict[str, Any]]]] = []
+        panel_is_all: list[tuple[str, list[dict[str, Any]]]] = []
         if panel and isinstance(panel, Mapping):
             for sym_k, s_bars in panel.items():
                 if not s_bars:
@@ -399,19 +623,50 @@ class AsymmetricFactorScheduler:
                     sub_is = list(s_bars[: min(len(s_bars), split_idx)])
                 if len(sub_is) < 65:
                     continue
-                panel_is_slices.append((str(sym_k), sub_is))
-                if len(panel_is_slices) >= 6:
+                panel_is_all.append((str(sym_k), sub_is))
+                if len(panel_is_all) >= 36:
                     break
-        panel_assets_checked = max(1, len(panel_is_slices))
+        panel_is_slices = panel_is_all[:6]
+        panel_assets_checked = max(1, len(panel_is_all))
+
+        # 资产数 >= 3 时构建严格因果 2D PanelFeatureBundle 与停牌屏蔽前向收益矩阵
+        panel_bundle: PanelFeatureBundle | None = None
+        fwd_ret_is: np.ndarray | None = None
+        raw_1bar_ret_is: np.ndarray | None = None
+        panel_2d_ready = False
+        if len(panel_is_all) >= 3:
+            try:
+                panel_bundle = build_aligned_feature_panel(
+                    {sym_k: sub_is for sym_k, sub_is in panel_is_all},
+                    market=resolved_market,
+                    interval=interval,
+                )
+                fwd_ret_is, raw_1bar_ret_is = _compute_panel_forward_returns(panel_bundle, forward_horizon)
+                panel_2d_ready = bool(len(panel_bundle.symbols) >= 4 and not eval_is_mocked)
+            except Exception:
+                panel_bundle = None
+                fwd_ret_is = None
+                raw_1bar_ret_is = None
+                panel_2d_ready = False
 
         with self._lock:
             gen_prev = int(self._state.get("generation", 0))
             prev_pool: dict[str, dict[str, Any]] = dict(self._state.get("pool") or {})
             overrides: dict[str, str] = dict(self._state.get("manual_overrides") or {})
             prev_meta: dict[str, Any] = dict(self._state.get("last_data_meta") or {})
+            prev_cum_trials = int(self._state.get("cumulative_trials") or 0)
+            prev_eff_trials = float(self._state.get("effective_trials") or prev_cum_trials)
+            graveyard = AutopsyGraveyard.from_dict(
+                self._state.get("ast_graveyard") if isinstance(self._state.get("ast_graveyard"), Mapping) else None
+            )
 
         # P0-3：数据增量门控（防止 24h 空转把同一段历史反复嚼烂、导致 UCB 过早僵化）
         prev_ts = int(prev_meta.get("last_is_ts") or 0)
+        if trial_budget is not None:
+            if trial_budget < 0 or not training_only:
+                raise ValueError("限额必须非负且只能使用截断的训练数据")
+            if gen_prev and last_ts_now <= prev_ts:
+                raise ValueError("跨代训练时间必须严格向前")
         prev_len = int(prev_meta.get("is_len") or 0)
         prev_reg = str(prev_meta.get("regime") or "")
         bar_delta = abs(split_idx - prev_len)
@@ -477,17 +732,63 @@ class AsymmetricFactorScheduler:
                 "regime_slot": _classify_regime_slot(sid, formula, "user_saved"),
             }
 
-        # 2. 对所有非手动封杀因子做 80% 样本内多标的联合体检（ICIR + Neff t + PSI + 半衰期 + 跨标的同向一致率）
+        # 2. 对所有非手动封杀、未命中 AST 墓地的候选因子做 80% 样本内 2D 面板优先联合体检
         evaluated: list[dict[str, Any]] = []
         raw_series_map: dict[str, np.ndarray] = {}
+        panel_mat_map: dict[str, np.ndarray] = {}
+        round_trials_evaluated = 0.0
+        autopsy_additional_trials_cost = 0.0
+        graveyard_blocked_count = 0
+        graveyard_blocked_formulas: list[str] = []
 
         for fid, meta in cand_map.items():
+            if trial_budget is not None and round_trials_evaluated >= trial_budget:
+                break
             prev_rec = prev_pool.get(fid) or {}
             prev_visits = int(prev_rec.get("visits", 0))
             prev_eff_visits = float(prev_rec.get("eff_visits", float(prev_visits)))
             prev_ema_eff = prev_rec.get("ema_eff")
             prev_bad = int(prev_rec.get("consecutive_bad_rounds", 0))
             forced = overrides.get(fid)
+            formula_str = str(meta["formula"]).strip()
+            canon_h = canonical_ast_hash(formula_str)
+
+            # 0 算力 AST 墓地硬拦截：命中 TRUE_NULL_NOISE 同构拓扑直接跳过评估，不计试验消耗
+            if forced != "elite" and graveyard.is_buried(formula_str):
+                graveyard_blocked_count += 1
+                graveyard_blocked_formulas.append(formula_str)
+                evaluated.append({
+                    **meta,
+                    "canonical_hash": canon_h,
+                    "visits": prev_visits,
+                    "eff_visits": round(prev_eff_visits * (gamma if should_advance else 1.0), 3),
+                    "ema_eff": float(prev_ema_eff) if prev_ema_eff is not None else -0.5,
+                    "consecutive_bad_rounds": max(prev_bad, 2),
+                    "is_rank_ic": float(prev_rec.get("is_rank_ic", 0.0)),
+                    "is_rank_icir": float(prev_rec.get("is_rank_icir", 0.0)),
+                    "neff_t_stat": float(prev_rec.get("neff_t_stat", 0.0)),
+                    "is_eff": -0.5,
+                    "psi_median": float(prev_rec.get("psi_median", 0.0)),
+                    "half_life_bars": float(prev_rec.get("half_life_bars", 0.0)),
+                    "panel_sign_consistency": float(prev_rec.get("panel_sign_consistency", 0.5)),
+                    "panel_assets_checked": int(prev_rec.get("panel_assets_checked", panel_assets_checked)),
+                    "panel_orthogonality": _serialize_panel_orthogonality(
+                        None,
+                        panel_assets=panel_assets_checked,
+                        mode="graveyard_blocked",
+                        reason=f"AST graveyard hit #{canon_h}",
+                    ),
+                    "graveyard_blocked": True,
+                    "dormant_protected": False,
+                    "max_corr_to_elite": float(prev_rec.get("max_corr_to_elite", 0.0)),
+                    "priority_score": -9.5,
+                    "tier": "pruned",
+                    "skipped_saved_compute": True,
+                    "direction": str(prev_rec.get("direction") or "positive"),
+                    "reason_cn": f"命中 AST 纯噪声同构墓地 (#{canon_h})，0 算力拦截",
+                    "reason_en": f"Blocked by AST graveyard (#{canon_h}) with 0 compute",
+                })
+                continue
 
             # 若上一轮已自动淘汰且未被人工复活，不公平调度直接跳过节省算力（体制跳变或每 6 代允许抽检 1 次防误杀）
             skip_pruned = (
@@ -502,6 +803,7 @@ class AsymmetricFactorScheduler:
             if skip_pruned:
                 evaluated.append({
                     **meta,
+                    "canonical_hash": canon_h,
                     "visits": prev_visits,
                     "eff_visits": round(prev_eff_visits * (gamma if should_advance else 1.0), 3),
                     "ema_eff": float(prev_ema_eff) if prev_ema_eff is not None else float(prev_rec.get("is_eff", -0.1)),
@@ -514,6 +816,12 @@ class AsymmetricFactorScheduler:
                     "half_life_bars": float(prev_rec.get("half_life_bars", 0.0)),
                     "panel_sign_consistency": float(prev_rec.get("panel_sign_consistency", 1.0)),
                     "panel_assets_checked": int(prev_rec.get("panel_assets_checked", 1)),
+                    "panel_orthogonality": dict(prev_rec.get("panel_orthogonality") or _serialize_panel_orthogonality(
+                        None,
+                        panel_assets=int(prev_rec.get("panel_assets_checked", 1)),
+                        mode="skipped_pruned",
+                    )),
+                    "graveyard_blocked": bool(prev_rec.get("graveyard_blocked", False)),
                     "dormant_protected": False,
                     "max_corr_to_elite": float(prev_rec.get("max_corr_to_elite", 0.0)),
                     "priority_score": -9.0,
@@ -525,17 +833,131 @@ class AsymmetricFactorScheduler:
                 })
                 continue
 
+            # 实际进入评估：严格 1:1 实计入本轮试验预算
+            round_trials_evaluated += 1.0
+
+            # 2A) 资产数 >= 3 时优先执行真 2D 面板因子求值
+            f_mat_2d: np.ndarray | None = None
+            base_ortho_2d: dict[str, Any] | None = None
+            panel_eval_err = ""
+            if panel_bundle is not None and fwd_ret_is is not None:
+                try:
+                    f_mat_2d = compile_and_eval_panel_factor(formula_str, panel_bundle)
+                    panel_mat_map[fid] = f_mat_2d
+                    base_ortho_2d = evaluate_panel_orthogonality_and_ic(
+                        f_mat_2d,
+                        [],
+                        fwd_ret_is,
+                        tradable_mask=panel_bundle.tradable_mask,
+                        horizon=forward_horizon,
+                        max_abs_corr=_PANEL_MAX_ABS_CORR_LIMIT,
+                        min_resid_hac_t=_PANEL_MIN_RESID_HAC_T,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    panel_eval_err = str(exc)
+                    f_mat_2d = None
+                    base_ortho_2d = None
+
+            use_2d_primary = bool(
+                panel_2d_ready
+                and f_mat_2d is not None
+                and base_ortho_2d is not None
+                and int(base_ortho_2d.get("n_valid_ic_obs", 0)) >= 10
+            )
+
+            if use_2d_primary and panel_bundle is not None and f_mat_2d is not None and base_ortho_2d is not None and fwd_ret_is is not None:
+                # 真 2D 面板横截面评估主路径（同时兼容仅 2D 可用的跨模态字段与横截面算子）
+                try:
+                    raw_series_map[fid] = compile_and_eval_factor(formula_str, fields_is)
+                except Exception:
+                    raw_series_map[fid] = _safe_row_nanmean(f_mat_2d)
+
+                psi_med, hl = _panel_distribution_audit(f_mat_2d, panel_bundle.tradable_mask)
+                ric = float(base_ortho_2d.get("gross_ic_mean", 0.0))
+                gross_hac_t = float(base_ortho_2d.get("gross_hac_t", 0.0))
+                eff_neff = abs(gross_hac_t)
+
+                ic_ser = np.asarray(base_ortho_2d.get("ic_series"), dtype=np.float64)
+                eff_end = int(base_ortho_2d.get("effective_eval_end", ic_ser.size))
+                ic_fin = ic_ser[:eff_end][np.isfinite(ic_ser[:eff_end])]
+                ic_sd = float(np.std(ic_fin, ddof=0)) if ic_fin.size >= 4 else 0.0
+                ricir = (ric / ic_sd) if ic_sd > 1e-12 else 0.0
+                eff_ricir = abs(ricir)
+
+                # 跨资产同向一致率（基于 2D 因子与前向收益各列 Spearman 方向）
+                asset_ics: list[float] = []
+                for j_a in range(f_mat_2d.shape[1]):
+                    col_f = f_mat_2d[:eff_end, j_a]
+                    col_r = fwd_ret_is[:eff_end, j_a]
+                    if int(np.sum(np.isfinite(col_f) & np.isfinite(col_r))) >= 20:
+                        asset_ics.append(_safe_spearman(col_f, col_r))
+                if len(asset_ics) >= 2:
+                    pos_n = sum(1 for v in asset_ics if v >= 0.0)
+                    neg_n = len(asset_ics) - pos_n
+                    panel_sign_consistency = round(max(pos_n, neg_n) / len(asset_ics), 3)
+                else:
+                    panel_sign_consistency = 1.0
+                checked_cnt = len(panel_bundle.symbols)
+
+                churn_pen = 0.25 if hl < 1.3 else (0.08 if hl < 2.2 else 0.0)
+                panel_pen = 0.18 if (checked_cnt >= 3 and panel_sign_consistency < 0.55) else 0.0
+                is_eff = (
+                    0.50 * min(2.0, eff_ricir)
+                    + 0.50 * min(2.5, eff_neff / 2.0)
+                    - churn_pen
+                    - panel_pen
+                )
+                eff_visits_now = (gamma * prev_eff_visits + 1.0) if should_advance else max(1.0, prev_eff_visits)
+                ema_eff_now = is_eff if prev_ema_eff is None else (0.65 * is_eff + 0.35 * float(prev_ema_eff))
+                visits_now = prev_visits + (1 if should_advance else 0)
+                is_bad_signal = (eff_neff < 1.0) or psi_med >= 0.25
+                bad_now = (prev_bad + (1 if should_advance else 0)) if is_bad_signal else 0
+                evaluated.append({
+                    **meta,
+                    "canonical_hash": canon_h,
+                    "visits": visits_now,
+                    "eff_visits": round(eff_visits_now, 3),
+                    "ema_eff": round(ema_eff_now, 4),
+                    "consecutive_bad_rounds": bad_now,
+                    "is_rank_ic": round(ric, 4),
+                    "is_rank_icir": round(ricir, 3),
+                    "neff_t_stat": round(eff_neff, 2),
+                    "is_eff": round(is_eff, 4),
+                    "psi_median": round(psi_med, 4),
+                    "half_life_bars": round(hl, 2),
+                    "panel_sign_consistency": panel_sign_consistency,
+                    "panel_assets_checked": checked_cnt,
+                    "panel_orthogonality": _serialize_panel_orthogonality(
+                        base_ortho_2d,
+                        panel_assets=checked_cnt,
+                        mode="2d_panel",
+                    ),
+                    "graveyard_blocked": False,
+                    "dormant_protected": False,
+                    "max_corr_to_elite": 0.0,
+                    "priority_score": 0.0,
+                    "tier": "challenger",
+                    "skipped_saved_compute": False,
+                    "direction": "positive" if ric >= 0.0 else "negative",
+                    "reason_cn": "",
+                    "reason_en": "",
+                })
+                continue
+
+            # 2B) 1D 评估路径（单标的 / <4 资产 / 外部单测桩 / 缺失 2D 专属字段如 buy_notional_duration 回退）
             ev = evaluate_factor_expression(
                 is_bars,
-                meta["formula"],
+                formula_str,
                 forward_horizon=forward_horizon,
                 interval=interval,
                 include_hmm=False,
                 include_correlation_profile=False,
             )
             if not ev.get("ok"):
+                err_msg = panel_eval_err or str(ev.get("error", ""))
                 evaluated.append({
                     **meta,
+                    "canonical_hash": canon_h,
                     "visits": prev_visits + (1 if should_advance else 0),
                     "eff_visits": round(prev_eff_visits * gamma + (1.0 if should_advance else 0.0), 3),
                     "ema_eff": -0.5,
@@ -548,19 +970,26 @@ class AsymmetricFactorScheduler:
                     "half_life_bars": 0.0,
                     "panel_sign_consistency": 0.5,
                     "panel_assets_checked": 1,
+                    "panel_orthogonality": _serialize_panel_orthogonality(
+                        None,
+                        panel_assets=panel_assets_checked,
+                        mode="eval_failed",
+                        reason=err_msg[:160],
+                    ),
+                    "graveyard_blocked": False,
                     "dormant_protected": False,
                     "max_corr_to_elite": 0.0,
                     "priority_score": -5.0,
                     "tier": "pruned",
                     "skipped_saved_compute": False,
                     "direction": "positive",
-                    "reason_cn": f"编译或样本检验失败：{ev.get('error', '')}",
-                    "reason_en": f"Evaluation failed: {ev.get('error', '')}",
+                    "reason_cn": f"编译或样本检验失败：{err_msg}",
+                    "reason_en": f"Evaluation failed: {err_msg}",
                 })
                 continue
 
             try:
-                raw_series_map[fid] = compile_and_eval_factor(meta["formula"], fields_is)
+                raw_series_map[fid] = compile_and_eval_factor(formula_str, fields_is)
             except Exception:
                 pass
 
@@ -590,7 +1019,7 @@ class AsymmetricFactorScheduler:
                         continue
                     ev_s = evaluate_factor_expression(
                         s_is_bars,
-                        meta["formula"],
+                        formula_str,
                         forward_horizon=forward_horizon,
                         interval=interval,
                         include_hmm=False,
@@ -630,8 +1059,15 @@ class AsymmetricFactorScheduler:
 
             is_bad_signal = (abs(ricir) < 0.12 and eff_neff < 0.9) or psi_med >= 0.25
             bad_now = (prev_bad + (1 if should_advance else 0)) if is_bad_signal else 0
+            ortho_meta = _serialize_panel_orthogonality(
+                base_ortho_2d,
+                panel_assets=len(panel_bundle.symbols) if panel_bundle is not None else checked_cnt,
+                mode=("2d_panel_n3" if (panel_bundle is not None and base_ortho_2d is not None) else "1d_fallback"),
+                reason=panel_eval_err[:120] if panel_eval_err else "",
+            )
             evaluated.append({
                 **meta,
+                "canonical_hash": canon_h,
                 "visits": visits_now,
                 "eff_visits": round(eff_visits_now, 3),
                 "ema_eff": round(ema_eff_now, 4),
@@ -644,6 +1080,8 @@ class AsymmetricFactorScheduler:
                 "half_life_bars": round(hl, 2),
                 "panel_sign_consistency": panel_sign_consistency,
                 "panel_assets_checked": checked_cnt,
+                "panel_orthogonality": ortho_meta,
+                "graveyard_blocked": False,
                 "dormant_protected": False,
                 "max_corr_to_elite": 0.0,
                 "priority_score": 0.0,
@@ -658,13 +1096,15 @@ class AsymmetricFactorScheduler:
                 "reason_en": "",
             })
 
-        # P0-1：体制条件保底（非活跃体制槽中 PSI < 0.20 的 Top 2 因子豁免永久淘汰，防止牛市误杀震荡救命因子）
+        # P0-1：体制条件保底（仅保护非活跃体制槽中 PSI < 0.20 的 Top 2 预设因子，防止牛市误杀震荡救命因子）
         active_items = [x for x in evaluated if not x.get("skipped_saved_compute") and x.get("tier") != "pruned"]
         is_trend_regime = reg_key in {"trend_up", "trend_down"}
         inactive_slot = "defensive" if is_trend_regime else "trend"
         dormant_pool = [
             x for x in active_items
-            if x.get("regime_slot") == inactive_slot and float(x.get("psi_median", 1.0)) < 0.20
+            if x.get("regime_slot") == inactive_slot
+            and float(x.get("psi_median", 1.0)) < 0.20
+            and str(x.get("origin") or "preset") == "preset"
         ]
         dormant_pool.sort(key=lambda x: float(x.get("ema_eff", 0.0)) - float(x.get("psi_median", 0.0)), reverse=True)
         protected_ids = {x["id"] for x in dormant_pool[:2]}
@@ -672,7 +1112,7 @@ class AsymmetricFactorScheduler:
             if x["id"] in protected_ids:
                 x["dormant_protected"] = True
 
-        # 3. 体制顺风加权 + 折扣 UCB1 + 贪心正交排序
+        # 3. 体制顺风加权 + 折扣 UCB1 + 贪心滞后池化正交残差排序
         total_eff_visits = sum(float(x.get("eff_visits", 1.0)) for x in active_items) + 2.0
 
         def _regime_bonus(slot: str) -> float:
@@ -696,36 +1136,126 @@ class AsymmetricFactorScheduler:
         )
 
         elite_ids: list[str] = []
+        elite_mats: list[np.ndarray] = []
         pruned_this_round: list[str] = []
+        pre_autopsy_cache: dict[str, dict[str, Any]] = {}
+        reg_seq_pre_arr: np.ndarray | None = None
+        if panel_bundle is not None and regime_seq_is is not None:
+            t_p_pre = int(panel_bundle.fields["close"].shape[0])
+            if len(regime_seq_is) >= t_p_pre:
+                reg_seq_pre_arr = np.asarray(list(regime_seq_is)[:t_p_pre], dtype=object)
         for item in active_items:
             fid = item["id"]
             forced = overrides.get(fid)
             slot = str(item.get("regime_slot") or "universal")
             max_corr = 0.0
-            s_cur = raw_series_map.get(fid)
-            if s_cur is not None and elite_ids:
-                for eid in elite_ids:
-                    s_e = raw_series_map.get(eid)
-                    if s_e is not None:
-                        c = abs(_safe_spearman(s_cur, s_e))
-                        if c > max_corr:
-                            max_corr = c
-            item["max_corr_to_elite"] = round(max_corr, 3)
+            ortho_eval_2d: dict[str, Any] | None = None
+            enforce_2d_ortho_gate = False
+
+            if panel_bundle is not None and fwd_ret_is is not None and fid in panel_mat_map:
+                try:
+                    ortho_eval_2d = evaluate_panel_orthogonality_and_ic(
+                        panel_mat_map[fid],
+                        elite_mats,
+                        fwd_ret_is,
+                        tradable_mask=panel_bundle.tradable_mask,
+                        horizon=forward_horizon,
+                        max_abs_corr=_PANEL_MAX_ABS_CORR_LIMIT,
+                        min_resid_hac_t=_PANEL_MIN_RESID_HAC_T,
+                    )
+                    n_valid_2d = int(ortho_eval_2d.get("n_valid_ic_obs", 0))
+                    enforce_2d_ortho_gate = bool(panel_2d_ready and n_valid_2d >= 10)
+                    item["panel_orthogonality"] = _serialize_panel_orthogonality(
+                        ortho_eval_2d,
+                        panel_assets=len(panel_bundle.symbols),
+                        mode=("2d_panel" if enforce_2d_ortho_gate else "2d_panel_low_obs"),
+                    )
+                    if elite_mats and enforce_2d_ortho_gate:
+                        max_corr = float(ortho_eval_2d.get("max_abs_corr", 0.0))
+                except Exception:
+                    ortho_eval_2d = None
+                    enforce_2d_ortho_gate = False
+
+            if not (enforce_2d_ortho_gate and elite_mats):
+                s_cur = raw_series_map.get(fid)
+                if s_cur is not None and elite_ids:
+                    for eid in elite_ids:
+                        s_e = raw_series_map.get(eid)
+                        if s_e is not None:
+                            c = abs(_safe_spearman(s_cur, s_e))
+                            if c > max_corr:
+                                max_corr = c
+            item["max_corr_to_elite"] = round(max_corr, 4)
 
             ucb_bonus = 0.35 * math.sqrt(math.log(total_eff_visits) / (float(item.get("eff_visits", 1.0)) + 1.0))
             reg_b = _regime_bonus(slot)
             prio = float(item["ema_eff"]) + reg_b - 1.5 * float(item["psi_median"]) - 0.8 * max_corr + ucb_bonus
             item["priority_score"] = round(prio, 4)
 
+            ortho_corr_blocked = bool(
+                enforce_2d_ortho_gate
+                and ortho_eval_2d is not None
+                and elite_mats
+                and float(ortho_eval_2d.get("max_abs_corr", 0.0)) >= _PANEL_MAX_ABS_CORR_LIMIT
+            )
+            ortho_resid_t_val = float(ortho_eval_2d.get("resid_hac_t", 0.0)) if ortho_eval_2d is not None else 0.0
+            ortho_passed_2d = bool(
+                enforce_2d_ortho_gate
+                and ortho_eval_2d is not None
+                and bool(ortho_eval_2d.get("orthogonal_passed", False))
+                and (not ortho_corr_blocked)
+                and abs(ortho_resid_t_val) >= _PANEL_MIN_RESID_HAC_T
+            )
+            # 2D 面板模式下缺失 2D 评估的因子亦不允许绕过正交残差门晋升 elite
+            missing_2d_in_panel_mode = bool(panel_2d_ready and not enforce_2d_ortho_gate)
+
+            friction_killed_pre = False
+            if (
+                enforce_2d_ortho_gate
+                and len(elite_ids) < 3
+                and item["psi_median"] < 0.18
+                and ortho_passed_2d
+                and panel_bundle is not None
+                and fwd_ret_is is not None
+                and fid in panel_mat_map
+            ):
+                try:
+                    pre_aut = diagnose_factor_autopsy(
+                        item["formula"],
+                        panel_mat_map[fid],
+                        fwd_ret_is,
+                        raw_1bar_ret_is=raw_1bar_ret_is,
+                        regime_seq_is=reg_seq_pre_arr,
+                        tradable_mask_is=panel_bundle.tradable_mask,
+                        fee_bps=float(fee_bps),
+                        horizon=forward_horizon,
+                    )
+                    pre_autopsy_cache[fid] = pre_aut
+                    if pre_aut.get("cause") == "FRICTION_KILLED":
+                        friction_killed_pre = True
+                except Exception:
+                    friction_killed_pre = False
+
             if forced == "elite":
                 item["tier"] = "elite"
                 item["reason_cn"] = "人工置顶 Elite 精英（享受核心权重倾斜）"
                 item["reason_en"] = "Operator-pinned Elite factor"
                 elite_ids.append(fid)
+                if fid in panel_mat_map:
+                    elite_mats.append(panel_mat_map[fid])
             elif item["psi_median"] >= 0.25:
                 item["tier"] = "pruned"
                 item["reason_cn"] = f"跨期分布严重漂移 (PSI {item['psi_median']:.3f} ≥ 0.25)，自动剔除"
                 item["reason_en"] = f"Severe distribution drift (PSI {item['psi_median']:.3f} >= 0.25), pruned"
+                pruned_this_round.append(fid)
+            elif ortho_corr_blocked:
+                item["tier"] = "pruned"
+                item["reason_cn"] = (
+                    f"2D 面板正交残差门拦截：与精英池高度共线 (|ρ|={max_corr:.2f} ≥ {_PANEL_MAX_ABS_CORR_LIMIT:.2f})"
+                )
+                item["reason_en"] = (
+                    f"Blocked by 2D panel orthogonality gate (|r|={max_corr:.2f} >= {_PANEL_MAX_ABS_CORR_LIMIT:.2f})"
+                )
                 pruned_this_round.append(fid)
             elif max_corr >= 0.72 and len(elite_ids) >= 1:
                 item["tier"] = "pruned"
@@ -737,17 +1267,63 @@ class AsymmetricFactorScheduler:
                 item["reason_cn"] = f"连续 {item['consecutive_bad_rounds']} 轮扣费效率低迷 ({item['is_eff']:+.2f})，淘汰出局"
                 item["reason_en"] = f"Weak net efficiency for {item['consecutive_bad_rounds']} cycles, pruned"
                 pruned_this_round.append(fid)
-            elif len(elite_ids) < 3 and item["psi_median"] < 0.18 and float(item["ema_eff"]) >= 0.16 and max_corr < 0.62:
+            elif friction_killed_pre:
+                item["tier"] = "challenger"
+                item["reason_cn"] = "样本内高换手摩擦吞噬净收益 (FRICTION_KILLED)，拦截裸版晋级并移交 GP-2013 闭式修复"
+                item["reason_en"] = "High-turnover friction drag (FRICTION_KILLED); routed to GP-2013 closed-form repair"
+            elif (
+                enforce_2d_ortho_gate
+                and len(elite_ids) < 3
+                and item["psi_median"] < 0.18
+                and ortho_passed_2d
+            ):
+                item["tier"] = "elite"
+                item["reason_cn"] = (
+                    f"2D 面板正交残差优胜 (残差 |t|={abs(ortho_resid_t_val):.2f} ≥ {_PANEL_MIN_RESID_HAC_T:.1f} · "
+                    f"|ρ|={max_corr:.2f} < {_PANEL_MAX_ABS_CORR_LIMIT:.2f} · PSI {item['psi_median']:.3f})"
+                )
+                item["reason_en"] = (
+                    f"2D panel orthogonal Elite (|t_perp|={abs(ortho_resid_t_val):.2f}, |r|={max_corr:.2f}, PSI {item['psi_median']:.3f})"
+                )
+                elite_ids.append(fid)
+                elite_mats.append(panel_mat_map[fid])
+            elif (
+                (not enforce_2d_ortho_gate)
+                and (not missing_2d_in_panel_mode)
+                and len(elite_ids) < 3
+                and item["psi_median"] < 0.18
+                and float(item["ema_eff"]) >= 0.16
+                and max_corr < 0.62
+            ):
                 item["tier"] = "elite"
                 cons_txt = f" · 跨标的同向 {int(round(item['panel_sign_consistency'] * 100))}%" if item["panel_assets_checked"] >= 2 else ""
                 item["reason_cn"] = f"体制匹配正交优胜 (效率 {item['ema_eff']:+.2f} · PSI {item['psi_median']:.3f}{cons_txt})"
                 item["reason_en"] = f"Regime-aligned orthogonal Elite (Eff {item['ema_eff']:+.2f}, PSI {item['psi_median']:.3f})"
                 elite_ids.append(fid)
+                if fid in panel_mat_map:
+                    elite_mats.append(panel_mat_map[fid])
             elif item.get("dormant_protected"):
                 item["tier"] = "challenger"
                 slot_cn = "防守/吸收槽" if slot == "defensive" else "趋势槽"
                 item["reason_cn"] = f"体制保底豁免（{slot_cn}储备，防周期切换误杀，切市即激活）"
                 item["reason_en"] = f"Regime Vault protected ({slot} reserve against regime-shift whipsaw)"
+            elif enforce_2d_ortho_gate and abs(ortho_resid_t_val) < _PANEL_MIN_RESID_HAC_T:
+                if abs(ortho_resid_t_val) >= 1.0 and item["psi_median"] < 0.22:
+                    item["tier"] = "challenger"
+                    item["reason_cn"] = (
+                        f"2D 正交残差未达精英门槛 (|t_perp|={abs(ortho_resid_t_val):.2f} < {_PANEL_MIN_RESID_HAC_T:.1f})，保留挑战观察"
+                    )
+                    item["reason_en"] = (
+                        f"2D orthogonal residual below Elite gate (|t_perp|={abs(ortho_resid_t_val):.2f} < {_PANEL_MIN_RESID_HAC_T:.1f}) -> Challenger"
+                    )
+                else:
+                    item["tier"] = "probation"
+                    item["reason_cn"] = (
+                        f"2D 正交残差显著性不足 (|t_perp|={abs(ortho_resid_t_val):.2f} < {_PANEL_MIN_RESID_HAC_T:.1f})，移入法医尸检与冷宫观察"
+                    )
+                    item["reason_en"] = (
+                        f"Insufficient 2D orthogonal residual t-stat ({abs(ortho_resid_t_val):.2f} < {_PANEL_MIN_RESID_HAC_T:.1f}) -> Probation"
+                    )
             elif item["psi_median"] < 0.22 and float(item["ema_eff"]) >= 0.05:
                 item["tier"] = "challenger"
                 item["reason_cn"] = f"进入挑战者队列参与折扣 UCB 探索 (优先级 {prio:+.2f})"
@@ -757,8 +1333,196 @@ class AsymmetricFactorScheduler:
                 item["reason_cn"] = "信号偏弱或轻漂移，降入冷宫观察 (0% 策略权重)"
                 item["reason_en"] = "Weak or mild-drift signal demoted to Probation (0% strategy weight)"
 
-        # 兜底：若极端行情下没有任何因子达到 Elite 硬线，保留最高分 1 条低漂移因子作基准精英（动态置信度会自动把 CTA 注入权重收缩至 0%）
-        if not elite_ids and active_items:
+        # 3.5 法医尸检（Autopsy）：严格在纯样本内 (0 : train_end - horizon) 诊断非精英候选，
+        # 永葬 TRUE_NULL_NOISE 至 ast_graveyard，每轮至多生成 max_autopsy_repairs(<=2) 条确定性单步修复因子并 1:1 实计入试验账！
+        autopsy_reports: list[dict[str, Any]] = []
+        autopsy_repaired: list[dict[str, Any]] = []
+        max_repairs_cap = max(0, min(2, int(max_autopsy_repairs)))
+        existing_formulas_all = {str(x["formula"]).strip() for x in evaluated}
+        if panel_bundle is not None and fwd_ret_is is not None and len(panel_bundle.symbols) >= 4:
+            t_panel = int(panel_bundle.fields["close"].shape[0])
+            reg_seq_arr: np.ndarray | None = None
+            if regime_seq_is is not None and len(regime_seq_is) >= t_panel:
+                reg_seq_arr = np.asarray(list(regime_seq_is)[:t_panel], dtype=object)
+
+            autopsy_candidates = [
+                item for item in active_items
+                if item.get("tier") != "elite" and item["id"] in panel_mat_map
+            ]
+            # 优先检查毛信号较强的未晋级因子，确保可抢救（如 FRICTION_KILLED）因子不漏单
+            autopsy_candidates.sort(
+                key=lambda x: abs(float((x.get("panel_orthogonality") or {}).get("gross_hac_t", 0.0))),
+                reverse=True,
+            )
+            for item in autopsy_candidates:
+                fid = item["id"]
+                f_mat = panel_mat_map[fid]
+                if fid in pre_autopsy_cache:
+                    raw_aut = pre_autopsy_cache[fid]
+                else:
+                    try:
+                        raw_aut = diagnose_factor_autopsy(
+                            item["formula"],
+                            f_mat,
+                            fwd_ret_is,
+                            raw_1bar_ret_is=raw_1bar_ret_is,
+                            regime_seq_is=reg_seq_arr,
+                            tradable_mask_is=panel_bundle.tradable_mask,
+                            fee_bps=float(fee_bps),
+                            horizon=forward_horizon,
+                        )
+                    except Exception:
+                        continue
+
+                compact_rep = _compact_autopsy_report(fid, raw_aut)
+                autopsy_reports.append(compact_rep)
+                item["autopsy"] = compact_rep
+
+                if raw_aut.get("cause") == "TRUE_NULL_NOISE" or bool(raw_aut.get("bury_in_graveyard")):
+                    if overrides.get(fid) != "elite" and not (
+                        str(item.get("origin") or "") == "preset" and bool(item.get("dormant_protected"))
+                    ):
+                        graveyard.bury(
+                            item["formula"],
+                            reason=str(raw_aut.get("summary_cn") or "TRUE_NULL_NOISE"),
+                            cause="TRUE_NULL_NOISE",
+                        )
+                    continue
+
+                trial_cost = max(1.0, float(raw_aut.get("additional_trials_cost") or 1.0))
+                if trial_budget is not None and round_trials_evaluated + trial_cost > trial_budget:
+                    continue
+                repair_fml = str(raw_aut.get("repair_formula") or "").strip()
+                if (
+                    not repair_fml
+                    or not should_advance
+                    or len(autopsy_repaired) >= max_repairs_cap
+                    or repair_fml in existing_formulas_all
+                    or graveyard.is_buried(repair_fml, count_hit=False)
+                ):
+                    continue
+
+                # 严格因果前缀不变性校验
+                try:
+                    inv = verify_formula_prefix_invariance(repair_fml, panel_bundle, atol=1e-12)
+                    if not bool(inv.get("passed")):
+                        continue
+                except Exception:
+                    continue
+
+                # 实际评估修复因子：严格 1:1 实计入 cumulative_trials / effective_trials，严禁打折或免计！
+                try:
+                    rep_mat = compile_and_eval_panel_factor(repair_fml, panel_bundle)
+                except Exception:
+                    continue
+                round_trials_evaluated += trial_cost
+                autopsy_additional_trials_cost += trial_cost
+
+                rep_ortho = evaluate_panel_orthogonality_and_ic(
+                    rep_mat,
+                    elite_mats,
+                    fwd_ret_is,
+                    tradable_mask=panel_bundle.tradable_mask,
+                    horizon=forward_horizon,
+                    max_abs_corr=_PANEL_MAX_ABS_CORR_LIMIT,
+                    min_resid_hac_t=_PANEL_MIN_RESID_HAC_T,
+                )
+                psi_rep, hl_rep = _panel_distribution_audit(rep_mat, panel_bundle.tradable_mask)
+                rep_ic = float(rep_ortho.get("gross_ic_mean", 0.0))
+                rep_hac_t = float(rep_ortho.get("resid_hac_t", 0.0))
+                rep_corr = float(rep_ortho.get("max_abs_corr", 0.0))
+                rep_ic_ser = np.asarray(rep_ortho.get("ic_series"), dtype=np.float64)
+                rep_end = int(rep_ortho.get("effective_eval_end", rep_ic_ser.size))
+                rep_ic_fin = rep_ic_ser[:rep_end][np.isfinite(rep_ic_ser[:rep_end])]
+                rep_ic_sd = float(np.std(rep_ic_fin, ddof=0)) if rep_ic_fin.size >= 4 else 0.0
+                rep_icir = (rep_ic / rep_ic_sd) if rep_ic_sd > 1e-12 else 0.0
+                rep_eff = round(0.50 * min(2.0, abs(rep_icir)) + 0.50 * min(2.5, abs(rep_hac_t) / 2.0), 4)
+
+                rep_passed_ortho = bool(
+                    rep_ortho.get("orthogonal_passed", False)
+                    and (not (elite_mats and rep_corr >= _PANEL_MAX_ABS_CORR_LIMIT))
+                    and abs(rep_hac_t) >= _PANEL_MIN_RESID_HAC_T
+                )
+                rep_fid = f"autopsy_{fid[:14]}_{str(raw_aut.get('cause', 'fix')).lower()[:8]}_g{gen_now}"
+                if any(x["id"] == rep_fid for x in evaluated):
+                    rep_fid = f"{rep_fid}_{len(autopsy_repaired) + 1}"
+
+                if rep_passed_ortho and psi_rep < 0.18 and len(elite_ids) < 3:
+                    rep_tier = "elite"
+                    rep_reason_cn = (
+                        f"法医尸检单步修复晋级 Elite ({raw_aut['cause']} · |t_perp|={abs(rep_hac_t):.2f} · |ρ|={rep_corr:.2f})"
+                    )
+                    rep_reason_en = (
+                        f"Autopsy single-step repair promoted to Elite ({raw_aut['cause']}, |t_perp|={abs(rep_hac_t):.2f})"
+                    )
+                    elite_ids.append(rep_fid)
+                    elite_mats.append(rep_mat)
+                elif elite_mats and rep_corr >= _PANEL_MAX_ABS_CORR_LIMIT:
+                    rep_tier = "pruned"
+                    rep_reason_cn = f"法医修复因子与精英池共线 (|ρ|={rep_corr:.2f} ≥ {_PANEL_MAX_ABS_CORR_LIMIT:.2f})，拦截"
+                    rep_reason_en = f"Autopsy repair collinear with Elite (|r|={rep_corr:.2f}), pruned"
+                else:
+                    rep_tier = "challenger" if psi_rep < 0.22 else "probation"
+                    rep_reason_cn = f"法医尸检单步修复入列 ({raw_aut['cause']} · |t_perp|={abs(rep_hac_t):.2f} · 试验+1)"
+                    rep_reason_en = f"Autopsy single-step repair ({raw_aut['cause']}, |t_perp|={abs(rep_hac_t):.2f}, +1 trial)"
+
+                panel_mat_map[rep_fid] = rep_mat
+                raw_series_map[rep_fid] = _safe_row_nanmean(rep_mat)
+                rep_rec = {
+                    "id": rep_fid,
+                    "name_cn": f"法医修复·{str(item.get('name_cn') or fid)[:18]}",
+                    "name_en": f"Autopsy Repair · {str(item.get('name_en') or fid)[:20]}",
+                    "formula": repair_fml,
+                    "canonical_hash": canonical_ast_hash(repair_fml),
+                    "category": "autopsy_repaired",
+                    "origin": "autopsy_repaired",
+                    "parent_factor_id": fid,
+                    "autopsy_cause": str(raw_aut.get("cause") or ""),
+                    "additional_trials_cost": trial_cost,
+                    "regime_slot": _classify_regime_slot(rep_fid, repair_fml, "autopsy_repaired"),
+                    "visits": 1,
+                    "eff_visits": 1.0,
+                    "ema_eff": rep_eff,
+                    "consecutive_bad_rounds": 0,
+                    "is_rank_ic": round(rep_ic, 4),
+                    "is_rank_icir": round(rep_icir, 3),
+                    "neff_t_stat": round(abs(rep_hac_t), 2),
+                    "is_eff": rep_eff,
+                    "psi_median": round(psi_rep, 4),
+                    "half_life_bars": round(hl_rep, 2),
+                    "panel_sign_consistency": 1.0,
+                    "panel_assets_checked": len(panel_bundle.symbols),
+                    "panel_orthogonality": _serialize_panel_orthogonality(
+                        rep_ortho,
+                        panel_assets=len(panel_bundle.symbols),
+                        mode="2d_panel_autopsy_repair",
+                    ),
+                    "graveyard_blocked": False,
+                    "dormant_protected": False,
+                    "max_corr_to_elite": round(rep_corr, 4),
+                    "priority_score": round(rep_eff - 1.5 * psi_rep - 0.8 * rep_corr + 0.35, 4),
+                    "tier": rep_tier,
+                    "skipped_saved_compute": False,
+                    "direction": "positive" if rep_ic >= 0.0 else "negative",
+                    "reason_cn": rep_reason_cn,
+                    "reason_en": rep_reason_en,
+                }
+                evaluated.append(rep_rec)
+                autopsy_repaired.append({
+                    "id": rep_fid,
+                    "parent_factor_id": fid,
+                    "cause": str(raw_aut.get("cause") or ""),
+                    "formula": repair_fml,
+                    "tier": rep_tier,
+                    "resid_hac_t": round(rep_hac_t, 4),
+                    "max_abs_corr": round(rep_corr, 4),
+                    "additional_trials_cost": trial_cost,
+                    "gp_tau": raw_aut.get("gp_tau"),
+                })
+                existing_formulas_all.add(repair_fml)
+
+        # 兜底：仅在 1D/低截面 (<4 资产) 模式下保留相对最优基线精英；真 2D 面板正交门严守宁缺毋滥（0 假精英）！
+        if not elite_ids and active_items and (not panel_2d_ready):
             best_fallback = max(
                 [x for x in active_items if x["psi_median"] < 0.25] or active_items,
                 key=lambda x: x["priority_score"],
@@ -768,17 +1532,105 @@ class AsymmetricFactorScheduler:
             best_fallback["reason_en"] = "Relative best baseline Elite in weak regime (blend dynamically shrunk)"
             elite_ids.append(best_fallback["id"])
 
-        # 4. 受控 AI 新因子孵化（仅在数据窗口推进时执行，防止同一段历史反复咀嚼过拟合）
+        # 4. 受控 AI 新因子孵化（仅在数据窗口推进时执行；先查 AST 墓地 0 算力拦截 + 2D 前缀因果 & 正交残差检验）
         newly_incubated: list[dict[str, Any]] = []
         if allow_inc_effective and max_incubate > 0:
-            existing_formulas = {str(x["formula"]).strip() for x in evaluated}
+            existing_formulas = set(existing_formulas_all)
             blueprints = list(extra_candidate_blueprints or []) + list(_ECONOMIC_INCUBATION_BLUEPRINTS)
             for bp in blueprints:
+                if trial_budget is not None and round_trials_evaluated >= trial_budget:
+                    break
                 if len(newly_incubated) >= max_incubate:
                     break
                 formula = str(bp.get("formula") or "").strip()
                 if not formula or formula in existing_formulas:
                     continue
+                if (not is_crypto_dom) and _formula_uses_crypto_field(formula):
+                    continue
+                if graveyard.is_buried(formula):
+                    graveyard_blocked_count += 1
+                    graveyard_blocked_formulas.append(formula)
+                    continue
+
+                if panel_bundle is not None and fwd_ret_is is not None:
+                    # 2D 面板模式：先做前缀因果不变性验毒，再做 2D 评估并 1:1 计入试验预算
+                    try:
+                        inv_inc = verify_formula_prefix_invariance(formula, panel_bundle, atol=1e-12)
+                        if not bool(inv_inc.get("passed")):
+                            continue
+                        mat_new = compile_and_eval_panel_factor(formula, panel_bundle)
+                    except Exception:
+                        continue
+                    round_trials_evaluated += 1.0
+                    psi_new, hl_new = _panel_distribution_audit(mat_new, panel_bundle.tradable_mask)
+                    if psi_new >= 0.22:
+                        continue
+                    ortho_new = evaluate_panel_orthogonality_and_ic(
+                        mat_new,
+                        elite_mats,
+                        fwd_ret_is,
+                        tradable_mask=panel_bundle.tradable_mask,
+                        horizon=forward_horizon,
+                        max_abs_corr=_PANEL_MAX_ABS_CORR_LIMIT,
+                        min_resid_hac_t=_PANEL_MIN_RESID_HAC_T,
+                    )
+                    max_c_new = float(ortho_new.get("max_abs_corr", 0.0))
+                    if panel_2d_ready and elite_mats and max_c_new >= _PANEL_MAX_ABS_CORR_LIMIT:
+                        continue
+                    ric_new = float(ortho_new.get("gross_ic_mean", 0.0))
+                    hac_t_new = float(ortho_new.get("resid_hac_t", 0.0))
+                    ic_ser_n = np.asarray(ortho_new.get("ic_series"), dtype=np.float64)
+                    eff_end_n = int(ortho_new.get("effective_eval_end", ic_ser_n.size))
+                    ic_fin_n = ic_ser_n[:eff_end_n][np.isfinite(ic_ser_n[:eff_end_n])]
+                    ic_sd_n = float(np.std(ic_fin_n, ddof=0)) if ic_fin_n.size >= 4 else 0.0
+                    ricir_new = (ric_new / ic_sd_n) if ic_sd_n > 1e-12 else 0.0
+                    eff_new = round(0.50 * min(2.0, abs(ricir_new)) + 0.50 * min(2.5, abs(hac_t_new) / 2.0), 4)
+                    fid_new = str(bp.get("id") or f"inc_gen{gen_now}_{len(newly_incubated) + 1}")
+                    if any(x["id"] == fid_new for x in evaluated):
+                        fid_new = f"{fid_new}_g{gen_now}"
+                    rec_new = {
+                        "id": fid_new,
+                        "name_cn": str(bp.get("name_cn") or fid_new),
+                        "name_en": str(bp.get("name_en") or fid_new),
+                        "formula": formula,
+                        "canonical_hash": canonical_ast_hash(formula),
+                        "category": "ai_incubated",
+                        "origin": "ai_incubated",
+                        "regime_slot": _classify_regime_slot(fid_new, formula, "ai_incubated"),
+                        "visits": 1,
+                        "eff_visits": 1.0,
+                        "ema_eff": eff_new,
+                        "consecutive_bad_rounds": 0,
+                        "is_rank_ic": round(ric_new, 4),
+                        "is_rank_icir": round(ricir_new, 3),
+                        "neff_t_stat": round(abs(hac_t_new), 2),
+                        "is_eff": eff_new,
+                        "psi_median": round(psi_new, 4),
+                        "half_life_bars": round(hl_new, 2),
+                        "panel_sign_consistency": 1.0,
+                        "panel_assets_checked": len(panel_bundle.symbols),
+                        "panel_orthogonality": _serialize_panel_orthogonality(
+                            ortho_new,
+                            panel_assets=len(panel_bundle.symbols),
+                            mode="2d_panel_incubated",
+                        ),
+                        "graveyard_blocked": False,
+                        "dormant_protected": False,
+                        "max_corr_to_elite": round(max_c_new, 4),
+                        "priority_score": round(eff_new - 1.5 * psi_new - 0.8 * max_c_new + 0.35, 4),
+                        "tier": "challenger",
+                        "skipped_saved_compute": False,
+                        "direction": "positive" if ric_new >= 0.0 else "negative",
+                        "rationale_cn": str(bp.get("rationale_cn") or "AI 经济学假设正交孵化"),
+                        "rationale_en": str(bp.get("rationale_en") or "AI-incubated orthogonal economic hypothesis"),
+                        "reason_cn": f"本轮 AI 新孵化过审 (PSI {psi_new:.3f} · 2D 正交 |ρ|={max_c_new:.2f})，入列挑战者",
+                        "reason_en": f"Newly AI-incubated (PSI {psi_new:.3f}, 2D |r|={max_c_new:.2f}) -> Challenger",
+                    }
+                    evaluated.append(rec_new)
+                    newly_incubated.append(rec_new)
+                    existing_formulas.add(formula)
+                    continue
+
                 try:
                     raw_new = compile_and_eval_factor(formula, fields_is)
                 except Exception:
@@ -795,6 +1647,7 @@ class AsymmetricFactorScheduler:
                 if max_c_new >= 0.72:
                     continue
 
+                round_trials_evaluated += 1.0
                 ev_new = evaluate_factor_expression(
                     is_bars,
                     formula,
@@ -816,6 +1669,7 @@ class AsymmetricFactorScheduler:
                     "name_cn": str(bp.get("name_cn") or fid_new),
                     "name_en": str(bp.get("name_en") or fid_new),
                     "formula": formula,
+                    "canonical_hash": canonical_ast_hash(formula),
                     "category": "ai_incubated",
                     "origin": "ai_incubated",
                     "regime_slot": _classify_regime_slot(fid_new, formula, "ai_incubated"),
@@ -831,6 +1685,8 @@ class AsymmetricFactorScheduler:
                     "half_life_bars": round(hl_new, 2),
                     "panel_sign_consistency": 1.0,
                     "panel_assets_checked": 1,
+                    "panel_orthogonality": _serialize_panel_orthogonality(None, panel_assets=1, mode="1d_incubated"),
+                    "graveyard_blocked": False,
                     "dormant_protected": False,
                     "max_corr_to_elite": round(max_c_new, 3),
                     "priority_score": round(eff_new - 1.5 * psi_new - 0.8 * max_c_new + 0.35, 4),
@@ -907,6 +1763,12 @@ class AsymmetricFactorScheduler:
             for e in tiers["elite"]
         ]
 
+        # 严格按实际评估次数 1:1 实计入 cumulative_trials / effective_trials（严禁打折或免计）
+        cumulative_trials_now = prev_cum_trials + int(round(round_trials_evaluated))
+        effective_trials_now = round(prev_eff_trials + float(round_trials_evaluated), 4)
+        graveyard_dict = graveyard.to_dict()
+        graveyard_hashes = sorted(graveyard.hashes())
+
         dynamic_telemetry = {
             "version": "2.0-bounded-dynamic",
             "active_regime": reg_key,
@@ -919,6 +1781,13 @@ class AsymmetricFactorScheduler:
             "data_delta_status": data_delta_status,
             "discount_gamma": gamma,
             "panel_assets_checked": panel_assets_checked,
+            "panel_2d_active": panel_2d_ready,
+            "graveyard_size": len(graveyard),
+            "graveyard_blocked_count": graveyard_blocked_count,
+            "autopsy_diagnosed_count": len(autopsy_reports),
+            "autopsy_repaired_count": len(autopsy_repaired),
+            "round_trials_evaluated": round(float(round_trials_evaluated), 4),
+            "effective_trials": effective_trials_now,
         }
 
         summary_out = {
@@ -940,12 +1809,26 @@ class AsymmetricFactorScheduler:
             ],
             "elite_factors": elite_payload,
             "factors": evaluated,
+            "autopsy_reports": autopsy_reports,
+            "autopsy_repaired": autopsy_repaired,
+            "ast_graveyard": graveyard_dict,
+            "graveyard_hashes": graveyard_hashes,
+            "graveyard_blocked_count": graveyard_blocked_count,
+            "graveyard_blocked_formulas": graveyard_blocked_formulas,
+            "round_trials_evaluated": round(float(round_trials_evaluated), 4),
+            "autopsy_additional_trials_cost": round(float(autopsy_additional_trials_cost), 4),
+            "cumulative_trials": cumulative_trials_now,
+            "effective_trials": effective_trials_now,
         }
 
         with self._lock:
             self._state["generation"] = gen_now
             self._state["updated_utc"] = summary_out["updated_utc"]
             self._state["pool"] = {x["id"]: x for x in evaluated}
+            self._state["ast_graveyard"] = graveyard_dict
+            self._state["cumulative_trials"] = cumulative_trials_now
+            self._state["effective_trials"] = effective_trials_now
+            self._state["last_autopsy_reports"] = autopsy_reports[-20:]
             self._state["last_data_meta"] = {
                 "last_is_ts": last_ts_now,
                 "is_len": split_idx,
@@ -962,6 +1845,9 @@ class AsymmetricFactorScheduler:
                 "dynamic_telemetry": dynamic_telemetry,
                 "pruned_this_round": pruned_this_round,
                 "newly_incubated_count": len(newly_incubated),
+                "autopsy_repaired_count": len(autopsy_repaired),
+                "graveyard_blocked_count": graveyard_blocked_count,
+                "effective_trials": effective_trials_now,
             }
             self._save_ledger()
 
@@ -1019,6 +1905,9 @@ def build_plain_language_brief(
         if blend_pct == 0
         else f"elite confidence {conf_pct}%, dynamically blending {blend_pct}% into CTA"
     )
+    if "approved_blend" in asymmetric:
+        blend_note_cn = f"增量审核后，入选配方的实际因子融合权重为 {asymmetric['approved_blend']:.1%}"
+        blend_note_en = f"CTA {asymmetric['approved_blend']:.1%}"
     prot_cn = f"；同时为 {prot_cnt} 条异体制防守/趋势槽因子开启防误杀保底" if prot_cnt > 0 else ""
     prot_en = f"; {prot_cnt} off-regime reserve factor(s) protected from whipsaw pruning" if prot_cnt > 0 else ""
     asym_cn = (

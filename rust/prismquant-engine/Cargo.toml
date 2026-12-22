@@ -1,0 +1,46 @@
+[package]
+name = "prismquant-engine"
+version = "0.1.0"
+edition = "2021"
+description = "PrismQuant native hot-path market data engine (HTTP + SSE gateway, Binance WS core)"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "prismquant_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "prismquant-engine"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "query", "json"] }
+serde_json = "1"
+dashmap = "6"
+url = "2"
+# 纯 Rust TLS（ring 后端），Windows 零 OpenSSL / 零 cmake 依赖
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_ProcessStatus",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false

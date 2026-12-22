@@ -1,6 +1,6 @@
-# PrismQuant `v0.35.0` · Lumen OS 1.5 新人从零使用教程 (Beginner's Guide)
+# PrismQuant `v0.40.0` · Lumen OS 2.0 新人从零使用教程 (Beginner's Guide)
 
-> **欢迎使用 PrismQuant `v0.35.0`（PyPI 包名 `prismquant-os`，基于 Lumen OS 1.5）**：这是一套完全运行在你本机电脑上的开源多市场量化研究与交易操作系统，原生支持 **传统美股（Charles Schwab / IBKR）**、**7×24 加密永续合约（Binance / Bybit / OKX）** 以及 **Polymarket 预测市场**。  
+> **欢迎使用 PrismQuant `v0.40.0`（PyPI 包名 `prismquant-os`，基于 Lumen OS 2.0）**：这是一套完全运行在你本机电脑上的开源多市场量化研究与交易操作系统，原生支持 **传统美股（Charles Schwab / IBKR）**、**7×24 加密永续合约（Binance / Bybit / OKX）** 以及 **Polymarket 预测市场**。  
 > 全系统默认运行在 **模拟盘（Paper Mode）**，不触碰真实资金；Web 看板（默认 Android 16 Material You M3 Expressive / 可一键切换 Classic Aurora Glass）与 CLI 均原生支持 **8 种语言零刷新实时切换**（简中 / 繁中 / English / 日本語 / 한국어 / Deutsch / Français / Español），无需付费大模型 API 即可零成本跑通全部核心数学引擎。
 
 ---
@@ -16,7 +16,7 @@
 方式 A（PyPI 快速体验）：
 ```powershell
 pip install prismquant-os
-pquant --version   # 预期输出: pquant 0.35.0
+pquant --version   # 预期输出: pquant 0.40.0
 ```
 
 方式 B（源码开发安装，进入项目根目录，例如 `C:\Projects\PrismQuant`）：
@@ -52,12 +52,12 @@ pquant up --all-markets --port 8770
 - **美股工作区**：`http://127.0.0.1:8770/?venue=schwab`
 - **币安工作区**：`http://127.0.0.1:8770/?venue=binance`
 
-### 3. 认识顶部悬浮导航岛（Lumen OS 1.5）
+### 3. 认识顶部悬浮导航岛（Lumen OS 2.0）
 - **左侧品牌与心跳**：`PrismQuant · Lumen OS` 实时同步状态灯与时钟。
 - **中间核心分区与独立一级风控中心**：
   1. **行情与交易**：实时账户净值、TradingView Lightweight Charts 液态玻璃 K 线主舞台、持仓/成交与引擎控制；
   2. **风控中心（3×2 全对称六层防御）**：跨全市场/美股/加密永续统一渲染 L1–L6 六层纵深风控（加密永续全局杠杆硬上限 `<= 30x`，固定杠杆 `>= 5x` 触发高风险确认弹窗）、敞口矩阵与实时拦截审计流；
-  3. **研究台（Lumen OS 1.5）**：6 步专业量化实验室（Overview / Features / Factor Lab / Fast Backtest / Regime HMM / CTA）、自定义 22px 液态玻璃日期选择器与阻尼弹簧 LLM 调度抽屉；
+  3. **研究台（Lumen OS 2.0）**：6 步专业量化实验室（Overview / Features / Factor Lab / Fast Backtest / Regime HMM / CTA）、自定义 22px 液态玻璃日期选择器与阻尼弹簧 LLM 调度抽屉；
   4. **独立交易**：专业三栏手动下单终端（K 线 `GET /api/terminal/klines` + 订单票据 + L2/L1 盘口与逐笔，支持会话级 1-Click 实盘快单）；
   5. **预测市场**：Polymarket 实时盘口、净优势评估与模拟复盘。
 - **右侧快捷工具区**：
@@ -69,7 +69,7 @@ pquant up --all-markets --port 8770
 
 ---
 
-## 第三步：三大市场 + 独立交易台 + Lumen OS 1.5 快速上手
+## 第三步：三大市场 + 独立交易台 + Lumen OS 2.0 快速上手
 
 ### A. 传统美股分区（Charles Schwab / IBKR）
 1. **选择渠道**：打开「系统设置 → 交易渠道与向导」选择 **Charles Schwab** 或 **IBKR**；
@@ -86,7 +86,7 @@ pquant up --all-markets --port 8770
 - 左栏查看交互 K 线与副图，中栏下达限价/市价模拟单并查看订单/持仓/成交，右栏实时跳动 L2 盘口与逐笔成交；
 - 默认锁定在 **模拟盘（Paper）**，切换 **实盘（Live）** 需通过 `KILL` + `PrismVault` + 单笔资金硬帽 + 手输标的四重门禁。
 
-### D. Lumen OS 1.5 五大研究实验室
+### D. Lumen OS 2.0 五大研究实验室
 - 首次使用可运行 `pquant data init --demo --market all`（离线体验）或 `pquant data sync --market crypto --interval 1h --limit 2000`（拉取真实行情与资金费率/OI）；
 - 在「研究台」内可依次完成：6 因子截面赛马（`Overview`）→ 真实逐笔 Footprint 与防泄漏特征筛查（`Features`）→ 无 `eval` 安全 AST 因子公式验台（`Factor Lab`）→ 严格因果 4-State HMM 体制识别（`Regime`）→ 80/20 硬锁盲测与 Walk-Forward 验算（`Strategy`）。
 
@@ -129,4 +129,4 @@ pquant up --all-markets --port 8770
 - **Q5：如何把模拟盘资金干净重置回 `$10,000`？**  
   执行 `pquant reset-paper`（自动归档旧账本后干净重启）；预测市场模拟盘可直接在界面右上角点击「重置」。
 - **Q6：在哪里查看版本、仓库与法律声明？**  
-  打开「系统设置」左侧栏最底部 **「关于系统」** 即可查看 PrismQuant × Lumen OS 1.5 架构信息、官方 GitHub 仓库与完整版权/风险声明。
+  打开「系统设置」左侧栏最底部 **「关于系统」** 即可查看 PrismQuant × Lumen OS 2.0 架构信息、官方 GitHub 仓库与完整版权/风险声明。

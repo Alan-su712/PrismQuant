@@ -1,19 +1,19 @@
-# PrismQuant Native Windows 11 Desktop (`v0.40.0 Preview` · Lumen OS 2.0)
+# PrismQuant Native Windows 11 Desktop (`v0.41.0 Preview` · Lumen OS 2.0)
 
-> **Public Preview**: The Windows 11 native desktop client ships alongside `PrismQuant v0.40.0` as an actively evolving **Public Preview** (not final GA). Feedback and issue reports are welcomed!
+> **Public Preview**: The Windows 11 native desktop client ships alongside `PrismQuant v0.41.0` as an actively evolving **Public Preview** (not final GA). Feedback and issue reports are welcomed!
 
 **100% native Windows 11 institutional multi-asset quant workstation** built with **C# .NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI** — **zero web-shell wrapper** (`71` source files / `31,991` LOC / `17` embedded assets).
 
 ## Download & Install (Recommended)
 
-Download directly from [GitHub Releases (`v0.40.0`)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0):
+Download directly from [GitHub Releases (`v0.41.0`)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.41.0):
 
 | Package | Audience | Notes |
 | --- | --- | --- |
-| **`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`** *(Recommended)* | Standard Windows 10/11 x64 users | Self-contained Inno Setup 6 installer (**zero .NET 10 runtime prerequisite**), Start Menu & Desktop shortcuts, clean uninstall |
+| **`PrismQuant-Setup-v0.41.0-Preview-win-x64.exe`** *(Recommended)* | Standard Windows 10/11 x64 users | Self-contained Inno Setup 6 installer (**zero .NET 10 runtime prerequisite**), Start Menu & Desktop shortcuts, clean uninstall |
 | **`PrismQuant-Windows-x64-Preview.zip`** | Developers / portable setups | Lightweight framework-dependent portable archive (requires .NET 10 Desktop Runtime) |
 
-## Highlights (`v0.40.0 Preview` · Lumen OS 2.0)
+## Highlights (`v0.41.0 Preview` · Lumen OS 2.0)
 - **Win11 Fluent 2 & Calibrated Acrylic / Mica**: PerMonitorV2 4K vector rendering, selectable typography (`Segoe UI Variable` / `MiSans` / `Microsoft YaHei UI`), high-contrast dark & translucent light acrylic themes, 120fps Skia GPU motion engine, `ModalBlurHost` glass dialogs, native system tray persistence, and single-instance `Mutex`.
 - **Lumen OS 2.0 Desktop Exclusives**:
   - **Tri-Market Resonance Mission Control Wall** (`LumenMissionControlView` + `SkiaResonanceCanvas`)
@@ -40,4 +40,4 @@ iscc installer\PrismQuant.iss
 ```
 Output:
 - Portable executable: `desktop-win\publish\PrismQuant.exe`
-- Windows Setup installer: `desktop-win\installer\out\PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`
+- Windows Setup installer: `desktop-win\installer\out\PrismQuant-Setup-v0.41.0-Preview-win-x64.exe`

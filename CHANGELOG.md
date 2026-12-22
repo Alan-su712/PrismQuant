@@ -5,6 +5,87 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
+## [v0.41.0] — 2026-12-22 · `[AlphaForge (CADS) Autonomous Research Core, Deribit Barrier Pricing Hardening, Zero-Trust P0 Audit Cleanup, Research Integrity Audits & Embedded Windows 11 All-in-One Workstation · AlphaForge (CADS) 自主科研内核 × Deribit 障碍期权定价物理纠偏 × 零信任 P0 审计大清零 × 因子增量与跨代进化严谨审计 × Windows 11 内嵌引擎一体机]` · **Lumen OS 2.0**
+
+> [!NOTE]
+> **Release `v0.41.0` / 版本更新**：本次版本聚焦「科研可信度 + 实盘与预测风控硬门 + 原生桌面一体机体验」。新增严格因果 2D 面板因子代数、四维法医尸检与确定性修复、Purged WF / CPCV PBO / DSR+HLZ 多重检验门禁、逐折重训与因子增量审核（负贡献因子自动淘汰并允许退回纯基线）；完成 Deribit 障碍期权偏斜去偏、1m 离散监控与近端插针护栏，以及覆盖实盘/纸盘/预测/安全/桌面契约的 40 项零信任 P0/P1 回归修复；Windows 11 原生桌面端升级为内嵌独立 Python 3.12.8 引擎的一体机安装包与便携包。同时完成自主因子消融与跨代进化真实历史对照实验（两项主假设均如实拒绝，未修改门槛、未动用 2025 年后封存数据）。
+
+### Release Telemetry / 版本工程体量总览 (v0.40.0 → v0.41.0)
+| Track / 维度 | Quantitative Footprint / 工程统计 |
+|---|---|
+| **Research OS / AlphaForge (`quant_system/research_os/`)** | **4** new research modules (`panel_alpha_algebra`, `autopsy_synthesizer`, `purged_validation`, `nested_validation`) + **2** new experiment scripts; **234** governed Python modules · **793** module-level edges · **0** contract violations |
+| **Windows 11 Native Desktop (`desktop-win/`)** | **14** new desktop source files (tiling workspace, Dawn/LeiBox motion controls, engine dock, market terminal, live positions, quant engine, AlphaForge rigor panel, first-run setup, frosted glass capture, external font collection, workspace link broker, UI activity gate) + **7** per-locale JSON packs + embedded Python 3.12.8 engine bundler |
+| **Automated Verification (`tests/quant_system/`)** | **8** new test suites: 40-case zero-trust P0/P1 regression, AlphaForge scientific rigor (21 cases), Deribit barrier skew/wick guard, embedded runtime, rigor arena API, singleton/memory guard, generation value and nested factor validation; **1,379** collected tests |
+| **Companion Engine & Governance** | `rust/prismquant-engine/` (Tokio + Axum + rustls hot-path HTTP/SSE & Binance WS companion) + `.github/CODEOWNERS` + 「二留、二冻、三砍」product focus charter + `scripts/daily_maint.{ps1,vbs}` |
+
+---
+
+### English Highlights (v0.41.0)
+
+#### 1. AlphaForge (CADS) & Research OS Scientific Integrity (`quant_system/research_os/`)
+- **Strictly Causal 2D Panel Factor Algebra (`panel_alpha_algebra.py`, `factor_lab.py`, `asymmetric_scheduler.py`)**:
+  - Added `PanelFeatureBundle` / `build_aligned_feature_panel` with causal timestamp-union alignment (no backward fill), explicit separation of `listed_mask` and `tradable_mask`, masked cross-sectional operators (`cs_rank_masked`, `cs_zscore_masked`, `cs_demean_masked`, `cs_winsorize_masked`, `cs_neutralize_masked`), strictly causal cross-modal features (`mkt_ret`, `resid_ret_20`, `amihud_shock`) and market-gated crypto derivative features (`funding_pressure`, `funding_carry_ir`, `oi_change_z`, `oi_price_div`).
+  - Added time-lagged pooled ridge orthogonal residual gate with HAC t-statistics, 2D-aware factor evaluation (`compile_and_eval_panel_factor`), and `verify_formula_prefix_invariance` to prove future perturbations cannot alter historical factor outputs.
+- **Factor Autopsy & Deterministic Repair (`autopsy_synthesizer.py`)**:
+  - Added canonical AST topology hashing with window buckets, a serializable `AutopsyGraveyard` for zero-cost rejection of isomorphic noise clones, in-sample-only four-cause diagnosis (`FRICTION_KILLED` / `REGIME_INVERTED` / `TAIL_CROWDED` / `TRUE_NULL_NOISE`), and GP-2013 closed-form tau derivation from AR(1) decay and fee kappa (no grid search).
+- **Anti-Overfit Scientific Gates (`purged_validation.py`, `ai_central_dispatcher.py`, `shadow_paper_bridge.py`)**:
+  - Added causal volatility-target returns, anti-degeneracy checks, fail-closed legacy champion audit, strictly non-overlapping Purged & Embargoed walk-forward with 2x slippage stress, CPCV/PBO with real benchmark enforcement (`M >= 4`), DSR + Harvey-Liu-Zhu multiple-testing gate, Diebold-Mariano paired HAC test, Ledoit-Wolf HAC Sharpe-difference test, and 3-slot parallel shadow arena with persisted drawdown and duplicate-bar rejection.
+- **Factor Incremental Value, Negative-Contribution Pruning & Cross-Generation Validation (`nested_validation.py`, `scripts/run_factor_ablation.py`, `scripts/run_generation_value.py`)**:
+  - Added true per-fold retraining with isolated training prefixes and inner incremental audit over single factors, full blend and leave-one-out combinations; factors must pass net return, 2x-slippage return, drawdown, Sharpe and multiple-testing-significance checks, with recipe-count correction applied in production; remaining factor weights are never inflated and failing factors fall back to the pure baseline.
+  - Real historical A/B experiments are published in `research/alpha_ablation_20261222.{md,json}` and `research/generation_value_20261222.{md,json}`: enabling autonomous factor fusion degraded 10-year cumulative net return from 16.57% to 4.48% (95% CI of annualized daily net return difference [-2.150, -0.164] pp), and fourth-generation memory did not pass the pre-registered primary comparison (4/5 fold wins but CI [-0.282, +1.365] pp crossed zero and equal-budget first generation outperformed 17.07% vs 16.00%). All 8 candidate factors were rejected during training-tail audit and both arms fell back to baseline. 2025+ sealed data was not touched.
+- **Research Ledger / Honesty Discipline**: Added experiment registry sections, runner instructions, machine-readable results and updated `research/trials.csv` / `research/trial_counter.txt`; negative results remain public and are not promoted to production.
+
+#### 2. Prediction Market, Deribit Barrier Pricing & Zero-Trust P0 Hardening (`quant_system/prediction/`, `quant_system/broker/`, `quant_system/risk/`, `quant_system/security/`, `quant_system/venues/`)
+- **Deribit Barrier Pricing Physics Corrections (`deribit_options_pricer.py`)**: Fixed `1m` discrete monitoring for one-touch barriers, added skew-jump diffusion de-biasing for touch-down NO contracts (preserving raw wing tail risk for BET_NO), added near-touch wick guard with dynamic `0.75 * daily_sigma_pct` distance and effective min-edge checks, and kept euro digital Breeden-Litzenberger pricing tier separation.
+- **CLOB / Dual WS / V2 Ledger Integrity**: Fail-closed on one-sided CLOB gamma/synthetic fallbacks, reject crossed books, clear stale books on dual-WS desync/ghost books, harden v2 prediction ledger re-entry and `VOID_50_50` settlement.
+- **40-Case Zero-Trust Audit Regression Suite (`test_zero_trust_audit_p0_regressions.py`)**: Fixed live broker unresolved-order handling and OKX client order IDs; paper broker lock/concurrency and low-price precision; `OrderVelocityBreaker` preserving protective SELL/exits; futures risk liquidation precision and NaN handling; Binance perp naked-position rollback and conditional stop placement; OKX/Gate/KuCoin contract-unit confusion; dynamic trailing-stop order sequencing; pure-math CTA live routing; `ws_stream` poll fix; shadow arena drawdown persistence and same-bar rejection; real fill slippage / no silent broker rejection; downsampled turnover conservation; blind validation parameter preservation and fail-closed behavior; dispatcher worker exception convergence to failed; step-route external override rejection.
+- **Security & Isolation**: Blocked left-track 90-day freeze override bypass; banned I/O and pickle in custom strategy AST sandbox; enforced vault TOTP/recovery-key authentication before factory reset; hardened `init_supervisor` PID command-line verification; fixed options-chain path traversal; aligned backend/desktop contracts and packaging/CI workflow contracts.
+
+#### 3. Windows 11 Native Desktop Upgrade & All-in-One Packaging (`desktop-win/`)
+- **New Native Workspace Capabilities**: Added `TilingWorkspaceHost` multi-window tiling/link groups with `WorkspaceLinkBroker`, `DawnUiMotionControls` / `LeiBoxMotionControls` GPU motion controls, `EngineDockDrawer`, `MarketTerminalView`, `LivePositionsView`, `QuantEngineView`, `Research/AlphaForgeRigorPanel`, `FirstRunSetupWindow`, `FrostedGlassCapture`, `UiActivityGate`, and lazy `ExternalFontCollection` to reduce embedded font payload.
+- **Localization & Visual Polish**: Added 7 per-locale JSON packs (`de-DE`, `en-US`, `es-ES`, `fr-FR`, `ja-JP`, `ko-KR`, `zh-TW`) for complete eight-language coverage; refined table outer corners, header separators, login dialog baseline and hover states; added Moomoo venue logo asset. Rebuilt the eight-language runtime layer: Avalonia text-property hooks now translate data-driven updates in real time, source tracking survives repeated refresh and language switching, longest-match segmentation handles interpolated Chinese strings with English fallback, and 331 core labels received supplementary ja/ko/de/fr/es translations; fixed the locale-pack builder so ExactDict/ExtraExact entries are no longer dropped, and synchronized every web/desktop version string to v0.41.0.
+- **True All-in-One Distribution**: Added `bundle_embedded_engine.ps1` to embed standalone Python 3.12.8 into the self-contained Windows build, portable `.portable` marker with `PRISMQUANT_RUNTIME_DIR` / `PRISMQUANT_SECRETS_DIR` isolation, and updated both release workflows to ship the installer `.exe` and portable ZIP with the embedded Python engine.
+
+#### 4. Platform Operations, Resource Guards & Repository Governance
+- **Runtime Guards**: Added OS-level single-instance locks (`SingleInstanceLock`, Windows named mutex with file-lock fallback), default BLAS/OpenMP thread caps (`2`), bounded LRU dashboard caches, Autopilot max-worker cap (`<= 3`), heavy-job RSS watermark guard with `gc.collect()`, and graceful exit paths.
+- **Companion Rust Engine**: Added `rust/prismquant-engine/` (Tokio/Axum/rustls HTTP/SSE gateway + Binance WebSocket core, Windows Job Objects integration; build `target/` ignored).
+- **Governance & Release Hygiene**: Added `.github/CODEOWNERS`, updated `CONTRIBUTING.md` with the 「二留、二冻、三砍」 product focus charter, added `scripts/daily_maint.{ps1,vbs}`, ignored local private plugin/agent/temp files, and synchronized version anchors to `0.41.0` across Python packages, CLI, dashboard, desktop and installer.
+
+---
+
+### 中文核心更新亮点 (v0.41.0)
+
+#### 1. AlphaForge (CADS) 与 Research OS 科研严谨性（`quant_system/research_os/`）
+- **严格因果 2D 面板因子代数（`panel_alpha_algebra.py`、`factor_lab.py`、`asymmetric_scheduler.py`）**：
+  - 新增 `PanelFeatureBundle` / `build_aligned_feature_panel`，按时间戳并集严格因果对齐（禁止后向填充），区分 `listed_mask` 与 `tradable_mask`；新增掩码横截面算子（`cs_rank_masked`、`cs_zscore_masked`、`cs_demean_masked`、`cs_winsorize_masked`、`cs_neutralize_masked`）、严格因果跨模态特征（`mkt_ret`、`resid_ret_20`、`amihud_shock`）及按市场域硬锁的加密衍生品特征（`funding_pressure`、`funding_carry_ir`、`oi_change_z`、`oi_price_div`）。
+  - 新增严格滞后的池化岭回归正交残差门与 HAC t 统计量、2D 因子求值（`compile_and_eval_panel_factor`）及 `verify_formula_prefix_invariance` 前缀不变性验证，证明篡改未来数据不会改写历史因子输出。
+- **因子法医尸检与确定性修复（`autopsy_synthesizer.py`）**：
+  - 新增基于 Python AST 的规范化拓扑指纹（常量分窗归桶）、可序列化 `AutopsyGraveyard` 零算力拦截同构噪声克隆、仅样本内四维死因诊断（`FRICTION_KILLED` / `REGIME_INVERTED` / `TAIL_CROWDED` / `TRUE_NULL_NOISE`），以及基于 AR(1) 衰减与费率 κ 的 GP-2013 闭式 tau 推导（不做网格挑优）。
+- **反过拟合科学硬门禁（`purged_validation.py`、`ai_central_dispatcher.py`、`shadow_paper_bridge.py`）**：
+  - 新增严格因果波动率目标化、反退化检查、旧冠军 Fail-Closed 审计、严格不重叠 Purged & Embargoed 滚动验证与 2 倍滑点压测、强制 `M >= 4` 真实基准的 CPCV/PBO、DSR + Harvey-Liu-Zhu 多重检验门禁、Diebold-Mariano 配对 HAC 检验、Ledoit-Wolf HAC 夏普差检验，以及 3 槽位平行影子竞技场（持久化回撤、拒绝同时间戳重复推进）。
+- **因子增量价值、负贡献淘汰与跨代进化验证（`nested_validation.py`、`scripts/run_factor_ablation.py`、`scripts/run_generation_value.py`）**：
+  - 新增真正的逐折重训流程（隔离训练前缀、不窥探最终留出区间）与训练尾段增量审核：比较单因子、完整组合、逐个移除效果，因子须同时通过净收益、双倍滑点收益、最大回撤、夏普及按比较次数校正的显著性检验；生产调度器将同轮参与筛选的配方数量计入校正；被淘汰因子不放大剩余因子权重，全部失败时退回纯基线。
+  - 真实历史对照实验完整公开于 `research/alpha_ablation_20261222.{md,json}` 与 `research/generation_value_20261222.{md,json}`：开启自主因子融合使十年累计净收益从 16.57% 降至 4.48%（年化日均净收益差 95% 区间 [-2.150, -0.164] 个百分点）；跨代对照第四代五折赢四折（16.00% 对 10.24%），但收益差 95% 区间 [-0.282, +1.365] 个百分点跨零且等实耗第一代以 17.07% 反超，主假设被拒绝。8 个候选因子均在训练审核中被剔除，两组最终退回纯基线。未读取 2025 年后封存数据。
+- **研究账本与诚实科研纪律**：实验预登记、运行记录、机器可读结果与 `research/trials.csv` / `research/trial_counter.txt` 同步更新；负面结果公开保留，不将其晋级为生产策略。
+
+#### 2. 预测市场、Deribit 障碍定价与零信任 P0 加固（`quant_system/prediction/`、`broker/`、`risk/`、`security/`、`venues/`）
+- **Deribit 障碍期权定价物理纠偏（`deribit_options_pricer.py`）**：修正一触式障碍 `1m` 离散监控，为向下触碰 NO 合约加入偏度跳跃扩散去偏（BET_NO 保留原始翼部尾部风险），加入近端插针护栏（动态 `0.75 * daily_sigma_pct` 距离与有效最小 Edge 校验），并保留欧式数字期权 Breeden-Litzenberger 分级定价。
+- **CLOB / 双 WS / V2 账本完整性**：单边 CLOB 盘口 Fail-Closed，拒绝倒挂盘口，双 WS 失步/幽灵盘口时清盘重连，加固 v2 预测账本重入与 `VOID_50_50` 结算。
+- **40 项零信任审计回归套件（`test_zero_trust_audit_p0_regressions.py`）**：修复实盘未解析委托与 OKX 客户单号；纸盘并发锁与低价精度；`OrderVelocityBreaker` 保留保护性卖出/退出单；期货强平精度与 NaN；币安永续裸仓回滚与条件止损下单；OKX/Gate/KuCoin 合约张/币乘数混淆；动态移动止损先挂新再撤旧；纯数学 CTA 实盘路由；`ws_stream` 轮询异常；影子盘/竞技场回撤持久化与重复 bar 拦截；真实成交滑点与禁止静默拒单；降采样换手守恒；盲测参数保持与 Fail-Closed；调度器 worker 异常收敛为 failed；HTTP 计步路由拒绝外部覆盖。
+- **安全与隔离**：关闭 90 天左轨冻结自授权后门；自定义策略 AST 沙箱封禁文件 I/O 与 pickle；恢复出厂设置强制金库 TOTP/恢复密钥校验；`init_supervisor` 校验 PID 命令行防误杀；期权链接口拦截路径穿越；对齐后端与桌面端契约及打包/CI 契约。
+
+#### 3. Windows 11 原生桌面端升级与一体机打包（`desktop-win/`）
+- **原生工作台能力**：新增 `TilingWorkspaceHost` 多窗口平铺/联动组（`WorkspaceLinkBroker`）、`DawnUiMotionControls` / `LeiBoxMotionControls` GPU 动效控件、`EngineDockDrawer`、`MarketTerminalView`、`LivePositionsView`、`QuantEngineView`、`Research/AlphaForgeRigorPanel`、`FirstRunSetupWindow`、`FrostedGlassCapture`、`UiActivityGate`，以及按需懒加载的 `ExternalFontCollection` 降低内嵌字体体积。
+- **多语言与视觉细节**：新增 7 份分语种 JSON 资源（`de-DE`、`en-US`、`es-ES`、`fr-FR`、`ja-JP`、`ko-KR`、`zh-TW`），补齐八国语言；优化表格外轮廓圆角与表头分割线、登录框底线与按钮悬停状态；新增 Moomoo 官方图标资源。 重构八国语言运行时：通过 Avalonia 文本属性钩子实时翻译数据刷新写入的新文案，修复反复刷新与切语言时源文案串词/回退中文的问题，新增最长匹配分段翻译兜底（动态拼接中文串按词条翻译、缺词回退英文而非泄漏中文），并补充 331 条核心界面词条的日/韩/德/法/西人工译文；修复资源包构建器导致 ExactDict/ExtraExact 词条被丢弃的解析缺陷，同时把 Web 看板与桌面端全部版本号统一同步为 `v0.41.0`。
+- **真正一体机分发**：新增 `bundle_embedded_engine.ps1` 将独立 Python 3.12.8 内嵌进自包含 Windows 构建；便携包写入 `.portable` 标记并隔离 `PRISMQUANT_RUNTIME_DIR` / `PRISMQUANT_SECRETS_DIR`；两条发布流水线同步打包带内嵌 Python 引擎的 `.exe` 安装包与便携 ZIP。
+
+#### 4. 平台运维、资源守卫与仓库治理
+- **运行时守卫**：新增 OS 级单实例锁（`SingleInstanceLock`，Windows 命名互斥量 + 文件锁回退）、默认 BLAS/OpenMP 线程上限（`2`）、Dashboard 有界 LRU 缓存、Autopilot 工作线程上限（`<= 3`）、重型任务 RSS 内存水位守卫与 `gc.collect()`、优雅退出路径。
+- **Rust 伴生引擎**：新增 `rust/prismquant-engine/`（Tokio/Axum/rustls HTTP/SSE 网关与 Binance WebSocket 核心、Windows Job Objects 集成；`target/` 已忽略）。
+- **治理与发布卫生**：新增 `.github/CODEOWNERS`，在 `CONTRIBUTING.md` 写入「二留、二冻、三砍」产品聚焦宪章，新增 `scripts/daily_maint.{ps1,vbs}`，忽略本地私有插件/Agent 元数据/临时文件，并将 Python 包、CLI、看板、桌面端与安装包版本号统一同步至 `0.41.0`。
+
+---
+
 ## [v0.40.0] — 2026-12-19 · `[PrismQuant Desktop for Windows 11 Public Preview (.NET 10 + Avalonia 11 + Skia 120fps Acrylic · Lumen OS 2.0), Institutional Desktop Backend APIs, Prediction Market Phase 9 Full-Stack Rebuild & Dual-Track Execution Parity · PrismQuant Windows 11 原生桌面端公开预览版（Lumen OS 2.0）× 机构级风控对账与副驾驶中台 × 预测市场 Phase 9 全栈机构级重构 × 双域执行层同源槽位对齐]` · **Lumen OS 2.0**
 
 > [!NOTE]

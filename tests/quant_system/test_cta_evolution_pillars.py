@@ -413,14 +413,17 @@ def test_shadow_paper_backtest_parity_auditor_detects_clean_and_poisoned_drift(t
         "expected_slippage_bps": 3.0,
     })
 
-    now = datetime(2026, 6, 15, 16, 15, tzinfo=timezone.utc)
-    quotes = {
-        sym: Quote(symbol=sym, bid=bars[-1]["c"] * 0.9998, ask=bars[-1]["c"] * 1.0002, last=bars[-1]["c"], timestamp=now)
-        for sym, bars in panel.items()
-    }
-    for _ in range(5):
-        st = bridge.step_forward_paper(quotes_override=quotes, panel_override=panel)
+    # 逐根推进五拍。报价和行情窗口来自同一时点，不使用未来收盘或重复计步。
+    for stop in range(256, 261):
+        prefix = {sym: bars[:stop] for sym, bars in panel.items()}
+        quotes = {
+            sym: Quote(symbol=sym, bid=bars[-1]["c"] * 0.9998, ask=bars[-1]["c"] * 1.0002,
+                       last=bars[-1]["c"], timestamp=datetime.fromtimestamp(bars[-1]["t"], tz=timezone.utc))
+            for sym, bars in prefix.items()
+        }
+        st = bridge.step_forward_paper(quotes_override=quotes, panel_override=prefix)
         assert st["ok"] is True
+    assert bridge.step_forward_paper(quotes_override=quotes, panel_override=panel)["code"] == "DUPLICATE_BAR_TIMESTAMP"
 
     # 1) 同代码重放应完全干净对齐
     clean_audit = bridge.audit_paper_backtest_parity(panel_override=panel)

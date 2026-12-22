@@ -69,6 +69,36 @@ FORBIDDEN_DUNDER_ATTRS: frozenset[str] = frozenset({
     "__loader__",
     "__spec__",
     "__closure__",
+    "__reduce__",
+    "__reduce_ex__",
+    "__init__",
+    "__new__",
+    "__getattribute__",
+    "__setattr__",
+    "__delattr__",
+    "__getstate__",
+    "__setstate__",
+    "gi_frame",
+    "cr_frame",
+    "ag_frame",
+})
+
+# 封禁 pandas / numpy / scipy / pickle 等允许模块上的文件 I/O、反序列化与系统调用方法，防止主进程逃逸与 Pickle RCE
+FORBIDDEN_IO_CALLS: frozenset[str] = frozenset({
+    "to_csv", "to_parquet", "to_pickle", "to_json", "to_sql", "to_excel",
+    "to_feather", "to_hdf", "to_orc", "to_stata", "to_clipboard", "to_xml",
+    "to_html", "to_latex", "tofile",
+    "read_pickle", "read_csv", "read_parquet", "read_json", "read_sql",
+    "read_sql_query", "read_sql_table", "read_excel", "read_hdf", "read_feather",
+    "read_orc", "read_stata", "read_clipboard", "read_table", "read_fwf",
+    "read_xml", "read_html", "read_gbq", "read_spss", "fromfile",
+    "load", "loads", "dump", "dumps",
+    "save", "savez", "savez_compressed", "savetxt", "loadtxt", "genfromtxt",
+    "memmap", "open_memmap",
+    "loadmat", "savemat", "mmread", "mmwrite", "whosmat",
+    "HDFStore", "ExcelFile", "ExcelWriter", "SQLDatabase",
+    "system", "popen", "remove", "unlink", "rmdir", "mkdir", "makedirs",
+    "rename", "chmod", "chown", "symlink",
 })
 
 _SAFE_BUILTINS_NAMES: tuple[str, ...] = (
@@ -305,15 +335,22 @@ def audit_custom_strategy_source(source: str) -> dict[str, Any]:
             has_entry_fn = True
 
     for node in ast.walk(tree):
-        # 1. 导入白名单安检
+        # 1. 导入白名单安检（同时拦截子模块与别名导入的 I/O、反序列化模块/函数）
         if isinstance(node, ast.Import):
             for alias in node.names:
-                root = str(alias.name or "").split(".")[0]
+                parts = str(alias.name or "").split(".")
+                root = parts[0]
                 if root not in ALLOWED_IMPORTS:
                     violations.append({
                         "line": int(getattr(node, "lineno", 1)),
                         "code": "FORBIDDEN_IMPORT",
                         "message": f"禁止导入未授权模块 `{alias.name}`（仅允许纯数学/量化库：{', '.join(sorted(ALLOWED_IMPORTS))}）",
+                    })
+                elif any(seg in {"io", "pickle", "serialization", "formats"} for seg in parts[1:]):
+                    violations.append({
+                        "line": int(getattr(node, "lineno", 1)),
+                        "code": "FORBIDDEN_IMPORT",
+                        "message": f"安全沙箱禁止导入 I/O 子模块 `{alias.name}`",
                     })
                 else:
                     imports_used_set.add(root)
@@ -325,23 +362,48 @@ def audit_custom_strategy_source(source: str) -> dict[str, Any]:
                     "message": "自定义策略禁止使用相对导入（relative import）",
                 })
             else:
-                root = str(node.module or "").split(".")[0]
+                parts = str(node.module or "").split(".")
+                root = parts[0]
                 if root not in ALLOWED_IMPORTS:
                     violations.append({
                         "line": int(getattr(node, "lineno", 1)),
                         "code": "FORBIDDEN_IMPORT",
                         "message": f"禁止从 `{node.module}` 导入（仅允许纯数学/量化库）",
                     })
+                elif any(seg in {"io", "pickle", "serialization", "formats"} for seg in parts[1:]):
+                    violations.append({
+                        "line": int(getattr(node, "lineno", 1)),
+                        "code": "FORBIDDEN_IMPORT",
+                        "message": f"安全沙箱禁止从 I/O 子模块 `{node.module}` 导入",
+                    })
                 else:
-                    imports_used_set.add(root)
+                    blocked_names = [
+                        alias.name
+                        for alias in node.names
+                        if alias.name in FORBIDDEN_IO_CALLS or alias.name in {"io", "pickle"} or alias.name == "*"
+                    ]
+                    if blocked_names:
+                        violations.append({
+                            "line": int(getattr(node, "lineno", 1)),
+                            "code": "FORBIDDEN_IMPORT",
+                            "message": f"安全沙箱禁止从 `{node.module}` 导入受限符号：{', '.join(blocked_names)}",
+                        })
+                    else:
+                        imports_used_set.add(root)
 
-        # 2. 禁止 dunder 沙箱逃逸属性访问
+        # 2. 禁止 dunder 沙箱逃逸与文件 I/O / 反序列化属性访问（同时封堵别名绑定如 fn = pd.read_pickle）
         elif isinstance(node, ast.Attribute):
             if node.attr in FORBIDDEN_DUNDER_ATTRS:
                 violations.append({
                     "line": int(getattr(node, "lineno", 1)),
                     "code": "FORBIDDEN_ATTR",
                     "message": f"禁止访问受限属性 `{node.attr}`",
+                })
+            elif node.attr in FORBIDDEN_IO_CALLS:
+                violations.append({
+                    "line": int(getattr(node, "lineno", 1)),
+                    "code": "FORBIDDEN_CALL",
+                    "message": f"安全沙箱禁止文件 I/O / 反序列化接口 `.{node.attr}`",
                 })
 
         # 3. 禁止危险内置调用 + 静态防未来函数检查

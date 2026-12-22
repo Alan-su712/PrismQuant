@@ -61,6 +61,29 @@ public sealed class HomeView : UserControl, IWorkstationView
     private readonly Avalonia.Controls.Shapes.Ellipse _latDot = new() { Width = 6, Height = 6, Fill = new SolidColorBrush(Color.Parse("#22C55E")), VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _txtLatency = new() { Text = "-- ms", FontSize = 11, FontWeight = FontWeight.SemiBold, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
     private JsonElement _lastTradfiStatus;
+    private JsonElement _lastCryptoStatus;
+    private JsonElement _lastPredOverview;
+    private JsonElement _lastAutopilot;
+    private DateTime _lastNetRefreshUtc = DateTime.MinValue;
+    private readonly Button _latBtn;
+    private long _lastEngineRttMs = -1;
+    private long _lastEngineP50Ms = -1;
+    private long _cryptoVenueRttMs = -1;
+    private string _cryptoVenueRttSource = "";
+    private DateTime _lastCryptoPingUtc = DateTime.MinValue;
+    private bool _cryptoPingInFlight;
+    private static readonly System.Net.Http.HttpClient CryptoPingClient = CreateCryptoPingClient();
+
+    private static System.Net.Http.HttpClient CreateCryptoPingClient()
+    {
+        var handler = new System.Net.Http.SocketsHttpHandler
+        {
+            ConnectTimeout = TimeSpan.FromSeconds(2),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(3),
+            UseProxy = true,
+        };
+        return new System.Net.Http.HttpClient(handler) { Timeout = TimeSpan.FromSeconds(3) };
+    }
 
     // 4 大策略运行监控卡
     private readonly TextBlock _stTradfiVal, _stTradfiSub, _stTradfiBadge;
@@ -127,8 +150,9 @@ public sealed class HomeView : UserControl, IWorkstationView
         var segSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         _btnTradfi = new Button { Content = "美股", CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 3), FontSize = 11.5, FontWeight = FontWeight.SemiBold, BorderThickness = new Thickness(0), Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };
         _btnCrypto = new Button { Content = "加密", CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 3), FontSize = 11.5, FontWeight = FontWeight.SemiBold, BorderThickness = new Thickness(0), Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };
-        _btnTradfi.Click += (_, _) => { _isCryptoMode = false; ApplyModeStyle(); _ = RefreshAsync(false); };
-        _btnCrypto.Click += (_, _) => { _isCryptoMode = true; ApplyModeStyle(); _ = RefreshAsync(false); };
+        // 美股 ⇄ 加密 0ms 瞬间切换：先用内存缓存秒绘全部净值、持仓、热力图与信号，后台静默刷新，彻底告别切换坐牢！
+        _btnTradfi.Click += (_, _) => SwitchMarketInstant(false);
+        _btnCrypto.Click += (_, _) => SwitchMarketInstant(true);
         segSp.Children.Add(_btnTradfi); segSp.Children.Add(_btnCrypto);
         segTrack.Child = segSp;
 
@@ -174,55 +198,90 @@ public sealed class HomeView : UserControl, IWorkstationView
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
         };
+        _latBtn = latBtn;
         latBtn.Bind(Button.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
         latBtn.Bind(Button.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-        ToolTip.SetTip(latBtn, "点击展开三段延迟监测（本地引擎 RTT / 实时行情通道 / 交易所执行 RTT）");
+        ToolTip.SetTip(latBtn, "点击展开延迟监测（美股: 本地引擎/券商链路 · 加密: 当前交易所实时 RTT）");
         latBtn.Click += (_, _) => ShowLatencyBreakdownFlyout(latBtn);
 
         _host.Api.OnTelemetryUpdated += snap => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
-            long ms = snap.EngineP50Ms > 0 ? snap.EngineP50Ms : snap.EngineRttMs;
+            long ms = snap.EngineRttMs > 0 ? snap.EngineRttMs : snap.EngineP50Ms;
             if (ms <= 0) return;
-            // 仅追踪严格隔离的本地引擎 IPC P50 延迟（绿 <30ms · 黄 30~100ms · 红 >100ms），彻底告别重请求 839ms 跳变！
-            string col = ms < 30 ? "#22C55E" : (ms < 100 ? "#F59E0B" : "#EF4444");
-            _latDot.Fill = new SolidColorBrush(Color.Parse(col));
-            _txtLatency.Foreground = new SolidColorBrush(Color.Parse(col));
-            _txtLatency.Text = $"{ms}ms";
+            _lastEngineRttMs = ms;
+            _lastEngineP50Ms = snap.EngineP50Ms > 0 ? snap.EngineP50Ms : ms;
+            UpdateLatencyBadge();
         });
         _ = _host.Api.GetAsync("/api/ping", suppressAuthEvent: true, timeoutSec: 4);
 
-        var leftBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, VerticalAlignment = VerticalAlignment.Center };
-        leftBar.Children.Add(segTrack);
-        leftBar.Children.Add(_modePillBorder);
-        leftBar.Children.Add(_venuePillBtn);
-        leftBar.Children.Add(InlineMetric("总净值", _txtEquity));
-        leftBar.Children.Add(InlineMetric("现金", _txtCash));
-        leftBar.Children.Add(InlineMetric("累计收益", _txtRet));
-        leftBar.Children.Add(InlineMetric("风控", _txtRisk));
-        leftBar.Children.Add(InlineMetric("引擎", _txtRun));
-        leftBar.Children.Add(latBtn);
+        // 响应式防重叠顶栏（窄窗自动平滑折行，彻底杜绝总净值与右侧按钮叠字！）
+        var leftBar = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (Control c in new Control[]
+        {
+            segTrack, _modePillBorder, _venuePillBtn,
+            InlineMetric("总净值", _txtEquity),
+            InlineMetric("现金", _txtCash),
+            InlineMetric("累计收益", _txtRet),
+            InlineMetric("风控", _txtRisk),
+            InlineMetric("引擎", _txtRun),
+            latBtn,
+        })
+        {
+            c.Margin = new Thickness(0, 2, 8, 2);
+            leftBar.Children.Add(c);
+        }
 
-        var rightBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var btnStart = new Button { Content = "启动", Classes = { "success" }, Padding = new Thickness(10, 4) };
+        var rightBar = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var btnStart = new Button { Content = "启动", Classes = { "success" }, Padding = new Thickness(9, 4) };
         btnStart.Click += async (_, _) => await RunEngineActionAsync("/api/resume", "已恢复自动巡航");
-        var btnPause = new Button { Content = "暂停", Classes = { "ghost" }, Padding = new Thickness(10, 4) };
+        var btnPause = new Button { Content = "暂停", Classes = { "ghost" }, Padding = new Thickness(9, 4) };
         btnPause.Click += async (_, _) => await RunEngineActionAsync("/api/autopilot/control", "已暂停自动任务", new { enabled = false });
-        var btnRunOnce = new Button { Content = "运行一轮", Classes = { "ghost" }, Padding = new Thickness(10, 4) };
+        var btnRunOnce = new Button { Content = "运行一轮", Classes = { "ghost" }, Padding = new Thickness(9, 4) };
         btnRunOnce.Click += async (_, _) => await RunEngineActionAsync("/api/autopilot/run", "已触发单轮执行", new { job_id = _isCryptoMode ? "crypto_alpha_x" : "tradfi_h19_watchlist" });
-        var btnMarket = new Button { Content = "市场分析 →", Classes = { "ghost" }, Padding = new Thickness(10, 4) };
+        var btnHolo3D = new Button { Content = "3D 全息星仪", Classes = { "ghost" }, Padding = new Thickness(9, 4) };
+        btnHolo3D.Click += (_, _) => _host.Navigate("mission");
+        var btnMarket = new Button { Content = "市场分析 →", Classes = { "ghost" }, Padding = new Thickness(9, 4) };
         btnMarket.Click += (_, _) => _host.Navigate("market");
-        var btnLayout = new Button { Content = "布局定制", Classes = { "ghost" }, Padding = new Thickness(10, 4) };
+        var btnLayout = new Button { Content = "布局定制", Classes = { "ghost" }, Padding = new Thickness(9, 4) };
         btnLayout.Click += (_, _) => ShowLayoutCustomizerFlyout(btnLayout);
-        var btnGoTrade = new Button { Content = "图表交易 →", Classes = { "primary" }, Padding = new Thickness(11, 4) };
+        var btnGoTrade = new Button { Content = "图表交易 →", Classes = { "primary" }, Padding = new Thickness(10, 4) };
         btnGoTrade.Click += (_, _) => _host.OpenSymbolInTrade(_isCryptoMode ? "crypto" : "tradfi", _isCryptoMode ? "BTCUSDT" : "NVDA");
-        rightBar.Children.Add(btnStart); rightBar.Children.Add(btnPause); rightBar.Children.Add(btnRunOnce); rightBar.Children.Add(btnLayout); rightBar.Children.Add(btnMarket); rightBar.Children.Add(btnGoTrade);
+        foreach (Control c in new Control[] { btnStart, btnPause, btnRunOnce, btnHolo3D, btnLayout, btnMarket, btnGoTrade })
+        {
+            c.Margin = new Thickness(0, 2, 6, 2);
+            rightBar.Children.Add(c);
+        }
 
-        var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(leftBar, 0); Grid.SetColumn(rightBar, 1);
-        topGrid.Children.Add(leftBar); topGrid.Children.Add(rightBar);
-        var topBar = new Border { Classes = { "toolbar" }, Child = topGrid };
+        // 防碰撞流式双区顶栏：宽屏左右分列，窄窗右区自动下沉折行，物理上绝不与总净值/盈亏重叠
+        var topFlow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            ColumnSpacing = 10,
+            RowSpacing = 4,
+        };
+        Grid.SetColumn(leftBar, 0); Grid.SetRow(leftBar, 0);
+        Grid.SetColumn(rightBar, 1); Grid.SetRow(rightBar, 0);
+        topFlow.Children.Add(leftBar);
+        topFlow.Children.Add(rightBar);
+        topFlow.PropertyChanged += (_, ev) =>
+        {
+            if (ev.Property != BoundsProperty) return;
+            bool stacked = topFlow.Bounds.Width > 0 && topFlow.Bounds.Width < 1340;
+            if (stacked)
+            {
+                Grid.SetColumn(leftBar, 0); Grid.SetColumnSpan(leftBar, 2); Grid.SetRow(leftBar, 0);
+                Grid.SetColumn(rightBar, 0); Grid.SetColumnSpan(rightBar, 2); Grid.SetRow(rightBar, 1);
+            }
+            else
+            {
+                Grid.SetColumn(leftBar, 0); Grid.SetColumnSpan(leftBar, 1); Grid.SetRow(leftBar, 0);
+                Grid.SetColumn(rightBar, 1); Grid.SetColumnSpan(rightBar, 1); Grid.SetRow(rightBar, 0);
+            }
+        };
+        var topBar = new Border { Classes = { "toolbar" }, ClipToBounds = true, Child = topFlow };
 
-        // ─── 2. 4 大策略运行监控卡条 ────────────────────────────────
+        // ─── 2. 4 大策略运行监控卡条（带 3D 指针流光全息边框） ────────────
         _stratStrip = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
@@ -268,7 +327,7 @@ public sealed class HomeView : UserControl, IWorkstationView
 
         _leftTopGrid = new Grid
         {
-            ColumnDefinitions = { UiFactory.ColStar(1, 300), UiFactory.ColFixed(8), new ColumnDefinition(228, GridUnitType.Pixel) { MinWidth = 212, MaxWidth = 340 } },
+            ColumnDefinitions = { UiFactory.ColStar(1, 200), UiFactory.ColFixed(8), new ColumnDefinition(216, GridUnitType.Pixel) { MinWidth = 180, MaxWidth = 320 } },
         };
         Grid.SetColumn(_pChart, 0);
         _spLt = UiFactory.BentoSplitCol(); Grid.SetColumn(_spLt, 1);
@@ -276,19 +335,19 @@ public sealed class HomeView : UserControl, IWorkstationView
         _leftTopGrid.Children.Add(_pChart); _leftTopGrid.Children.Add(_spLt); _leftTopGrid.Children.Add(_pRiskSide);
 
         _gridPos.SetColumns(
-            new("代码", 82, kind: GridColKind.Symbol),
-            new("账户", 72, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("数量", 68, kind: GridColKind.Numeric),
-            new("成本", 74, kind: GridColKind.Numeric),
-            new("现价", 74, kind: GridColKind.Numeric),
-            new("盈亏 / 占比", 0, 1, GridColKind.Pnl));
+            new("代码", 0, 0.95f, GridColKind.Symbol),
+            new("账户", 0, 0.90f, GridColKind.Badge, GridColAlign.Center),
+            new("数量", 0, 0.85f, GridColKind.Numeric),
+            new("成本", 0, 0.90f, GridColKind.Numeric),
+            new("现价", 0, 0.90f, GridColKind.Numeric),
+            new("盈亏 / 占比", 0, 1.55f, GridColKind.Pnl));
         _gridPos.RowDoubleClicked += obj => { if (obj is PosRow p) _host.OpenSymbolInTrade(p.Market, p.Sym); };
         var pPos = MakeCustomPulsePane(_posPaneTitle, _txtPosCnt, _gridPos);
         var pRiskBars = MakeCustomPulsePane(_riskPaneTitle, new TextBlock { Text = "" }, _barsRisk);
 
         _leftBotGrid = new Grid
         {
-            ColumnDefinitions = { UiFactory.ColStar(1.35, 280), UiFactory.ColFixed(8), UiFactory.ColStar(0.85, 210) },
+            ColumnDefinitions = { UiFactory.ColStar(1.35, 200), UiFactory.ColFixed(8), UiFactory.ColStar(0.85, 140) },
         };
         Grid.SetColumn(pPos, 0);
         var spLb = UiFactory.BentoSplitCol(); Grid.SetColumn(spLb, 1);
@@ -297,7 +356,7 @@ public sealed class HomeView : UserControl, IWorkstationView
 
         _leftMain = new Grid
         {
-            RowDefinitions = { UiFactory.RowStar(1.18, 250), UiFactory.RowFixed(8), UiFactory.RowStar(0.92, 180) },
+            RowDefinitions = { UiFactory.RowStar(1.18, 170), UiFactory.RowFixed(8), UiFactory.RowStar(0.92, 130) },
         };
         Grid.SetRow(_leftTopGrid, 0);
         _spLm = UiFactory.BentoSplitRow(); Grid.SetRow(_spLm, 1);
@@ -356,17 +415,17 @@ public sealed class HomeView : UserControl, IWorkstationView
 
         _rightCol = new Grid
         {
-            RowDefinitions = { UiFactory.RowStar(1.08, 220), UiFactory.RowFixed(8), UiFactory.RowStar(1.02, 190) },
+            RowDefinitions = { UiFactory.RowStar(1.08, 165), UiFactory.RowFixed(8), UiFactory.RowStar(1.02, 140) },
         };
         Grid.SetRow(_pMarketPulse, 0);
         _spRc = UiFactory.BentoSplitRow(); Grid.SetRow(_spRc, 1);
         Grid.SetRow(_pRightBot, 2);
         _rightCol.Children.Add(_pMarketPulse); _rightCol.Children.Add(_spRc); _rightCol.Children.Add(_pRightBot);
 
-        // ─── 5. 全局拼装（支持自由拼装布局引擎实时重排） ──────────────
+        // ─── 5. 全局拼装（支持自由拼装布局引擎实时重排 · 安全缩小时绝不溢出崩溃） ──
         _bodyGrid = new Grid
         {
-            ColumnDefinitions = { UiFactory.ColStar(1.55, 540), UiFactory.ColFixed(8), UiFactory.ColStar(1, 340) },
+            ColumnDefinitions = { UiFactory.ColStar(1.55, 360), UiFactory.ColFixed(8), UiFactory.ColStar(1, 260) },
         };
         Grid.SetColumn(_leftMain, 0);
         _spBody = UiFactory.BentoSplitCol(); Grid.SetColumn(_spBody, 1);
@@ -378,7 +437,7 @@ public sealed class HomeView : UserControl, IWorkstationView
         contentDock.Children.Add(_stratStrip);
         contentDock.Children.Add(_bodyGrid);
 
-        var root = new DockPanel();
+        var root = new DockPanel { ClipToBounds = true };
         DockPanel.SetDock(topBar, Dock.Top);
         root.Children.Add(topBar);
         root.Children.Add(contentDock);
@@ -387,6 +446,20 @@ public sealed class HomeView : UserControl, IWorkstationView
         ApplyModeStyle();
         ApplyHomeLayout(HomeLayoutService.Current);
         HomeLayoutService.LayoutChanged += cfg => Avalonia.Threading.Dispatcher.UIThread.Post(() => ApplyHomeLayout(cfg));
+        _host.PrivacyMaskChanged += masked => Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            MotionEngine.PlayPrivacyMaskMorph(_txtEquity);
+            MotionEngine.PlayPrivacyMaskMorph(_txtCash);
+            if (masked)
+            {
+                _txtEquity.Text = "••••••";
+                _txtCash.Text = "••••••";
+            }
+            else if (_lastStatus.ValueKind == JsonValueKind.Object)
+            {
+                RenderStatus(_lastStatus, _lastCryptoOmni);
+            }
+        });
     }
 
     private void ApplyHomeLayout(HomeLayoutConfig cfg)
@@ -468,6 +541,11 @@ public sealed class HomeView : UserControl, IWorkstationView
 
         string ColFor(long ms, long ok, long warn) => ms <= 0 ? "#94A3B8" : (ms <= ok ? "#22C55E" : (ms <= warn ? "#F59E0B" : "#EF4444"));
         var tbEng = RowMetric(LocaleService.T("① 本地引擎 IPC (当前 / P50 · 目标<30ms)", "① Local Engine IPC (Cur / P50 · <30ms)"), snap.EngineRttMs > 0 ? $"{snap.EngineRttMs}ms / {snap.EngineP50Ms}ms" : "--", ColFor(snap.EngineP50Ms > 0 ? snap.EngineP50Ms : snap.EngineRttMs, 30, 100));
+        if (_isCryptoMode)
+        {
+            string crV = string.IsNullOrWhiteSpace(_host.ActiveCryptoVenue) ? "Binance" : _host.ActiveCryptoVenue.ToUpperInvariant();
+            RowMetric(LocaleService.T($"★ 当前加密所 ({crV} · 目标<100ms)", $"★ Active Crypto ({crV} · <100ms)"), _cryptoVenueRttMs > 0 ? $"{_cryptoVenueRttMs}ms" : LocaleService.T("测速中…", "Probing..."), ColFor(_cryptoVenueRttMs, 100, 220));
+        }
         RowMetric(LocaleService.T("② 实时行情通道 (MTM / 盘口)", "② Market Data Feed (MTM / Book)"), snap.MarketFeedMs > 0 ? $"{snap.MarketFeedMs}ms" : LocaleService.T("待采样", "Idle"), ColFor(snap.MarketFeedMs, 250, 600));
         RowMetric(LocaleService.T("③ 交易执行通道 (下单 / 预检)", "③ Order Execution (EMS / Preview)"), snap.VenueExecMs > 0 ? $"{snap.VenueExecMs}ms" : LocaleService.T("待发单", "Idle"), ColFor(snap.VenueExecMs, 350, 800));
         RowMetric(LocaleService.T("④ 重算研究 / AI（已完全隔离）", "④ Research / AI (Isolated)"), snap.LastResearchMs > 0 ? $"{snap.LastResearchMs}ms" : LocaleService.T("空闲", "Idle"), "#94A3B8");
@@ -710,15 +788,12 @@ public sealed class HomeView : UserControl, IWorkstationView
 
         var sp = new StackPanel { Margin = new Thickness(12, 9) };
         sp.Children.Add(hdr); sp.Children.Add(valTxt); sp.Children.Add(subTxt);
-        // 直接在 Bento 玻璃卡上响应点击与悬停，彻底消除嵌套 Button 带来的双层模糊虚边
         var card = new Border
         {
             Classes = { "bento-pane" },
             Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand),
             Child = sp,
         };
-        card.PointerEntered += (_, _) => card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderHoverBrush"));
-        card.PointerExited += (_, _) => card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
         card.PointerPressed += (_, e) => { if (e.GetCurrentPoint(card).Properties.IsLeftButtonPressed) onClick(); };
         return card;
     }
@@ -789,6 +864,132 @@ public sealed class HomeView : UserControl, IWorkstationView
         _gridFills.InvalidateVisual();
     }
 
+    private void SwitchMarketInstant(bool cryptoMode)
+    {
+        if (_isCryptoMode == cryptoMode) return;
+        _isCryptoMode = cryptoMode;
+        ApplyModeStyle();
+        // 0ms 瞬时重绘：直接切换独立常驻的双域内存/磁盘缓存，绝不卡顿或清空界面
+        if (!_homeHydratedOnce) HydrateFromCacheSync();
+        var activeStatus = GetActiveDomainStatus();
+        if (activeStatus.ValueKind == JsonValueKind.Object || _lastCryptoOmni.ValueKind == JsonValueKind.Object)
+            RenderStatus(activeStatus.ValueKind == JsonValueKind.Object ? activeStatus : _lastStatus, _lastCryptoOmni);
+        RenderActiveMarketPulse();
+        UpdateLatencyBadge();
+        if (cryptoMode) _ = ProbeCryptoVenueLatencyAsync(force: true);
+        MotionEngine.PlayTabCrossFade(_bodyGrid, cryptoMode ? 10 : -10);
+        // 15s 新鲜度节流：若双域刚同步过，切来切去 0 网络开销；过期则后台静默拉取最新
+        if ((DateTime.UtcNow - _lastNetRefreshUtc) >= TimeSpan.FromSeconds(15))
+            _ = RefreshAsync(silent: true);
+    }
+
+    private void UpdateLatencyBadge()
+    {
+        if (_isCryptoMode)
+        {
+            string venue = string.IsNullOrWhiteSpace(_host.ActiveCryptoVenue) ? "binance" : _host.ActiveCryptoVenue.Trim().ToUpperInvariant();
+            long ms = _cryptoVenueRttMs;
+            if (ms <= 0 && _lastCryptoOmni.ValueKind == JsonValueKind.Object)
+            {
+                double wsMs = _lastCryptoOmni.GetPathDbl(0, "ws_status", "avg_latency_ms");
+                if (wsMs > 0)
+                {
+                    ms = (long)Math.Round(wsMs);
+                    _cryptoVenueRttSource = $"{venue} WS";
+                }
+            }
+            if (ms > 0)
+            {
+                // 加密交易所外网 SLA：<100ms 绿 · 100~220ms 黄 · >220ms 红
+                string col = ms < 100 ? "#22C55E" : (ms < 220 ? "#F59E0B" : "#EF4444");
+                _latDot.Fill = new SolidColorBrush(Color.Parse(col));
+                _txtLatency.Foreground = new SolidColorBrush(Color.Parse(col));
+                _txtLatency.Text = $"{ms}ms";
+                string src = string.IsNullOrEmpty(_cryptoVenueRttSource) ? venue : _cryptoVenueRttSource;
+                ToolTip.SetTip(_latBtn, $"{src} 实时延迟：{ms}ms（目标 <100ms）· 点击查看完整链路");
+            }
+            else
+            {
+                _latDot.Fill = new SolidColorBrush(Color.Parse("#94A3B8"));
+                _txtLatency.Foreground = new SolidColorBrush(Color.Parse("#94A3B8"));
+                _txtLatency.Text = "测速中";
+                ToolTip.SetTip(_latBtn, $"正在探测 {venue} 实时连接延迟…");
+            }
+        }
+        else
+        {
+            long ms = _lastEngineRttMs > 0 ? _lastEngineRttMs : _lastEngineP50Ms;
+            if (ms <= 0) return;
+            string col = ms < 30 ? "#22C55E" : (ms < 100 ? "#F59E0B" : "#EF4444");
+            _latDot.Fill = new SolidColorBrush(Color.Parse(col));
+            _txtLatency.Foreground = new SolidColorBrush(Color.Parse(col));
+            _txtLatency.Text = $"{ms}ms";
+            ToolTip.SetTip(_latBtn, $"美股 / 本地引擎 IPC 延迟：{ms}ms（P50 {_lastEngineP50Ms}ms · 目标 <30ms）· 点击查看完整链路");
+        }
+    }
+
+    private async Task ProbeCryptoVenueLatencyAsync(bool force = false)
+    {
+        if (_cryptoPingInFlight) return;
+        if (!force && (DateTime.UtcNow - _lastCryptoPingUtc).TotalSeconds < 8) return;
+        _cryptoPingInFlight = true;
+        _lastCryptoPingUtc = DateTime.UtcNow;
+        try
+        {
+            string venue = (string.IsNullOrWhiteSpace(_host.ActiveCryptoVenue) ? "binance" : _host.ActiveCryptoVenue).Trim().ToLowerInvariant();
+            string url = venue switch
+            {
+                "okx" => "https://www.okx.com/api/v5/public/time",
+                "bybit" => "https://api.bybit.com/v5/market/time",
+                "bitget" => "https://api.bitget.com/api/v2/public/time",
+                "gateio" => "https://api.gateio.ws/api/v4/spot/time",
+                "kucoin" => "https://api.kucoin.com/api/v1/timestamp",
+                "hyperliquid" => "https://api.hyperliquid.xyz/info",
+                _ => "https://api.binance.com/api/v3/ping",
+            };
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            using var resp = venue == "hyperliquid"
+                ? await CryptoPingClient.PostAsync(url, new System.Net.Http.StringContent("{\"type\":\"meta\"}", System.Text.Encoding.UTF8, "application/json"))
+                : await CryptoPingClient.GetAsync(url);
+            sw.Stop();
+            if (resp.IsSuccessStatusCode)
+            {
+                _cryptoVenueRttMs = sw.ElapsedMilliseconds;
+                _cryptoVenueRttSource = $"{venue.ToUpperInvariant()} 直连";
+            }
+            else
+            {
+                // 若直连受限，回退读后端 WS 实时平均延迟
+                double wsMs = _lastCryptoOmni.ValueKind == JsonValueKind.Object ? _lastCryptoOmni.GetPathDbl(0, "ws_status", "avg_latency_ms") : 0;
+                if (wsMs > 0)
+                {
+                    _cryptoVenueRttMs = (long)Math.Round(wsMs);
+                    _cryptoVenueRttSource = $"{venue.ToUpperInvariant()} WS";
+                }
+            }
+        }
+        catch
+        {
+            double wsMs = _lastCryptoOmni.ValueKind == JsonValueKind.Object ? _lastCryptoOmni.GetPathDbl(0, "ws_status", "avg_latency_ms") : 0;
+            if (wsMs > 0)
+            {
+                string venue = (string.IsNullOrWhiteSpace(_host.ActiveCryptoVenue) ? "binance" : _host.ActiveCryptoVenue).Trim().ToUpperInvariant();
+                _cryptoVenueRttMs = (long)Math.Round(wsMs);
+                _cryptoVenueRttSource = $"{venue} WS";
+            }
+        }
+        finally
+        {
+            _cryptoPingInFlight = false;
+            Avalonia.Threading.Dispatcher.UIThread.Post(UpdateLatencyBadge);
+        }
+    }
+
+    private JsonElement GetActiveDomainStatus()
+        => _isCryptoMode
+            ? (_lastCryptoStatus.ValueKind == JsonValueKind.Object ? _lastCryptoStatus : _lastStatus)
+            : (_lastTradfiStatus.ValueKind == JsonValueKind.Object ? _lastTradfiStatus : _lastStatus);
+
     private void ApplyModeStyle()
     {
         _btnTradfi.Background = !_isCryptoMode ? UiFactory.ResBrush("AccentBlueBrush", "#3B82F6") : Brushes.Transparent;
@@ -823,65 +1024,130 @@ public sealed class HomeView : UserControl, IWorkstationView
 
     private bool _homeHydratedOnce;
 
-    /// <summary>冷启首帧 0ms 瞬时缓存注水：从内存/磁盘快照即刻绘制净值曲线、热力图与策略卡，零白屏等待。</summary>
+    /// <summary>冷启首帧 0ms 瞬时缓存注水：双市场域独立快照并行注水，零白屏等待。</summary>
     public void HydrateFromCacheSync()
     {
         if (_homeHydratedOnce) return;
         bool hasAny = false;
-        if (DesktopCacheService.TryGet("home_status_v1", out var cSt, out _)) { _lastStatus = cSt; _lastTradfiStatus = cSt; hasAny = true; }
+        if (DesktopCacheService.TryGet("home_status_tradfi_v1", out var cUs, out _)
+            || DesktopCacheService.TryGet("home_status_v1", out cUs, out _))
+        {
+            _lastTradfiStatus = cUs;
+            if (!_isCryptoMode) _lastStatus = cUs;
+            hasAny = true;
+        }
+        if (DesktopCacheService.TryGet("home_status_crypto_v1", out var cCrSt, out _))
+        {
+            _lastCryptoStatus = cCrSt;
+            if (_isCryptoMode) _lastStatus = cCrSt;
+            hasAny = true;
+        }
         if (DesktopCacheService.TryGet("cr_omni_binance_all", out var cCr, out _)) { _lastCryptoOmni = cCr; hasAny = true; }
         if (DesktopCacheService.TryGet("mkt_mtm_tradfi_v1", out var cMtm, out _)) { _lastMtmTradfi = cMtm; hasAny = true; }
         if (DesktopCacheService.TryGet("mkt_mtm_crypto_v1", out var cMtmCr, out _)) { _lastMtmCrypto = cMtmCr; hasAny = true; }
-        DesktopCacheService.TryGet("pred_overview_v1", out var cPred, out _);
-        DesktopCacheService.TryGet("home_autopilot_v1", out var cAuto, out _);
+        if (DesktopCacheService.TryGet("pred_overview_v1", out var cPred, out _)) _lastPredOverview = cPred;
+        if (DesktopCacheService.TryGet("home_autopilot_v1", out var cAuto, out _)) _lastAutopilot = cAuto;
         if (!hasAny) return;
         _homeHydratedOnce = true;
-        if (_lastStatus.ValueKind == JsonValueKind.Object) RenderStatus(_lastStatus, _lastCryptoOmni);
+        var active = GetActiveDomainStatus();
+        if (active.ValueKind == JsonValueKind.Object || _lastCryptoOmni.ValueKind == JsonValueKind.Object)
+            RenderStatus(active.ValueKind == JsonValueKind.Object ? active : _lastStatus, _lastCryptoOmni);
         RenderActiveMarketPulse();
         RenderStrategyCards(
             _lastTradfiStatus.ValueKind == JsonValueKind.Object ? _lastTradfiStatus : _lastStatus,
             _lastCryptoOmni,
-            cPred,
-            cAuto);
+            _lastPredOverview,
+            _lastAutopilot);
     }
 
     public async Task RefreshAsync(bool silent = false)
     {
         if (!_homeHydratedOnce) HydrateFromCacheSync();
+        bool forceNet = !silent;
+        var swrTtl = TimeSpan.FromSeconds(14);
         if (!silent && !_homeHydratedOnce) _host.SetBusy(true, "同步工作台、策略监控与美股板块…");
         try
         {
             string usVenue = string.IsNullOrWhiteSpace(_host.ActiveTradfiVenue) ? "schwab" : _host.ActiveTradfiVenue;
             string crVenue = string.IsNullOrWhiteSpace(_host.ActiveCryptoVenue) ? "binance" : _host.ActiveCryptoVenue;
-            string activeVenue = _isCryptoMode ? crVenue : usVenue;
 
-            var tSt = _host.Api.GetAsync($"/api/status?venue={Uri.EscapeDataString(activeVenue)}", suppressAuthEvent: silent);
-            var tUsSt = _isCryptoMode
-                ? _host.Api.GetAsync($"/api/status?venue={Uri.EscapeDataString(usVenue)}", suppressAuthEvent: true)
-                : tSt;
-            var tCr = _host.Api.GetAsync("/api/crypto/omni", suppressAuthEvent: silent);
-            var tMtm = _host.Api.GetAsync("/api/realtime/mtm?domain=tradfi", suppressAuthEvent: true);
-            var tMtmCr = _host.Api.GetAsync("/api/realtime/mtm?domain=crypto", suppressAuthEvent: true);
-            var tPred = _host.Api.GetAsync("/api/prediction/overview", suppressAuthEvent: true);
-            var tAuto = _host.Api.GetAsync("/api/autopilot/center", suppressAuthEvent: true);
-            await Task.WhenAll(tSt, tUsSt, tCr, tMtm, tMtmCr, tPred, tAuto);
+            // 渐进式独立子面板并发拉取：谁先回来谁先渲染，彻底消除 Task.WhenAll 木桶效应！
+            var tUsSt = _host.Api.GetSwrAsync($"/api/status?venue={Uri.EscapeDataString(usVenue)}", swrTtl, forceNet, suppressAuthEvent: silent);
+            var tCrSt = _host.Api.GetSwrAsync($"/api/status?venue={Uri.EscapeDataString(crVenue)}", swrTtl, forceNet, suppressAuthEvent: true);
+            var tCr = _host.Api.GetSwrAsync("/api/crypto/omni", swrTtl, forceNet, suppressAuthEvent: silent);
+            var tMtm = _host.Api.GetSwrAsync("/api/realtime/mtm?domain=tradfi", swrTtl, forceNet, suppressAuthEvent: true);
+            var tMtmCr = _host.Api.GetSwrAsync("/api/realtime/mtm?domain=crypto", swrTtl, forceNet, suppressAuthEvent: true);
+            var tPred = _host.Api.GetSwrAsync("/api/prediction/overview", TimeSpan.FromSeconds(30), forceNet, suppressAuthEvent: true);
+            var tAuto = _host.Api.GetSwrAsync("/api/autopilot/center", TimeSpan.FromSeconds(25), forceNet, suppressAuthEvent: true);
 
-            if (tSt.Result.Ok) { _lastStatus = tSt.Result.Data; if (!_isCryptoMode) DesktopCacheService.Set("home_status_v1", tSt.Result.Data); }
-            if (tUsSt.Result.Ok) { _lastTradfiStatus = tUsSt.Result.Data; DesktopCacheService.Set("home_status_v1", tUsSt.Result.Data); }
-            if (tCr.Result.Ok) { _lastCryptoOmni = tCr.Result.Data; DesktopCacheService.Set("cr_omni_binance_all", tCr.Result.Data); }
-            if (tMtm.Result.Ok) { _lastMtmTradfi = tMtm.Result.Data; DesktopCacheService.Set("mkt_mtm_tradfi_v1", tMtm.Result.Data); }
-            if (tMtmCr.Result.Ok) { _lastMtmCrypto = tMtmCr.Result.Data; DesktopCacheService.Set("mkt_mtm_crypto_v1", tMtmCr.Result.Data); }
-            if (tPred.Result.Ok) DesktopCacheService.Set("pred_overview_v1", tPred.Result.Data);
-            if (tAuto.Result.Ok) DesktopCacheService.Set("home_autopilot_v1", tAuto.Result.Data);
+            async Task HandleMtmAsync()
+            {
+                await Task.WhenAll(tMtm, tMtmCr);
+                bool dirty = false;
+                if (tMtm.Result.Ok) { _lastMtmTradfi = tMtm.Result.Data; DesktopCacheService.Set("mkt_mtm_tradfi_v1", tMtm.Result.Data); dirty = true; }
+                if (tMtmCr.Result.Ok) { _lastMtmCrypto = tMtmCr.Result.Data; DesktopCacheService.Set("mkt_mtm_crypto_v1", tMtmCr.Result.Data); dirty = true; }
+                if (dirty) RenderActiveMarketPulse();
+            }
+
+            async Task HandleMainStatusAsync()
+            {
+                await Task.WhenAll(tUsSt, tCr);
+                if (tUsSt.Result.Ok)
+                {
+                    _lastTradfiStatus = tUsSt.Result.Data;
+                    DesktopCacheService.Set("home_status_tradfi_v1", tUsSt.Result.Data);
+                    DesktopCacheService.Set("home_status_v1", tUsSt.Result.Data);
+                }
+                if (tCr.Result.Ok)
+                {
+                    _lastCryptoOmni = tCr.Result.Data;
+                    DesktopCacheService.Set("cr_omni_binance_all", tCr.Result.Data);
+                }
+                if (!_isCryptoMode && tUsSt.Result.Ok)
+                {
+                    _lastStatus = _lastTradfiStatus;
+                    _homeHydratedOnce = true;
+                    RenderStatus(_lastStatus, _lastCryptoOmni);
+                }
+                else if (_isCryptoMode && tCr.Result.Ok)
+                {
+                    _homeHydratedOnce = true;
+                    RenderStatus(GetActiveDomainStatus(), _lastCryptoOmni);
+                }
+            }
+
+            async Task HandleCryptoStatusAsync()
+            {
+                var r = await tCrSt;
+                if (r.Ok)
+                {
+                    _lastCryptoStatus = r.Data;
+                    DesktopCacheService.Set("home_status_crypto_v1", r.Data);
+                    if (_isCryptoMode)
+                    {
+                        _lastStatus = _lastCryptoStatus;
+                        _homeHydratedOnce = true;
+                        RenderStatus(_lastStatus, _lastCryptoOmni);
+                    }
+                }
+            }
+
+            async Task HandleStrategyCardsAsync()
+            {
+                await Task.WhenAll(tUsSt, tCr, tPred, tAuto);
+                if (tPred.Result.Ok) { _lastPredOverview = tPred.Result.Data; DesktopCacheService.Set("pred_overview_v1", tPred.Result.Data); }
+                if (tAuto.Result.Ok) { _lastAutopilot = tAuto.Result.Data; DesktopCacheService.Set("home_autopilot_v1", tAuto.Result.Data); }
+                RenderStrategyCards(
+                    _lastTradfiStatus.ValueKind == JsonValueKind.Object ? _lastTradfiStatus : _lastStatus,
+                    _lastCryptoOmni,
+                    _lastPredOverview,
+                    _lastAutopilot);
+            }
+
+            await Task.WhenAll(HandleMtmAsync(), HandleMainStatusAsync(), HandleCryptoStatusAsync(), HandleStrategyCardsAsync());
+            if (_isCryptoMode) _ = ProbeCryptoVenueLatencyAsync(force: false);
+            _lastNetRefreshUtc = DateTime.UtcNow;
             _homeHydratedOnce = true;
-
-            if (tSt.Result.Ok) RenderStatus(_lastStatus, _lastCryptoOmni);
-            RenderActiveMarketPulse();
-            RenderStrategyCards(
-                _lastTradfiStatus.ValueKind == JsonValueKind.Object ? _lastTradfiStatus : _lastStatus,
-                _lastCryptoOmni,
-                tPred.Result.Ok ? tPred.Result.Data : default,
-                tAuto.Result.Ok ? tAuto.Result.Data : default);
         }
         finally
         {
@@ -1080,10 +1346,28 @@ public sealed class HomeView : UserControl, IWorkstationView
             if (axDd > 0) maxDd = axDd;
         }
 
-        if (eq > 0) MotionEngine.AnimateNumericValue(_txtEquity, eq, v => $"${v:N2}");
-        else _txtEquity.Text = "$--";
-        if (cash > 0) MotionEngine.AnimateNumericValue(_txtCash, cash, v => $"${v:N2}");
-        else _txtCash.Text = "--";
+        if (_host.PrivacyMasked)
+        {
+            _txtEquity.Text = "••••••";
+            _txtCash.Text = "••••••";
+        }
+        else
+        {
+            if (_isCryptoMode)
+            {
+                if (eq > 0) MotionEngine.AnimateNumericValue(_txtEquity, eq, v => $"{v:N2} USDT");
+                else _txtEquity.Text = "-- USDT";
+                if (cash > 0) MotionEngine.AnimateNumericValue(_txtCash, cash, v => $"{v:N2} USDT");
+                else _txtCash.Text = "-- USDT";
+            }
+            else
+            {
+                if (eq > 0) MotionEngine.AnimateNumericValue(_txtEquity, eq, v => $"${v:N2}");
+                else _txtEquity.Text = "$--";
+                if (cash > 0) MotionEngine.AnimateNumericValue(_txtCash, cash, v => $"${v:N2}");
+                else _txtCash.Text = "--";
+            }
+        }
         var retBrush = UiFactory.ResBrush(retPct >= 0 ? "GainBrush" : "LossBrush", retPct >= 0 ? "#22C55E" : "#EF4444");
         MotionEngine.AnimateNumericValue(_txtRet, retPct, v => $"{(v >= 0 ? "+" : "")}{v:0.00}%", retBrush);
         _txtRisk.Text = $"{riskGrade} {riskScore:0}";

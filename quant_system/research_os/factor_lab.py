@@ -13,7 +13,7 @@ import math
 import statistics
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -21,6 +21,16 @@ from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
 from quant_system.research_os.hmm_regime import canonicalize_market, fit_hmm_regimes
 from quant_system.research_os.orderflow_features import extract_microstructure_features
+from quant_system.research_os.panel_alpha_algebra import (
+    CRYPTO_FORBIDDEN_FIELD_NAMES,
+    PanelFeatureBundle,
+    cs_demean_masked,
+    cs_neutralize_masked,
+    cs_rank_masked,
+    cs_winsorize_masked,
+    cs_zscore_masked,
+    is_crypto_market,
+)
 
 SAVED_RUNS_PATH = RUNTIME / "research_os" / "saved_factor_runs.json"
 SAVED_RUNS_LOCK = RUNTIME / "research_os" / "saved_factor_runs.lock"
@@ -121,54 +131,75 @@ PRESET_FACTORS: list[dict[str, str]] = [
 
 
 # ---------------------------------------------------------------------------
-# 1. 安全时间序列算子库（全部严格因果，绝不引用未来 bar）
+# 1. 安全时间序列与横截面算子库（全部严格因果，支持 1D (T,) 与 2D (T, N) axis=0）
 # ---------------------------------------------------------------------------
-def _to_arr(x: Any, n: int) -> np.ndarray:
+def _to_arr(x: Any, target_shape: int | tuple[int, ...]) -> np.ndarray:
+    shape = (target_shape,) if isinstance(target_shape, int) else tuple(target_shape)
     if isinstance(x, np.ndarray):
-        return x.astype(np.float64, copy=False)
-    return np.full(n, float(x), dtype=np.float64)
+        arr = x.astype(np.float64, copy=False)
+        if arr.shape == shape:
+            return arr
+        return np.broadcast_to(arr, shape).astype(np.float64, copy=True)
+    return np.full(shape, float(x), dtype=np.float64)
+
+
+def _apply_colwise_2d(fn: Callable[..., np.ndarray], x: np.ndarray, *args: Any) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
+    t_len, n_cols = arr.shape
+    out = np.full((t_len, n_cols), np.nan, dtype=np.float64)
+    for j in range(n_cols):
+        out[:, j] = fn(arr[:, j], *args)
+    return out
 
 
 def _op_delay(x: np.ndarray, d: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     step = max(0, int(d))
-    out = np.full(x.size, np.nan, dtype=np.float64)
     if step == 0:
-        return x.copy()
-    if step < x.size:
-        out[step:] = x[:-step]
+        return arr.copy()
+    out = np.full(arr.shape, np.nan, dtype=np.float64)
+    if step < arr.shape[0]:
+        out[step:] = arr[:-step]
     return out
 
 
 def _op_ts_delta(x: np.ndarray, d: int) -> np.ndarray:
-    return x - _op_delay(x, d)
+    arr = np.asarray(x, dtype=np.float64)
+    return arr - _op_delay(arr, d)
 
 
 def _op_ts_ret(x: np.ndarray, d: int) -> np.ndarray:
-    prev = _op_delay(x, d)
-    return np.where(np.abs(prev) > 1e-12, (x - prev) / prev, np.nan)
+    arr = np.asarray(x, dtype=np.float64)
+    prev = _op_delay(arr, d)
+    valid = np.isfinite(arr) & np.isfinite(prev) & (np.abs(prev) > 1e-12)
+    safe_prev = np.where(valid, prev, 1.0)
+    return np.where(valid, (arr - prev) / safe_prev, np.nan)
 
 
 def _op_ts_mean(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(1, int(w))
-    n = x.size
-    if n == 0:
-        return np.zeros(0, dtype=np.float64)
+    t_len = arr.shape[0]
+    if t_len == 0:
+        return np.zeros(arr.shape, dtype=np.float64)
     min_cnt = max(1, min(w, 2))
     if w <= 256:
-        arr = np.asarray(x, dtype=np.float64)
-        padded = np.concatenate([np.full(w - 1, np.nan, dtype=np.float64), arr])
-        win = np.lib.stride_tricks.sliding_window_view(padded, w)
+        pad_shape = (w - 1,) + arr.shape[1:]
+        padded = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), arr], axis=0)
+        win = np.lib.stride_tricks.sliding_window_view(padded, w, axis=0)
         fin = np.isfinite(win)
-        cnt = np.sum(fin, axis=1)
+        cnt = np.sum(fin, axis=-1)
         safe = np.where(fin, win, 0.0)
-        out = np.full(n, np.nan, dtype=np.float64)
+        out = np.full(arr.shape, np.nan, dtype=np.float64)
         ok = cnt >= min_cnt
-        out[ok] = np.sum(safe[ok], axis=1) / cnt[ok]
+        out[ok] = np.sum(safe, axis=-1)[ok] / cnt[ok]
         return out
-    out = np.full(n, np.nan, dtype=np.float64)
-    for i in range(n):
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_mean, arr, w)
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    for i in range(t_len):
         lo = max(0, i - w + 1)
-        seg = x[lo : i + 1]
+        seg = arr[lo : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size >= min_cnt:
             out[i] = float(np.mean(fin))
@@ -176,25 +207,28 @@ def _op_ts_mean(x: np.ndarray, w: int) -> np.ndarray:
 
 
 def _op_ts_sum(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(1, int(w))
-    n = x.size
-    if n == 0:
-        return np.zeros(0, dtype=np.float64)
+    t_len = arr.shape[0]
+    if t_len == 0:
+        return np.zeros(arr.shape, dtype=np.float64)
     if w <= 256:
-        arr = np.asarray(x, dtype=np.float64)
-        padded = np.concatenate([np.full(w - 1, np.nan, dtype=np.float64), arr])
-        win = np.lib.stride_tricks.sliding_window_view(padded, w)
+        pad_shape = (w - 1,) + arr.shape[1:]
+        padded = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), arr], axis=0)
+        win = np.lib.stride_tricks.sliding_window_view(padded, w, axis=0)
         fin = np.isfinite(win)
-        cnt = np.sum(fin, axis=1)
+        cnt = np.sum(fin, axis=-1)
         safe = np.where(fin, win, 0.0)
-        out = np.full(n, np.nan, dtype=np.float64)
+        out = np.full(arr.shape, np.nan, dtype=np.float64)
         ok = cnt >= 1
-        out[ok] = np.sum(safe[ok], axis=1)
+        out[ok] = np.sum(safe, axis=-1)[ok]
         return out
-    out = np.full(n, np.nan, dtype=np.float64)
-    for i in range(n):
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_sum, arr, w)
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    for i in range(t_len):
         lo = max(0, i - w + 1)
-        seg = x[lo : i + 1]
+        seg = arr[lo : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size >= 1:
             out[i] = float(np.sum(fin))
@@ -202,27 +236,30 @@ def _op_ts_sum(x: np.ndarray, w: int) -> np.ndarray:
 
 
 def _op_ts_std(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(2, int(w))
-    n = x.size
-    if n == 0:
-        return np.zeros(0, dtype=np.float64)
+    t_len = arr.shape[0]
+    if t_len == 0:
+        return np.zeros(arr.shape, dtype=np.float64)
     if w <= 256:
-        arr = np.asarray(x, dtype=np.float64)
-        padded = np.concatenate([np.full(w - 1, np.nan, dtype=np.float64), arr])
-        win = np.lib.stride_tricks.sliding_window_view(padded, w)
+        pad_shape = (w - 1,) + arr.shape[1:]
+        padded = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), arr], axis=0)
+        win = np.lib.stride_tricks.sliding_window_view(padded, w, axis=0)
         fin = np.isfinite(win)
-        cnt = np.sum(fin, axis=1)
+        cnt = np.sum(fin, axis=-1)
         safe = np.where(fin, win, 0.0)
-        mu = np.divide(np.sum(safe, axis=1), np.maximum(cnt, 1), dtype=np.float64)
-        diff = np.where(fin, win - mu[:, None], 0.0)
-        out = np.full(n, np.nan, dtype=np.float64)
+        mu = np.divide(np.sum(safe, axis=-1), np.maximum(cnt, 1), dtype=np.float64)
+        diff = np.where(fin, win - mu[..., None], 0.0)
+        out = np.full(arr.shape, np.nan, dtype=np.float64)
         ok = cnt >= 2
-        out[ok] = np.sqrt(np.sum(diff[ok] * diff[ok], axis=1) / cnt[ok])
+        out[ok] = np.sqrt(np.sum(diff * diff, axis=-1)[ok] / cnt[ok])
         return out
-    out = np.full(n, np.nan, dtype=np.float64)
-    for i in range(n):
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_std, arr, w)
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    for i in range(t_len):
         lo = max(0, i - w + 1)
-        seg = x[lo : i + 1]
+        seg = arr[lo : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size >= 2:
             out[i] = float(np.std(fin))
@@ -230,36 +267,71 @@ def _op_ts_std(x: np.ndarray, w: int) -> np.ndarray:
 
 
 def _op_ts_zscore(x: np.ndarray, w: int) -> np.ndarray:
-    mu = _op_ts_mean(x, w)
-    sd = _op_ts_std(x, w)
-    out = np.zeros_like(x, dtype=np.float64)
-    mask = np.isfinite(sd) & (sd > 1e-12) & np.isfinite(x) & np.isfinite(mu)
-    np.divide(x - mu, sd, out=out, where=mask)
-    out[~np.isfinite(x)] = np.nan
+    arr = np.asarray(x, dtype=np.float64)
+    mu = _op_ts_mean(arr, w)
+    sd = _op_ts_std(arr, w)
+    out = np.full_like(arr, np.nan, dtype=np.float64)
+    finite_obs = np.isfinite(arr) & np.isfinite(mu) & np.isfinite(sd)
+    valid_var = finite_obs & (sd > 1e-12)
+    out[finite_obs] = 0.0
+    np.divide(arr - mu, sd, out=out, where=valid_var)
     return np.clip(out, -6.0, 6.0)
 
 
 def _op_ts_rank(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(2, int(w))
-    n = x.size
-    out = np.full(n, np.nan, dtype=np.float64)
-    for i in range(n):
-        if not math.isfinite(x[i]):
+    t_len = arr.shape[0]
+    if t_len == 0:
+        return np.zeros(arr.shape, dtype=np.float64)
+    if w <= 256:
+        pad_shape = (w - 1,) + arr.shape[1:]
+        padded = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), arr], axis=0)
+        win = np.lib.stride_tricks.sliding_window_view(padded, w, axis=0)
+        fin = np.isfinite(win)
+        cnt = np.sum(fin, axis=-1)
+        cur = arr[..., None]
+        le = fin & (win <= cur)
+        out = np.full(arr.shape, np.nan, dtype=np.float64)
+        ok = np.isfinite(arr) & (cnt >= 2)
+        out[ok] = np.sum(le, axis=-1)[ok] / cnt[ok]
+        return out
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_rank, arr, w)
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    for i in range(t_len):
+        if not math.isfinite(arr[i]):
             continue
         lo = max(0, i - w + 1)
-        seg = x[lo : i + 1]
+        seg = arr[lo : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size >= 2:
-            out[i] = float(np.mean(fin <= x[i]))
+            out[i] = float(np.mean(fin <= arr[i]))
     return out
 
 
 def _op_ts_max(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(1, int(w))
-    n = x.size
-    out = np.full(n, np.nan, dtype=np.float64)
-    for i in range(n):
-        seg = x[max(0, i - w + 1) : i + 1]
+    t_len = arr.shape[0]
+    if t_len == 0:
+        return np.zeros(arr.shape, dtype=np.float64)
+    if w <= 256:
+        pad_shape = (w - 1,) + arr.shape[1:]
+        padded = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), arr], axis=0)
+        win = np.lib.stride_tricks.sliding_window_view(padded, w, axis=0)
+        fin = np.isfinite(win)
+        cnt = np.sum(fin, axis=-1)
+        safe = np.where(fin, win, -np.inf)
+        out = np.full(arr.shape, np.nan, dtype=np.float64)
+        ok = cnt >= 1
+        out[ok] = np.max(safe, axis=-1)[ok]
+        return out
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_max, arr, w)
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    for i in range(t_len):
+        seg = arr[max(0, i - w + 1) : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size:
             out[i] = float(np.max(fin))
@@ -267,11 +339,27 @@ def _op_ts_max(x: np.ndarray, w: int) -> np.ndarray:
 
 
 def _op_ts_min(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(1, int(w))
-    n = x.size
-    out = np.full(n, np.nan, dtype=np.float64)
-    for i in range(n):
-        seg = x[max(0, i - w + 1) : i + 1]
+    t_len = arr.shape[0]
+    if t_len == 0:
+        return np.zeros(arr.shape, dtype=np.float64)
+    if w <= 256:
+        pad_shape = (w - 1,) + arr.shape[1:]
+        padded = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), arr], axis=0)
+        win = np.lib.stride_tricks.sliding_window_view(padded, w, axis=0)
+        fin = np.isfinite(win)
+        cnt = np.sum(fin, axis=-1)
+        safe = np.where(fin, win, np.inf)
+        out = np.full(arr.shape, np.nan, dtype=np.float64)
+        ok = cnt >= 1
+        out[ok] = np.min(safe, axis=-1)[ok]
+        return out
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_min, arr, w)
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    for i in range(t_len):
+        seg = arr[max(0, i - w + 1) : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size:
             out[i] = float(np.min(fin))
@@ -279,28 +367,74 @@ def _op_ts_min(x: np.ndarray, w: int) -> np.ndarray:
 
 
 def _op_ts_ema(x: np.ndarray, span: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(1, int(span))
     alpha = 2.0 / (w + 1.0)
-    out = np.full(x.size, np.nan, dtype=np.float64)
-    prev = math.nan
-    for i in range(x.size):
-        val = float(x[i])
-        if not math.isfinite(val):
+    if arr.ndim == 1:
+        out = np.full(arr.size, np.nan, dtype=np.float64)
+        prev = math.nan
+        for i in range(arr.size):
+            val = float(arr[i])
+            if not math.isfinite(val):
+                out[i] = prev
+                continue
+            prev = val if not math.isfinite(prev) else (alpha * val + (1.0 - alpha) * prev)
             out[i] = prev
-            continue
-        prev = val if not math.isfinite(prev) else (alpha * val + (1.0 - alpha) * prev)
-        out[i] = prev
+        return out
+
+    t_len, n_cols = arr.shape
+    out = np.full((t_len, n_cols), np.nan, dtype=np.float64)
+    if t_len == 0 or n_cols == 0:
+        return out
+    prev_vec = np.full(n_cols, np.nan, dtype=np.float64)
+    for t in range(t_len):
+        val = arr[t]
+        fin_v = np.isfinite(val)
+        fin_p = np.isfinite(prev_vec)
+        upd = np.where(fin_p, alpha * val + (1.0 - alpha) * prev_vec, val)
+        prev_vec = np.where(fin_v, upd, prev_vec)
+        out[t] = prev_vec
     return out
 
 
 def _op_ts_corr(x: np.ndarray, y: np.ndarray, w: int) -> np.ndarray:
+    ax, ay = np.broadcast_arrays(np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64))
     w = max(3, int(w))
-    n = x.size
-    out = np.full(n, np.nan, dtype=np.float64)
-    for i in range(n):
+    t_len = ax.shape[0]
+    if t_len == 0:
+        return np.zeros(ax.shape, dtype=np.float64)
+    if w <= 256:
+        pad_shape = (w - 1,) + ax.shape[1:]
+        pad_x = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), ax], axis=0)
+        pad_y = np.concatenate([np.full(pad_shape, np.nan, dtype=np.float64), ay], axis=0)
+        wx = np.lib.stride_tricks.sliding_window_view(pad_x, w, axis=0)
+        wy = np.lib.stride_tricks.sliding_window_view(pad_y, w, axis=0)
+        m = np.isfinite(wx) & np.isfinite(wy)
+        cnt = np.sum(m, axis=-1)
+        safe_cnt = np.maximum(cnt, 1)
+        mx = np.sum(np.where(m, wx, 0.0), axis=-1) / safe_cnt
+        my = np.sum(np.where(m, wy, 0.0), axis=-1) / safe_cnt
+        dx = np.where(m, wx - mx[..., None], 0.0)
+        dy = np.where(m, wy - my[..., None], 0.0)
+        sx = np.sqrt(np.sum(dx * dx, axis=-1) / safe_cnt)
+        sy = np.sqrt(np.sum(dy * dy, axis=-1) / safe_cnt)
+        cov = np.sum(dx * dy, axis=-1) / safe_cnt
+        out = np.full(ax.shape, np.nan, dtype=np.float64)
+        ok = cnt >= 3
+        nonzero = ok & (sx > 1e-12) & (sy > 1e-12)
+        out[ok] = 0.0
+        out[nonzero] = np.clip(cov[nonzero] / (sx[nonzero] * sy[nonzero]), -1.0, 1.0)
+        return out
+    if ax.ndim == 2:
+        out = np.full(ax.shape, np.nan, dtype=np.float64)
+        for j in range(ax.shape[1]):
+            out[:, j] = _op_ts_corr(ax[:, j], ay[:, j], w)
+        return out
+    out = np.full(t_len, np.nan, dtype=np.float64)
+    for i in range(t_len):
         lo = max(0, i - w + 1)
-        sx = x[lo : i + 1]
-        sy = y[lo : i + 1]
+        sx = ax[lo : i + 1]
+        sy = ay[lo : i + 1]
         m = np.isfinite(sx) & np.isfinite(sy)
         if int(np.sum(m)) >= 3:
             vx, vy = sx[m], sy[m]
@@ -312,12 +446,15 @@ def _op_ts_corr(x: np.ndarray, y: np.ndarray, w: int) -> np.ndarray:
 
 
 def _op_ts_slope(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(3, int(w))
-    n = x.size
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_slope, arr, w)
+    n = arr.size
     out = np.full(n, np.nan, dtype=np.float64)
     for i in range(n):
         lo = max(0, i - w + 1)
-        seg = x[lo : i + 1]
+        seg = arr[lo : i + 1]
         m = np.isfinite(seg)
         k = int(np.sum(m))
         if k >= 3:
@@ -330,12 +467,15 @@ def _op_ts_slope(x: np.ndarray, w: int) -> np.ndarray:
 
 
 def _op_ts_skew(x: np.ndarray, w: int) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(4, int(w))
-    n = x.size
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_ts_skew, arr, w)
+    n = arr.size
     out = np.full(n, np.nan, dtype=np.float64)
     for i in range(n):
         lo = max(0, i - w + 1)
-        seg = x[lo : i + 1]
+        seg = arr[lo : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size >= 4:
             mu = float(np.mean(fin))
@@ -352,94 +492,217 @@ def _op_s_log1p(x: np.ndarray) -> np.ndarray:
 
 
 def _op_winsorize(x: np.ndarray, limit: float = 3.0) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     lim = max(0.5, float(limit))
-    n = x.size
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_winsorize, arr, lim)
+    n = arr.size
     out = np.full(n, np.nan, dtype=np.float64)
     # 严格因果滚动截尾，避免全样本泄漏
     for i in range(n):
-        if not math.isfinite(x[i]):
+        if not math.isfinite(arr[i]):
             continue
-        seg = x[max(0, i - 59) : i + 1]
+        seg = arr[max(0, i - 59) : i + 1]
         fin = seg[np.isfinite(seg)]
         if fin.size < 5:
-            out[i] = x[i]
+            out[i] = arr[i]
             continue
         mu = float(np.median(fin))
         mad = float(np.median(np.abs(fin - mu))) * 1.4826
         sd = mad if mad > 1e-12 else float(np.std(fin))
         if sd <= 1e-12:
-            out[i] = x[i]
+            out[i] = arr[i]
         else:
-            out[i] = float(np.clip(x[i], mu - lim * sd, mu + lim * sd))
+            out[i] = float(np.clip(arr[i], mu - lim * sd, mu + lim * sd))
     return out
 
 
 def _op_rsi(x: np.ndarray, w: int = 14) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(2, int(w))
-    n = x.size
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_rsi, arr, w)
+    n = arr.size
     out = np.full(n, np.nan, dtype=np.float64)
     if n <= w:
         return out
-    diff = np.diff(x, prepend=x[0])
-    gains = np.where(diff > 0, diff, 0.0)
-    losses = np.where(diff < 0, -diff, 0.0)
-    avg_g = float(np.mean(gains[1 : w + 1]))
-    avg_l = float(np.mean(losses[1 : w + 1]))
-    out[w] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
-    for i in range(w + 1, n):
-        avg_g = (avg_g * (w - 1) + float(gains[i])) / w
-        avg_l = (avg_l * (w - 1) + float(losses[i])) / w
-        out[i] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+    if bool(np.all(np.isfinite(arr))):
+        diff = np.diff(arr, prepend=arr[0])
+        gains = np.where(diff > 0, diff, 0.0)
+        losses = np.where(diff < 0, -diff, 0.0)
+        avg_g = float(np.mean(gains[1 : w + 1]))
+        avg_l = float(np.mean(losses[1 : w + 1]))
+        out[w] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+        for i in range(w + 1, n):
+            avg_g = (avg_g * (w - 1) + float(gains[i])) / w
+            avg_l = (avg_l * (w - 1) + float(losses[i])) / w
+            out[i] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+        return out
+
+    # 含 NaN（晚上市或停牌缺口）严格因果 Wilder RSI：NaN 处输出 NaN，绝不把缺口误判为 100.0
+    prev_val = math.nan
+    init_gains: list[float] = []
+    init_losses: list[float] = []
+    avg_g = math.nan
+    avg_l = math.nan
+    for i in range(n):
+        v = float(arr[i])
+        if not math.isfinite(v):
+            continue
+        if not math.isfinite(prev_val):
+            prev_val = v
+            continue
+        d = v - prev_val
+        prev_val = v
+        g = d if d > 0.0 else 0.0
+        l_val = -d if d < 0.0 else 0.0
+        if not math.isfinite(avg_g):
+            init_gains.append(g)
+            init_losses.append(l_val)
+            if len(init_gains) == w:
+                avg_g = float(sum(init_gains) / w)
+                avg_l = float(sum(init_losses) / w)
+                out[i] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
+        else:
+            avg_g = (avg_g * (w - 1) + g) / w
+            avg_l = (avg_l * (w - 1) + l_val) / w
+            out[i] = 100.0 if avg_l <= 1e-12 else 100.0 - 100.0 / (1.0 + avg_g / avg_l)
     return out
 
 
 def _op_kaufman_er(x: np.ndarray, w: int = 10) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
     w = max(2, int(w))
-    n = x.size
+    if arr.ndim == 2:
+        return _apply_colwise_2d(_op_kaufman_er, arr, w)
+    n = arr.size
     out = np.full(n, np.nan, dtype=np.float64)
-    abs_d = np.abs(np.diff(x, prepend=x[0]))
+    if n <= w:
+        return out
+    abs_d = np.abs(np.diff(arr, prepend=arr[0]))
     for i in range(w, n):
-        denom = float(np.sum(abs_d[i - w + 1 : i + 1]))
-        out[i] = abs(x[i] - x[i - w]) / denom if denom > 1e-12 else 0.0
+        if not (math.isfinite(float(arr[i])) and math.isfinite(float(arr[i - w]))):
+            continue
+        seg_d = abs_d[i - w + 1 : i + 1]
+        if not np.all(np.isfinite(seg_d)):
+            continue
+        denom = float(np.sum(seg_d))
+        out[i] = abs(float(arr[i]) - float(arr[i - w])) / denom if denom > 1e-12 else 0.0
     return out
 
 
 def _op_ts_recency(x: np.ndarray, w: int = 5) -> np.ndarray:
     """严格因果时间近期度/重心算子（当 w=5, x=volume 时与 sig_0522=(V1+V2+V3+V4)/V5 逐位等价）。"""
+    arr = np.asarray(x, dtype=np.float64)
     w = max(2, min(120, int(w)))
-    n = x.size
-    out = np.full(n, np.nan, dtype=np.float64)
-    if n < w:
+    t_len = arr.shape[0]
+    out = np.full(arr.shape, np.nan, dtype=np.float64)
+    if t_len < w:
         return out
-    ax = np.abs(np.asarray(x, dtype=np.float64))
+    ax = np.abs(arr)
     weights = np.arange(w, dtype=np.float64)  # 最早 bar 权重 0，最新 bar 权重 w-1
-    for i in range(w - 1, n):
-        seg = ax[i - w + 1 : i + 1]
-        if not np.all(np.isfinite(seg)):
-            continue
-        denom = float(np.sum(seg))
-        if denom > 1e-12:
-            out[i] = float(np.dot(seg, weights) / denom)
+    win = np.lib.stride_tricks.sliding_window_view(ax, w, axis=0)
+    all_fin = np.all(np.isfinite(win), axis=-1)
+    safe = np.where(all_fin[..., None], win, 0.0)
+    denom = np.sum(safe, axis=-1)
+    ok = all_fin & (denom > 1e-12)
+    num = np.sum(safe * weights, axis=-1)
+    tail = out[w - 1 :]
+    tail[ok] = num[ok] / denom[ok]
     return out
 
 
 def _op_ts_concentration(x: np.ndarray, w: int = 5) -> np.ndarray:
     """严格因果时间集中度 HHI 算子（对应 sig_0524），值域 [1/w, 1]。"""
+    arr = np.asarray(x, dtype=np.float64)
     w = max(2, min(120, int(w)))
-    n = x.size
-    out = np.full(n, np.nan, dtype=np.float64)
-    if n < w:
+    t_len = arr.shape[0]
+    out = np.full(arr.shape, np.nan, dtype=np.float64)
+    if t_len < w:
         return out
-    ax = np.abs(np.asarray(x, dtype=np.float64))
-    for i in range(w - 1, n):
-        seg = ax[i - w + 1 : i + 1]
-        if not np.all(np.isfinite(seg)):
-            continue
-        denom = float(np.sum(seg))
-        if denom > 1e-12:
-            shares = seg / denom
-            out[i] = float(np.sum(shares * shares))
+    ax = np.abs(arr)
+    win = np.lib.stride_tricks.sliding_window_view(ax, w, axis=0)
+    all_fin = np.all(np.isfinite(win), axis=-1)
+    safe = np.where(all_fin[..., None], win, 0.0)
+    denom = np.sum(safe, axis=-1)
+    ok = all_fin & (denom > 1e-12)
+    safe_denom = np.where(ok, denom, 1.0)[..., None]
+    shares = np.where(ok[..., None], safe / safe_denom, 0.0)
+    hhi = np.sum(shares * shares, axis=-1)
+    tail = out[w - 1 :]
+    tail[ok] = hhi[ok]
     return out
+
+
+def _op_cs_neutralize_1d(y: np.ndarray, x: np.ndarray, w: int = 60) -> np.ndarray:
+    """1D 单标的上下文的严格因果滚动 60 期 OLS 中性化退化实现。"""
+    ay = np.asarray(y, dtype=np.float64)
+    ax = np.asarray(x, dtype=np.float64)
+    n = ay.size
+    out = np.full(n, np.nan, dtype=np.float64)
+    win = max(4, int(w))
+    for i in range(n):
+        if not (math.isfinite(float(ay[i])) and math.isfinite(float(ax[i]))):
+            continue
+        lo = max(0, i - win + 1)
+        sy = ay[lo : i + 1]
+        sx = ax[lo : i + 1]
+        m = np.isfinite(sy) & np.isfinite(sx)
+        if int(np.sum(m)) < 4:
+            continue
+        yv = sy[m]
+        xv = sx[m]
+        mx = float(np.mean(xv))
+        my = float(np.mean(yv))
+        dx = xv - mx
+        denom = float(np.dot(dx, dx))
+        beta = float(np.dot(dx, yv - my) / denom) if denom > 1e-12 else 0.0
+        out[i] = (float(ay[i]) - my) - beta * (float(ax[i]) - mx)
+    return out
+
+
+def _op_cs_rank(a: np.ndarray, *, tradable_mask: np.ndarray | None = None) -> np.ndarray:
+    arr = np.asarray(a, dtype=np.float64)
+    if arr.ndim == 2:
+        return cs_rank_masked(arr, tradable_mask=tradable_mask)
+    return 2.0 * _op_ts_rank(arr, 60) - 1.0
+
+
+def _op_cs_zscore(a: np.ndarray, *, tradable_mask: np.ndarray | None = None) -> np.ndarray:
+    arr = np.asarray(a, dtype=np.float64)
+    if arr.ndim == 2:
+        return cs_zscore_masked(arr, tradable_mask=tradable_mask)
+    return _op_ts_zscore(arr, 60)
+
+
+def _op_cs_demean(a: np.ndarray, *, tradable_mask: np.ndarray | None = None) -> np.ndarray:
+    arr = np.asarray(a, dtype=np.float64)
+    if arr.ndim == 2:
+        return cs_demean_masked(arr, tradable_mask=tradable_mask)
+    return arr - _op_ts_mean(arr, 60)
+
+
+def _op_cs_winsorize(a: np.ndarray, limit: float = 3.0, *, tradable_mask: np.ndarray | None = None) -> np.ndarray:
+    arr = np.asarray(a, dtype=np.float64)
+    if arr.ndim == 2:
+        return cs_winsorize_masked(arr, limit=float(limit), tradable_mask=tradable_mask)
+    return _op_winsorize(arr, float(limit))
+
+
+def _op_cs_neutralize(a: np.ndarray, b: np.ndarray, *, tradable_mask: np.ndarray | None = None) -> np.ndarray:
+    ay, ax = np.broadcast_arrays(np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64))
+    if ay.ndim == 2:
+        return cs_neutralize_masked(ay, ax, tradable_mask=tradable_mask)
+    return _op_cs_neutralize_1d(ay, ax, 60)
+
+
+_CS_MASKED_OPS: frozenset[str] = frozenset({
+    "cs_rank",
+    "cs_zscore",
+    "cs_demean",
+    "cs_winsorize",
+    "cs_neutralize",
+})
 
 
 _SAFE_OPS: dict[str, Callable[..., np.ndarray]] = {
@@ -468,6 +731,11 @@ _SAFE_OPS: dict[str, Callable[..., np.ndarray]] = {
     "recency": lambda a, w=5: _op_ts_recency(a, int(w)),
     "ts_concentration": lambda a, w=5: _op_ts_concentration(a, int(w)),
     "hhi": lambda a, w=5: _op_ts_concentration(a, int(w)),
+    "cs_rank": lambda a, *, tradable_mask=None: _op_cs_rank(a, tradable_mask=tradable_mask),
+    "cs_zscore": lambda a, *, tradable_mask=None: _op_cs_zscore(a, tradable_mask=tradable_mask),
+    "cs_demean": lambda a, *, tradable_mask=None: _op_cs_demean(a, tradable_mask=tradable_mask),
+    "cs_winsorize": lambda a, k=3.0, *, tradable_mask=None: _op_cs_winsorize(a, float(k), tradable_mask=tradable_mask),
+    "cs_neutralize": lambda a, b, *, tradable_mask=None: _op_cs_neutralize(a, b, tradable_mask=tradable_mask),
     "s_log1p": lambda a: _op_s_log1p(a),
     "log1p": lambda a: np.log1p(np.maximum(a, 0.0)),
     "log": lambda a: np.log(np.maximum(a, 1e-12)),
@@ -480,17 +748,24 @@ _SAFE_OPS: dict[str, Callable[..., np.ndarray]] = {
 }
 
 
-def compile_and_eval_factor(formula: str, fields: dict[str, np.ndarray]) -> np.ndarray:
-    """安全编译并求值单资产因子 AST 表达式（拒绝任意属性访问、下标、导入与非白名单函数）。"""
+def _eval_factor_ast(
+    formula: str,
+    fields: Mapping[str, np.ndarray],
+    *,
+    target_shape: tuple[int, ...],
+    tradable_mask: np.ndarray | None = None,
+    forbid_crypto_fields: bool = False,
+    market_label: str | None = None,
+    max_formula_len: int = 400,
+) -> np.ndarray:
+    """内部统一 AST 安全求值核（支持 1D 单资产与 2D 面板上下文，无状态可重入）。"""
     clean = str(formula or "").strip()
-    if not clean or len(clean) > 400:
-        raise ValueError("因子公式为空或超过 400 字符上限")
+    if not clean or len(clean) > max_formula_len:
+        raise ValueError(f"因子公式为空或超过 {max_formula_len} 字符上限")
     try:
         tree = ast.parse(clean, mode="eval")
     except SyntaxError as err:
         raise ValueError(f"因子公式语法错误: {err.msg}") from err
-
-    n = len(next(iter(fields.values())))
 
     def _eval(node: ast.AST) -> np.ndarray | float:
         if isinstance(node, ast.Expression):
@@ -502,8 +777,13 @@ def compile_and_eval_factor(formula: str, fields: dict[str, np.ndarray]) -> np.n
             return val
         if isinstance(node, ast.Name):
             key = node.id.strip().lower()
+            if forbid_crypto_fields and key in CRYPTO_FORBIDDEN_FIELD_NAMES:
+                ctx = market_label or "non-crypto"
+                raise ValueError(f"非加密市场上下文 ({ctx}) 禁止引用加密专属字段 '{node.id}'")
             if key in fields:
-                return fields[key].astype(np.float64, copy=False)
+                return _to_arr(fields[key], target_shape)
+            if key in CRYPTO_FORBIDDEN_FIELD_NAMES:
+                raise ValueError(f"当前非加密上下文未开放加密专属字段 '{node.id}'")
             raise ValueError(f"未知字段 '{node.id}'，可用字段: {', '.join(sorted(fields.keys()))}")
         if isinstance(node, ast.UnaryOp):
             operand = _eval(node.operand)
@@ -522,14 +802,34 @@ def compile_and_eval_factor(formula: str, fields: dict[str, np.ndarray]) -> np.n
             if isinstance(node.op, ast.Mult):
                 return lhs * rhs
             if isinstance(node.op, ast.Div):
-                rhs_arr = _to_arr(rhs, n) if isinstance(lhs, np.ndarray) or isinstance(rhs, np.ndarray) else rhs
-                if isinstance(rhs_arr, np.ndarray):
-                    lhs_arr = _to_arr(lhs, n)
-                    return np.where(np.abs(rhs_arr) > 1e-12, lhs_arr / rhs_arr, np.nan)
-                return lhs / rhs if abs(float(rhs)) > 1e-12 else math.nan
+                if isinstance(lhs, np.ndarray) or isinstance(rhs, np.ndarray):
+                    lhs_arr = _to_arr(lhs, target_shape)
+                    rhs_arr = _to_arr(rhs, target_shape)
+                    valid = np.isfinite(lhs_arr) & np.isfinite(rhs_arr) & (np.abs(rhs_arr) > 1e-12)
+                    safe_rhs = np.where(valid, rhs_arr, 1.0)
+                    return np.where(valid, lhs_arr / safe_rhs, np.nan)
+                return float(lhs) / float(rhs) if abs(float(rhs)) > 1e-12 else math.nan
             if isinstance(node.op, ast.Pow):
                 if isinstance(rhs, (int, float)) and abs(float(rhs)) <= 4.0:
-                    return np.power(np.abs(lhs), float(rhs)) * (np.sign(lhs) if float(rhs) % 2 == 1 else 1.0)
+                    exp_v = float(rhs)
+                    is_int_exp = abs(exp_v - round(exp_v)) <= 1e-9
+                    is_odd_int = is_int_exp and (int(round(exp_v)) % 2 != 0)
+                    if isinstance(lhs, np.ndarray):
+                        valid = np.isfinite(lhs) & ((np.abs(lhs) > 1e-12) | (exp_v >= 0.0))
+                        if not is_int_exp:
+                            valid = valid & (lhs >= 0.0)
+                        safe_lhs = np.where(valid, np.abs(lhs), 1.0)
+                        sign_part = np.where(lhs < 0.0, -1.0, 1.0) if is_odd_int else 1.0
+                        return np.where(valid, np.power(safe_lhs, exp_v) * sign_part, np.nan)
+                    lhs_f = float(lhs)
+                    if (
+                        not math.isfinite(lhs_f)
+                        or (abs(lhs_f) <= 1e-12 and exp_v < 0.0)
+                        or ((not is_int_exp) and lhs_f < 0.0)
+                    ):
+                        return math.nan
+                    sign_f = -1.0 if (is_odd_int and lhs_f < 0.0) else 1.0
+                    return float(math.pow(abs(lhs_f), exp_v) * sign_f)
                 raise ValueError("幂运算仅支持 [-4, 4] 常量指数")
             raise ValueError("不支持的二元运算符")
         if isinstance(node, ast.Call):
@@ -539,22 +839,113 @@ def compile_and_eval_factor(formula: str, fields: dict[str, np.ndarray]) -> np.n
             if fn_name not in _SAFE_OPS:
                 raise ValueError(f"不支持的算子 '{node.func.id}'，可用算子: {', '.join(sorted(_SAFE_OPS.keys()))}")
             args_eval = [_eval(arg) for arg in node.args]
-            # 第一个参数若为标量先广播成数组
+            # 第一个参数若为标量先广播成目标张量
             if args_eval and not isinstance(args_eval[0], np.ndarray):
-                args_eval[0] = _to_arr(args_eval[0], n)
-            # ts_corr 第二个参数也转为数组
-            if fn_name == "ts_corr" and len(args_eval) >= 2 and not isinstance(args_eval[1], np.ndarray):
-                args_eval[1] = _to_arr(args_eval[1], n)
+                args_eval[0] = _to_arr(args_eval[0], target_shape)
+            # 双输入数组算子第二个参数也广播成数组
+            if fn_name in {"ts_corr", "cs_neutralize"} and len(args_eval) >= 2 and not isinstance(args_eval[1], np.ndarray):
+                args_eval[1] = _to_arr(args_eval[1], target_shape)
             try:
+                if fn_name in _CS_MASKED_OPS:
+                    return _SAFE_OPS[fn_name](*args_eval, tradable_mask=tradable_mask)
                 return _SAFE_OPS[fn_name](*args_eval)
             except TypeError as exc:
                 raise ValueError(f"算子 '{fn_name}' 参数数量不正确: {exc}") from exc
         raise ValueError(f"不允许的表达式语法节点: {type(node).__name__}")
 
     result = _eval(tree)
-    arr = _to_arr(result, n)
+    arr = _to_arr(result, target_shape)
+    if tradable_mask is not None and arr.ndim == 2:
+        arr = arr.copy()
+        arr[~tradable_mask] = np.nan
     arr[~np.isfinite(arr)] = np.nan
     return arr
+
+
+def compile_and_eval_factor(formula: str, fields: dict[str, np.ndarray]) -> np.ndarray:
+    """安全编译并求值单资产因子 AST 表达式（拒绝任意属性访问、下标、导入与非白名单函数）。"""
+    if not fields:
+        raise ValueError("fields 不能为空")
+    first_arr = np.asarray(next(iter(fields.values())), dtype=np.float64)
+    norm_fields = {str(k).strip().lower(): np.asarray(v, dtype=np.float64) for k, v in fields.items()}
+    return _eval_factor_ast(
+        formula,
+        norm_fields,
+        target_shape=first_arr.shape,
+        tradable_mask=None,
+        forbid_crypto_fields=False,
+        max_formula_len=400,
+    )
+
+
+def compile_and_eval_panel_factor(
+    formula: str,
+    panel_fields: Mapping[str, np.ndarray] | PanelFeatureBundle,
+    *,
+    tradable_mask: np.ndarray | None = None,
+    active_mask: np.ndarray | None = None,
+    market: str | None = None,
+) -> np.ndarray:
+    """安全编译并求值 2D `(T, N)` 面板因子 AST 表达式（支持横截面与时序算子嵌套、停牌屏蔽与美股跨域硬锁）。"""
+    eff_market = market
+    if isinstance(panel_fields, PanelFeatureBundle):
+        raw_fields: Mapping[str, np.ndarray] = panel_fields.fields
+        if eff_market is None:
+            eff_market = panel_fields.market
+        if tradable_mask is None and active_mask is None:
+            tradable_mask = panel_fields.tradable_mask
+    else:
+        raw_fields = panel_fields
+
+    if not isinstance(raw_fields, Mapping) or not raw_fields:
+        raise ValueError("panel_fields 不能为空")
+
+    norm_fields: dict[str, np.ndarray] = {}
+    ref_shape: tuple[int, int] | None = None
+    for raw_key, raw_val in raw_fields.items():
+        key = str(raw_key).strip().lower()
+        arr = np.asarray(raw_val, dtype=np.float64)
+        if arr.ndim != 2:
+            raise ValueError(f"面板字段 '{raw_key}' 必须为 2D (T, N) 张量，收到 shape={arr.shape}")
+        if ref_shape is None:
+            ref_shape = (int(arr.shape[0]), int(arr.shape[1]))
+        elif arr.shape != ref_shape:
+            if arr.shape[0] == ref_shape[0] and arr.shape[1] == 1:
+                arr = np.broadcast_to(arr, ref_shape).astype(np.float64, copy=True)
+            elif ref_shape[1] == 1 and arr.shape[0] == ref_shape[0]:
+                ref_shape = (int(arr.shape[0]), int(arr.shape[1]))
+            else:
+                raise ValueError(f"面板字段 '{raw_key}' 形状 {arr.shape} 与基准形状 {ref_shape} 不一致")
+        norm_fields[key] = arr
+
+    assert ref_shape is not None
+    # 若首个字段为 (T, 1) 后续扩展为 (T, N)，统一广播回 ref_shape
+    for key, arr in list(norm_fields.items()):
+        if arr.shape != ref_shape:
+            norm_fields[key] = np.broadcast_to(arr, ref_shape).astype(np.float64, copy=True)
+
+    eff_mask: np.ndarray | None = None
+    if tradable_mask is not None:
+        tmask = np.asarray(tradable_mask, dtype=bool)
+        if tmask.shape != ref_shape:
+            raise ValueError(f"tradable_mask 形状 {tmask.shape} 与面板形状 {ref_shape} 不匹配")
+        eff_mask = tmask
+    if active_mask is not None:
+        amask = np.asarray(active_mask, dtype=bool)
+        if amask.shape != ref_shape:
+            raise ValueError(f"active_mask 形状 {amask.shape} 与面板形状 {ref_shape} 不匹配")
+        eff_mask = amask if eff_mask is None else (eff_mask & amask)
+
+    forbid_crypto = eff_market is not None and not is_crypto_market(eff_market)
+    return _eval_factor_ast(
+        formula,
+        norm_fields,
+        target_shape=ref_shape,
+        tradable_mask=eff_mask,
+        forbid_crypto_fields=forbid_crypto,
+        market_label=eff_market,
+        max_formula_len=600,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -32,6 +32,9 @@ public sealed class KlineChartControl : Control
     private static readonly SKColor Ema50Color = new(0xF0, 0xB9, 0x0B);
     private static readonly SKColor BollLineColor = new(0xA7, 0x8B, 0xFA, 0xCC);
     private static readonly SKColor BollFillColor = new(0xA7, 0x8B, 0xFA, 0x16);
+    private static readonly SKPathEffect Dash3x3 = SKPathEffect.CreateDash([3f, 3f], 0);
+    private static readonly SKPathEffect Dash4x4 = SKPathEffect.CreateDash([4f, 4f], 0);
+    private static readonly SKPathEffect Dash4x3 = SKPathEffect.CreateDash([4f, 3f], 0);
 
     public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath)
     {
@@ -72,8 +75,11 @@ public sealed class KlineChartControl : Control
 
     private bool _loading;
     private string _loadingText = "正在加载 K 线…";
+    private bool _hasLiveTick;
+    private long _lastLiveBarTs;
     private readonly DispatcherTimer _spinTimer;
     private readonly Stopwatch _spinWatch = Stopwatch.StartNew();
+    private double _spinStartSec;
 
     // 视口与交互状态
     private double _visibleCount = 96.0;
@@ -111,12 +117,17 @@ public sealed class KlineChartControl : Control
     {
         ClipToBounds = true;
         Cursor = new Cursor(StandardCursorType.Cross);
-        _spinTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, OnSpinTick);
+        _spinTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, OnSpinTick);
 
-        GlobalFontChanged += OnGlobalFontChanged;
-        DetachedFromVisualTree += (_, _) => _spinTimer.Stop();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            GlobalFontChanged -= OnGlobalFontChanged;
+            _spinTimer.Stop();
+        };
         AttachedToVisualTree += (_, _) =>
         {
+            GlobalFontChanged -= OnGlobalFontChanged;
+            GlobalFontChanged += OnGlobalFontChanged;
             if (_loading) _spinTimer.Start();
             InvalidateVisual();
         };
@@ -124,8 +135,11 @@ public sealed class KlineChartControl : Control
 
     private void OnSpinTick(object? sender, EventArgs e)
     {
-        if (_loading) InvalidateVisual();
-        else _spinTimer.Stop();
+        if (!_loading) { _spinTimer.Stop(); return; }
+        // 门禁：不可见 / 窗口失焦 / 最小化时不重绘并降到 300ms 休眠节拍；加载超过 90s 视为悬挂自动熄火
+        if (_spinWatch.Elapsed.TotalSeconds - _spinStartSec > 90) { _loading = false; _spinTimer.Stop(); InvalidateVisual(); return; }
+        if (!UiActivityGate.Pass(this, _spinTimer, 33)) return;
+        InvalidateVisual();
     }
 
     private void OnGlobalFontChanged() => Dispatcher.UIThread.Post(InvalidateVisual);
@@ -136,7 +150,7 @@ public sealed class KlineChartControl : Control
     {
         _loading = loading;
         if (!string.IsNullOrWhiteSpace(text)) _loadingText = text;
-        if (_loading) _spinTimer.Start();
+        if (_loading) { _spinStartSec = _spinWatch.Elapsed.TotalSeconds; _spinTimer.Start(); }
         else _spinTimer.Stop();
         InvalidateVisual();
     }
@@ -145,6 +159,8 @@ public sealed class KlineChartControl : Control
     {
         _bars = bars ?? [];
         _loading = false;
+        _hasLiveTick = false;
+        _lastLiveBarTs = 0;
         _spinTimer.Stop();
         RecomputeIndicators();
         if (resetViewport || _visibleCount < 10)
@@ -153,6 +169,64 @@ public sealed class KlineChartControl : Control
             ClampViewport();
         _lastReportedIdx = -2;
         EmitOhlcForIndex(_bars.Count - 1);
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 静默合并定时校准的 K 线数组（防止滞后的后端快照/缓存把本地已推进的 WS 或夜盘实时柱覆写回跳）。
+    /// </summary>
+    public void MergeSyncedCandles(List<CandleBar> serverBars)
+    {
+        if (serverBars == null || serverBars.Count == 0) return;
+        if (_bars.Count == 0)
+        {
+            SetCandles(serverBars, resetViewport: false);
+            return;
+        }
+
+        var localLast = _bars[^1];
+        var serverLast = serverBars[^1];
+        var merged = new List<CandleBar>(serverBars);
+
+        if (serverLast.Ts < localLast.Ts)
+        {
+            // 后端 K 线仍停留在较早历史柱（例如美股 23H 夜盘或 WS 刚开新柱），保留本地更新时间戳的实时柱不回跳
+            foreach (var b in _bars)
+            {
+                if (b.Ts > serverLast.Ts)
+                    merged.Add(b);
+            }
+        }
+        else if (serverLast.Ts == localLast.Ts && _hasLiveTick && _lastLiveBarTs == localLast.Ts)
+        {
+            // 同一根未收盘柱：保留服务端 Open 与较大成交量，用本地最新实时 Close 防止回弹跳变
+            double high = Math.Max(serverLast.High, localLast.High);
+            double low = Math.Min(serverLast.Low, localLast.Low);
+            double close = localLast.Close;
+            if (close > high) high = close;
+            if (close < low) low = close;
+            merged[^1] = new CandleBar(
+                serverLast.Ts,
+                serverLast.Open,
+                high,
+                low,
+                close,
+                Math.Max(serverLast.Volume, localLast.Volume));
+        }
+        else if (serverLast.Ts > localLast.Ts)
+        {
+            // 服务端正式补齐了更新周期的 K 线，平滑采纳并重置实时标记
+            _hasLiveTick = false;
+            _lastLiveBarTs = 0;
+        }
+
+        _bars = merged;
+        _loading = false;
+        _spinTimer.Stop();
+        RecomputeIndicators();
+        ClampViewport();
+        _lastReportedIdx = -2;
+        if (!_isHovering) EmitOhlcForIndex(_bars.Count - 1);
         InvalidateVisual();
     }
 
@@ -166,10 +240,54 @@ public sealed class KlineChartControl : Control
         else
             return;
 
+        _hasLiveTick = true;
+        _lastLiveBarTs = _bars[^1].Ts;
         RecomputeIndicators();
         ClampViewport();
         if (!_isHovering)
             EmitOhlcForIndex(_bars.Count - 1);
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 用实时成交价/中间价推进当前 K 线或按周期桶新开实时柱（严禁拿数小时后的夜盘实时价去篡改已收盘历史柱）。
+    /// </summary>
+    public void ApplyLivePrice(double px, long intervalSec, bool allowNewBar, long quoteTsSec = 0, bool gapOpen = false)
+    {
+        if (px <= 0 || _bars.Count == 0) return;
+        var last = _bars[^1];
+        long refNow = quoteTsSec > 0 ? quoteTsSec : DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (intervalSec > 0)
+        {
+            long bucket = refNow - (refNow % intervalSec);
+            if (bucket >= last.Ts + intervalSec)
+            {
+                if (!allowNewBar)
+                {
+                    // 若当前报价已远超旧历史柱周期且不允许开新柱，直接跳过，避免强改已收盘旧柱
+                    if (bucket >= last.Ts + intervalSec * 2) return;
+                }
+                else
+                {
+                    bool isGap = gapOpen || (bucket > last.Ts + intervalSec);
+                    double openPx = isGap ? px : last.Close;
+                    _bars.Add(new CandleBar(bucket, openPx, Math.Max(openPx, px), Math.Min(openPx, px), px, 0));
+                    _hasLiveTick = true;
+                    _lastLiveBarTs = bucket;
+                    RecomputeIndicators();
+                    ClampViewport();
+                    if (!_isHovering) EmitOhlcForIndex(_bars.Count - 1);
+                    InvalidateVisual();
+                    return;
+                }
+            }
+        }
+        if (Math.Abs(last.Close - px) < 1e-12 && px <= last.High && px >= last.Low) return;
+        _bars[^1] = last with { Close = px, High = Math.Max(last.High, px), Low = Math.Min(last.Low, px) };
+        _hasLiveTick = true;
+        _lastLiveBarTs = last.Ts;
+        RecomputeIndicators();
+        if (!_isHovering) EmitOhlcForIndex(_bars.Count - 1);
         InvalidateVisual();
     }
 
@@ -502,11 +620,12 @@ public sealed class KlineChartControl : Control
 
         public void Render(ImmediateDrawingContext context)
         {
+            if (s.Bounds.Width < 20 || s.Bounds.Height < 20) return;
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (leaseFeature == null) return;
             using var lease = leaseFeature.Lease();
             var canvas = lease.SkCanvas;
-            DrawAll(canvas, s);
+            try { DrawAll(canvas, s); } catch { }
         }
     }
 
@@ -703,7 +822,7 @@ public sealed class KlineChartControl : Control
             {
                 Color = lastCol.WithAlpha(0xB8),
                 StrokeWidth = 1f,
-                PathEffect = SKPathEffect.CreateDash([3f, 3f], 0),
+                PathEffect = Dash3x3,
             };
             c.DrawLine(0, lastY, plotW, lastY, dashPaint);
         }
@@ -721,7 +840,7 @@ public sealed class KlineChartControl : Control
             {
                 Color = crossCol,
                 StrokeWidth = 1f,
-                PathEffect = SKPathEffect.CreateDash([4f, 4f], 0),
+                PathEffect = Dash4x4,
             };
             c.DrawLine(hoverX, 0, hoverX, plotH, chPaint);
             if (hoverY <= plotH)
@@ -837,7 +956,7 @@ public sealed class KlineChartControl : Control
 
         if (hoverIdx >= 0)
         {
-            using var chP = new SKPaint { Color = crossCol, StrokeWidth = 1f, PathEffect = SKPathEffect.CreateDash([4f, 4f], 0) };
+            using var chP = new SKPaint { Color = crossCol, StrokeWidth = 1f, PathEffect = Dash4x4 };
             c.DrawLine(hoverX, top, hoverX, top + height, chP);
         }
 
@@ -883,7 +1002,7 @@ public sealed class KlineChartControl : Control
 
         using var bandFill = new SKPaint { Color = new SKColor(0xA7, 0x8B, 0xFA, 0x10), Style = SKPaintStyle.Fill };
         c.DrawRect(0, y70, plotW, y30 - y70, bandFill);
-        using var dash = new SKPaint { Color = gridPaint.Color.WithAlpha(0x36), StrokeWidth = 1f, PathEffect = SKPathEffect.CreateDash([3f, 3f], 0) };
+        using var dash = new SKPaint { Color = gridPaint.Color.WithAlpha(0x36), StrokeWidth = 1f, PathEffect = Dash3x3 };
         c.DrawLine(0, y70, plotW, y70, dash);
         c.DrawLine(0, y30, plotW, y30, dash);
 
@@ -891,7 +1010,7 @@ public sealed class KlineChartControl : Control
 
         if (hoverIdx >= 0)
         {
-            using var chP = new SKPaint { Color = crossCol, StrokeWidth = 1f, PathEffect = SKPathEffect.CreateDash([4f, 4f], 0) };
+            using var chP = new SKPaint { Color = crossCol, StrokeWidth = 1f, PathEffect = Dash4x4 };
             c.DrawLine(hoverX, top, hoverX, top + height, chP);
         }
 
@@ -1020,7 +1139,7 @@ public sealed class KlineChartControl : Control
             Color = BollLineColor,
             Style = SKPaintStyle.Stroke,
             StrokeWidth = 1.1f,
-            PathEffect = SKPathEffect.CreateDash([4f, 3f], 0),
+            PathEffect = Dash4x3,
             IsAntialias = true,
         };
         using var pUp = new SKPath();
@@ -1163,3 +1282,7 @@ public sealed class KlineChartControl : Control
         return DateTimeOffset.FromUnixTimeSeconds(sec).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
     }
 }
+
+
+
+

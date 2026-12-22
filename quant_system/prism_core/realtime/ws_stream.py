@@ -983,7 +983,7 @@ class CryptoRealtimeFeed:
         lat_ms = round((time.monotonic() - t0) * 1000.0, 1)
         now_ms = int(time.time() * 1000)
         with self._lock:
-            target_syms = set(self._symbols)
+            target_syms = set(self.symbols)
             updated = 0
             for sym, row in (prem or {}).items():
                 if target_syms and sym not in target_syms:

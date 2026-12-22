@@ -813,6 +813,8 @@ def test_dispatcher_causal_hmm_b_formula_current_prob_negative_sr_and_tradfi50_v
     assert rep2["regime"]["recommended_high_vol_scale"] == rep1["regime"]["recommended_high_vol_scale"]
     assert rep2["regime"]["current_prob"] == rep1["regime"]["current_prob"]
     assert rep2["factor_tree"]["kept_formulas"] == rep1["factor_tree"]["kept_formulas"]
+    assert rep2["asymmetric_dispatch"]["elite_factors"] == rep1["asymmetric_dispatch"]["elite_factors"]
+    assert rep2["cta_optimization"]["selected_recipe"] == rep1["cta_optimization"]["selected_recipe"]
 
     # 2) 验证 b_formula 去重、负 OOS Sharpe 禁止初代登顶、tradfi_50 提案归属 schwab、扁平化透传 shadow_paper_bridge
     captured_shadow: list[dict[str, Any]] = []
@@ -856,15 +858,57 @@ def test_dispatcher_causal_hmm_b_formula_current_prob_negative_sr_and_tradfi50_v
     assert len(rep_neg["factor_tree"]["kept_formulas"]) >= 1
 
     # 3) 验证 tradfi_50 提案归属 schwab 且 auto_shadow_sync 扁平化透传 best_recipe
+    _cta_call_idx = {"n": 0}
+
     def _fake_cta_pass(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        # 构造具备合理正夏普、真实波动率、低换手、显著跑赢同轮 peer 与基准的完整日频收益曲线，
+        # 在不放宽 Stage 6 四重科学硬门禁的前提下验证 tradfi_50 提案归属 schwab 与 shadow_paper_bridge 透传
+        import math as _math
+
+        call_no = _cta_call_idx["n"]
+        _cta_call_idx["n"] += 1
+        is_winner = call_no == 0
+        n_bars = 260
+        split = n_bars - 150
+        curves: list[dict[str, Any]] = []
+        oos_rets: list[float] = []
+        eq = 1.0
+        for i in range(n_bars):
+            if is_winner:
+                r = 0.0018 + 0.0075 * _math.sin(i * 0.55) + 0.0028 * _math.cos(i * 1.13)
+            else:
+                r = -0.0002 + 0.0090 * _math.sin(i * 0.41 + call_no)
+            eq *= 1.0 + r
+            is_oos = i >= split
+            if is_oos:
+                oos_rets.append(r)
+            curves.append({"t": i, "hifi_eq": eq, "hifi_ret": r, "hifi_turn": 0.02, "is_oos": is_oos})
+        if is_winner:
+            return {
+                "ok": True,
+                "total_bars": n_bars,
+                "bars_per_year": 252.0,
+                "curves": curves,
+                "oos_bar_returns": oos_rets,
+                "stage_b_in_sample_80": {"sharpe": 4.9, "max_drawdown_pct": 3.5, "total_return_pct": 48.0},
+                "stage_b_oos_20": {"sharpe": 4.8, "max_drawdown_pct": 2.5, "total_return_pct": 26.0, "dsr_prob": 0.96},
+                "stage_b_hifi_full": {"sharpe": 4.85, "max_drawdown_pct": 3.5, "total_return_pct": 78.0, "dsr_prob": 0.97},
+                "oos_audit": {"passed_oos_gate": True, "verdict_cn": "pass"},
+                "three_tier_bridge": {},
+                "latest_sim_allocation": [{"symbol": "AAPL", "side": "LONG", "weight_pct": 25.0}],
+            }
         return {
             "ok": True,
-            "stage_b_in_sample_80": {"sharpe": 1.6, "max_drawdown_pct": 4.0, "total_return_pct": 18.0},
-            "stage_b_oos_20": {"sharpe": 1.25, "max_drawdown_pct": 5.0, "total_return_pct": 6.5, "dsr_prob": 0.78},
-            "stage_b_hifi_full": {"sharpe": 1.5, "max_drawdown_pct": 5.0, "total_return_pct": 25.0, "dsr_prob": 0.85},
-            "oos_audit": {"passed_oos_gate": True, "verdict_cn": "pass"},
+            "total_bars": n_bars,
+            "bars_per_year": 252.0,
+            "curves": curves,
+            "oos_bar_returns": oos_rets,
+            "stage_b_in_sample_80": {"sharpe": -0.2, "max_drawdown_pct": 14.0, "total_return_pct": -4.0},
+            "stage_b_oos_20": {"sharpe": -0.3, "max_drawdown_pct": 12.0, "total_return_pct": -2.5, "dsr_prob": 0.12},
+            "stage_b_hifi_full": {"sharpe": -0.25, "max_drawdown_pct": 15.0, "total_return_pct": -6.0, "dsr_prob": 0.10},
+            "oos_audit": {"passed_oos_gate": False, "verdict_cn": "fail"},
             "three_tier_bridge": {},
-            "latest_sim_allocation": [{"symbol": "AAPL", "side": "LONG", "weight_pct": 25.0}],
+            "latest_sim_allocation": [{"symbol": "AAPL", "side": "LONG", "weight_pct": 10.0}],
         }
 
     def _fake_diag(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -902,6 +946,20 @@ def test_dispatcher_causal_hmm_b_formula_current_prob_negative_sr_and_tradfi50_v
             "auto_shadow_sync": True,
         }
     )
+    blocked = disp_t50.run_cycle_sync(market="tradfi_50", interval="1h", use_llm=False, trigger="t50_short")
+    assert "NESTED_WF_UNAVAILABLE" in blocked["evolution"]["scientific_gate_reasons"]
+    assert not captured_proposals and not captured_shadow
+
+    # 仅对下游路由模拟已通过的训练和空间裁决，实际重训覆盖见长面板集成测试。
+    _cta_call_idx["n"] = 0
+    monkeypatch.setattr(ai_central_dispatcher, "evaluate_nested_walk_forward",
+                        lambda *a: {"ok": True, "passed": True, "n_folds": 5})
+    other = _make_panel(["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"], 220,
+                        start_ts=1_760_000_000, step_sec=3600, seed_base=820)
+    monkeypatch.setattr(ai_central_dispatcher, "load_rich_bars_many",
+                        lambda *a, **kw: other if a[0] == "crypto" else {})
+    monkeypatch.setattr(ai_central_dispatcher, "run_cross_market_blind_validation",
+                        lambda *a, **kw: {"ok": True, "is_hard_gate": True, "cross_market_passed": True})
     rep_t50 = disp_t50.run_cycle_sync(market="tradfi_50", interval="1h", use_llm=False, trigger="t50_pass")
     assert rep_t50["ok"] is True
     assert captured_proposals and captured_proposals[-1]["venue"] == "schwab"

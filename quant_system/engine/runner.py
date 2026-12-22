@@ -221,14 +221,17 @@ class TradingRunner:
         """清理跳空踏空的滞留限价卖单与超时冻结资金的未成交买单。"""
         stale_buy_max_age_s = max(180.0, float(self.settings.loop_seconds) * 3.0)
         now_utc = ensure_utc(now)
-        for order in list(self.broker.open_orders()):
+        with (self._broker_lock if self.mode == "paper" else contextlib.nullcontext()):
+            open_list = list(self.broker.open_orders())
+        for order in open_list:
             if str(getattr(order, "order_id", "")).startswith("INTENT:"):
                 continue
             o_side = str(order.side).upper()
             q = quotes.get(order.symbol)
             if o_side == "SELL" and q is not None and q.bid > 0 and order.limit_price > q.bid * 1.003:
                 try:
-                    self.broker.cancel(order.order_id)
+                    with (self._broker_lock if self.mode == "paper" else contextlib.nullcontext()):
+                        self.broker.cancel(order.order_id)
                     self.journal.record(
                         "order_cancel",
                         {
@@ -248,7 +251,8 @@ class TradingRunner:
                 age_s = (now_utc - ensure_utc(order.created_at)).total_seconds()
                 if age_s > stale_buy_max_age_s:
                     try:
-                        self.broker.cancel(order.order_id)
+                        with (self._broker_lock if self.mode == "paper" else contextlib.nullcontext()):
+                            self.broker.cancel(order.order_id)
                         self.journal.record(
                             "order_cancel",
                             {
@@ -302,7 +306,8 @@ class TradingRunner:
         with state_lock:
             self._last_kill_venue_order_ids = None
         try:
-            raw_orders = list(self.broker.open_orders() or [])
+            with (self._broker_lock if self.mode == "paper" else contextlib.nullcontext()):
+                raw_orders = list(self.broker.open_orders() or [])
             return True, raw_orders
         except Exception as err:  # noqa: BLE001
             logger.warning("KILL Switch 读取开放挂单失败：%s", err)
@@ -358,7 +363,8 @@ class TradingRunner:
             for order in actionable:
                 oid_str = str(getattr(order, "order_id", ""))
                 try:
-                    self.broker.cancel(order.order_id)
+                    with (self._broker_lock if self.mode == "paper" else contextlib.nullcontext()):
+                        self.broker.cancel(order.order_id)
                     with state_lock:
                         session_cancelled.add(oid_str)
                     if oid_str not in cancelled_ids:
@@ -498,8 +504,12 @@ class TradingRunner:
                 )
                 self.journal.record("signal", {"symbol": sym, "action": "SELL", "reason": reason}, now=now)
                 try:
-                    self._execute_intent(urgent_intent, pre_state, now, stopped_out=True)
-                    urgent_signals[sym] = {"action": "SELL", "reason": reason}
+                    submitted = self._execute_intent(urgent_intent, pre_state, now, stopped_out=True)
+                    if submitted:
+                        urgent_signals[sym] = {"action": "SELL", "reason": reason}
+                    else:
+                        rej_reason = str((self._last_risk_reject or {}).get("reason") or "紧急硬止损卖出被拒绝")
+                        urgent_signals[sym] = {"action": "SELL", "reason": reason, "error": rej_reason}
                 except BrokerError as sell_err:
                     err_msg = sanitize_text(f"{type(sell_err).__name__}: {sell_err}")
                     logger.error("紧急硬止损卖出 %s 失败（继续执行其余持仓保护出场）：%s", sym, err_msg)
@@ -590,19 +600,28 @@ class TradingRunner:
             quotes = self.market.quotes(quote_syms)
             self._cache_quotes(quotes)
 
-            prev_fill_count = len(self.broker.fills()) if hasattr(self.broker, "fills") else 0
-            self.broker.sync(quotes if self.mode == "paper" else None)
-            if hasattr(self.broker, "fills"):
-                for fill in self.broker.fills()[prev_fill_count:]:
-                    self.journal.record("fill", fill, now=now)
+            sync_error_msg = ""
+            with (self._broker_lock if self.mode == "paper" else contextlib.nullcontext()):
+                prev_fill_count = len(self.broker.fills()) if hasattr(self.broker, "fills") else 0
+                try:
+                    self.broker.sync(quotes if self.mode == "paper" else None)
+                except BrokerError as sync_err:
+                    sync_error_msg = sanitize_text(f"{type(sync_err).__name__}: {sync_err}")
+                    logger.error("账户 sync() 异常（仍先尝试执行紧急硬止损保护出场）：%s", sync_error_msg)
+                if hasattr(self.broker, "fills"):
+                    for fill in self.broker.fills()[prev_fill_count:]:
+                        self.journal.record("fill", fill, now=now)
 
             # 1) 优先撤销跳空踏空卖单与超时滞留买单
-            self._reconcile_stale_open_orders(now, quotes)
+            if not sync_error_msg:
+                self._reconcile_stale_open_orders(now, quotes)
 
-            # 2) 止损最高优先级：在分钟线与外部 LLM 刷新前先行触发硬止损出场
+            # 2) 止损最高优先级：即便 sync() 抛未决 BUY 阻断异常，仍先行触发已有持仓硬止损出场
             urgent_signals = self._execute_urgent_hard_stops(
                 now, quotes, kill_active, alpha_mode=alpha_mode
             )
+            if sync_error_msg:
+                raise BrokerError("blocked", sync_error_msg)
 
             intraday = self.settings.strategy_mode == "intraday"
             for sym in (self.settings.universe if intraday else ()):
@@ -814,7 +833,13 @@ class TradingRunner:
                     cycle_exit_error = str(u_meta["error"])
             for intent, was_stopped in exit_intents:
                 try:
-                    self._execute_intent(intent, risk_state, now, stopped_out=was_stopped)
+                    submitted = self._execute_intent(intent, risk_state, now, stopped_out=was_stopped)
+                    if not submitted:
+                        rej_reason = sanitize_text(
+                            str((self._last_risk_reject or {}).get("reason") or f"保护性卖出 {intent.symbol} 被拒绝")
+                        )
+                        cycle_exit_error = rej_reason
+                        logger.error("保护性卖出 %s 未提交（阻断同周期新开仓）：%s", intent.symbol, rej_reason)
                 except BrokerError as sell_err:
                     err_msg = sanitize_text(f"{type(sell_err).__name__}: {sell_err}")
                     cycle_exit_error = err_msg
@@ -1071,7 +1096,7 @@ class TradingRunner:
         now: datetime,
         *,
         stopped_out: bool,
-    ) -> None:
+    ) -> bool:
         # FIX-4: 在进入风控闸门前就以实时 KILL_SWITCH 文件为准（绝不仅信早先构造的 RiskState）
         live_kill = is_kill_switch_active(self.kill_switch_path)
         eff_state = replace(state, kill_switch_active=True) if (live_kill and not state.kill_switch_active) else state
@@ -1088,7 +1113,7 @@ class TradingRunner:
                 {"symbol": decision.symbol, "side": decision.side, "reason": decision.reason},
                 now=now,
             )
-            return
+            return False
         assert isinstance(decision, Approved)
         if self.mode == "live":
             vault = get_vault_for_secrets_path(self.secrets_path)
@@ -1104,29 +1129,38 @@ class TradingRunner:
                     {"symbol": decision.symbol, "side": decision.side, "reason": "vault_sealed"},
                     now=now,
                 )
-                return
+                return False
             cached_q = self._last_quotes.get(decision.symbol)
             ref_mid_price = (
                 float(cached_q.mid)
                 if (cached_q is not None and math.isfinite(cached_q.mid) and cached_q.mid > 0)
                 else float(decision.limit_price)
             )
+            vel_kwargs: dict[str, Any] = {"now": now.timestamp(), "venue": "tradfi"}
+            if _callable_accepts_kwarg(self._velocity_breaker.check_and_record_order, "side"):
+                vel_kwargs["side"] = decision.side
             ok_vel, vel_reason = self._velocity_breaker.check_and_record_order(
                 decision.symbol,
                 float(decision.limit_price),
                 ref_mid_price,
-                now=now.timestamp(),
-                venue="tradfi",
+                **vel_kwargs,
             )
             if not ok_vel:
-                if vault.is_enrolled():
+                # 保护性减仓 SELL 绝不紧急零化封存金库（双重防线）
+                if vault.is_enrolled() and str(decision.side).upper() != "SELL":
                     vault.seal_and_zeroize(emergency=True, reason="tradfi_velocity_breaker")
+                self._last_risk_reject = {
+                    "time": now.isoformat(),
+                    "symbol": decision.symbol,
+                    "side": decision.side,
+                    "reason": vel_reason,
+                }
                 self.journal.record(
                     "risk_reject",
                     {"symbol": decision.symbol, "side": decision.side, "reason": vel_reason},
                     now=now,
                 )
-                return
+                return False
         if self.mode == "paper" and self.dry_run_orders:
             self.journal.record(
                 "dry_run_intent",
@@ -1140,13 +1174,15 @@ class TradingRunner:
                 },
                 now=now,
             )
-            return
+            return True
         intent_hash = hashlib.sha256(
             f"{self.mode}|{decision.symbol}|{decision.side}|{decision.quantity:.6f}|{decision.limit_price:.4f}|{now.isoformat()}".encode(
                 "utf-8"
             )
-        ).hexdigest()[:10]
-        client_intent_id = f"pq-{int(now.timestamp())}-{decision.symbol}-{decision.side}-{intent_hash}"
+        ).hexdigest()[:8]
+        sym_alnum = "".join(ch for ch in decision.symbol.upper() if ch.isalnum())[:8]
+        side_ch = decision.side.upper()[:1]
+        client_intent_id = f"pq{int(now.timestamp())}{sym_alnum}{side_ch}{intent_hash}"
         self.journal.record(
             "order_intent",
             {
@@ -1186,14 +1222,15 @@ class TradingRunner:
                 {"symbol": decision.symbol, "side": decision.side, "reason": "kill_switch_pre_submit"},
                 now=now,
             )
-            return
-        order_id = self.broker.submit_limit(
-            decision.symbol,
-            decision.side,
-            decision.quantity,
-            decision.limit_price,
-            **submit_kwargs,
-        )
+            return False
+        with (self._broker_lock if self.mode == "paper" else contextlib.nullcontext()):
+            order_id = self.broker.submit_limit(
+                decision.symbol,
+                decision.side,
+                decision.quantity,
+                decision.limit_price,
+                **submit_kwargs,
+            )
         if str(decision.side).upper() == "BUY":
             self._last_risk_reject = None
         if str(decision.side).upper() == "SELL" and self.settings.strategy_mode == "intraday_pulse":
@@ -1237,18 +1274,19 @@ class TradingRunner:
             },
             now=now,
         )
-        # 秒级模拟盘零延迟闭环：在 intraday_pulse 模式下当秒立即用实时盘口完成撮合成交入账
         if (
             self.mode == "paper"
             and self.settings.strategy_mode == "intraday_pulse"
             and self._last_quotes
             and hasattr(self.broker, "sync")
         ):
-            prev_fills = len(self.broker.fills()) if hasattr(self.broker, "fills") else 0
-            self.broker.sync(self._last_quotes)
-            if hasattr(self.broker, "fills"):
-                for fill in self.broker.fills()[prev_fills:]:
-                    self.journal.record("fill", fill, now=now)
+            with self._broker_lock:
+                prev_fills = len(self.broker.fills()) if hasattr(self.broker, "fills") else 0
+                self.broker.sync(self._last_quotes)
+                if hasattr(self.broker, "fills"):
+                    for fill in self.broker.fills()[prev_fills:]:
+                        self.journal.record("fill", fill, now=now)
+        return True
 
     def _write_status(
         self,

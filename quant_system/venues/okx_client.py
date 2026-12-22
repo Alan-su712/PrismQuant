@@ -418,6 +418,65 @@ class OKXSpotClient:
         if rows and str(rows[0].get("sCode", "0")).strip() != "0":
             raise BrokerError("rejected", f"OKX 撤单失败: {rows[0].get('sMsg')}")
 
+    def get_order_by_client_id(
+        self,
+        client_order_id: str,
+        *,
+        symbol: str | None = None,
+    ) -> dict[str, Any] | None:
+        cid = str(client_order_id or "").strip()
+        if not cid:
+            return None
+        venue_sym = to_venue_symbol(symbol, self.venue_id) if symbol else None
+        if not venue_sym:
+            rows = self._signed_request("GET", "/api/v5/trade/orders-pending", params=[("instType", "SPOT")])
+            for row in (rows if isinstance(rows, list) else []):
+                if isinstance(row, dict) and str(row.get("clOrdId") or "").strip() == cid:
+                    oid = str(row.get("ordId") or "").strip()
+                    sym = from_venue_symbol(str(row.get("instId") or ""), self.venue_id)
+                    if oid:
+                        self._order_symbols[oid] = sym
+                    return {
+                        "order_id": oid,
+                        "client_order_id": cid,
+                        "symbol": sym,
+                        "side": str(row.get("side") or "").strip().upper(),
+                        "quantity": to_float(row.get("sz")),
+                        "filled_quantity": to_float(row.get("accFillSz")),
+                        "limit_price": to_float(row.get("px")),
+                        "status": _normalize_okx_status(row.get("state")),
+                    }
+            return None
+        try:
+            rows = self._signed_request(
+                "GET",
+                "/api/v5/trade/order",
+                params=[("instId", venue_sym), ("clOrdId", cid)],
+            )
+        except BrokerError as err:
+            from quant_system.venues.perps.base import is_order_not_found_error
+
+            if is_order_not_found_error(err):
+                return None
+            raise
+        if not rows or not isinstance(rows[0], dict):
+            return None
+        item = rows[0]
+        oid = str(item.get("ordId") or "").strip()
+        sym = from_venue_symbol(str(item.get("instId") or venue_sym), self.venue_id)
+        if oid:
+            self._order_symbols[oid] = sym
+        return {
+            "order_id": oid,
+            "client_order_id": str(item.get("clOrdId") or cid),
+            "symbol": sym,
+            "side": str(item.get("side") or "").strip().upper(),
+            "quantity": to_float(item.get("sz")),
+            "filled_quantity": to_float(item.get("accFillSz")),
+            "limit_price": to_float(item.get("px")),
+            "status": _normalize_okx_status(item.get("state")),
+        }
+
     def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
         _acct_id, order_id, explicit_sym = unpack_order_ref_args(*args, **kwargs)
         inst_id, raw_oid = self._resolve_inst_and_ord_id(order_id, explicit_sym)

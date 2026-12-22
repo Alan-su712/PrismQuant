@@ -1,0 +1,684 @@
+{
+  "totals": {
+    "grid_on": {
+      "sharpe": 0.4139597416507914,
+      "return_pct": 13.336482195846177,
+      "drawdown_pct": 6.657634325787987,
+      "stress_return_pct": 4.173290239192817,
+      "turnover": 102.2027941771519
+    },
+    "grid_off": {
+      "sharpe": 0.5959955202621985,
+      "return_pct": 20.784857949562664,
+      "drawdown_pct": 6.158702268888295,
+      "stress_return_pct": 10.813595959864863,
+      "turnover": 105.01793779385123
+    },
+    "off": {
+      "sharpe": 0.385250668531711,
+      "return_pct": 16.56936881823046,
+      "drawdown_pct": 7.375321383289835,
+      "stress_return_pct": 4.932252337800702,
+      "turnover": 128.00612950345283
+    },
+    "on": {
+      "sharpe": 0.13759875533608534,
+      "return_pct": 4.47776629563339,
+      "drawdown_pct": 9.450582129740226,
+      "stress_return_pct": -4.993573699086474,
+      "turnover": 116.06671476010878
+    },
+    "probe": {
+      "sharpe": -0.021106607684577245,
+      "return_pct": -1.3472902559891864,
+      "drawdown_pct": 12.879311329327447,
+      "stress_return_pct": -10.16194168666682,
+      "turnover": 114.37303001474714
+    },
+    "equal": {
+      "sharpe": 0.7862902518415772,
+      "return_pct": 187.45776567541355,
+      "drawdown_pct": 30.30694111341319
+    },
+    "SPY": {
+      "sharpe": 0.7898013743209472,
+      "return_pct": 243.03988757175702,
+      "drawdown_pct": 33.699813656214495
+    }
+  },
+  "pairs": {
+    "on": {
+      "changed_days": [
+        466,
+        447,
+        467,
+        442,
+        389
+      ],
+      "wins": 1,
+      "ci95_pct": [
+        -2.149899962401821,
+        -0.1639064124578249
+      ],
+      "annual_mean_delta_pct": -1.1180419837224223
+    },
+    "grid_on": {
+      "changed_days": [
+        0,
+        447,
+        0,
+        0,
+        389
+      ],
+      "wins": 0,
+      "ci95_pct": [
+        -1.0306180854864593,
+        -0.26569926920158726
+      ],
+      "annual_mean_delta_pct": -0.6411917911281101
+    },
+    "probe": {
+      "changed_days": [
+        460,
+        447,
+        472,
+        447,
+        403
+      ],
+      "wins": 0,
+      "ci95_pct": [
+        -2.9572765325492085,
+        -0.5079669357881849
+      ],
+      "annual_mean_delta_pct": -1.698725502161607
+    }
+  },
+  "accepted": false,
+  "folds": [
+    {
+      "train_first": 1323723600,
+      "discovery_last": 1399579200,
+      "train_last": 1418418000,
+      "test_first": 1420232400,
+      "test_last": 1483131600,
+      "n_test": 504,
+      "gap": 12,
+      "regime": "range",
+      "elite_factors": [
+        {
+          "id": "autopsy_volume_recency_friction_g1",
+          "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+          "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+          "weight": 1.0,
+          "sign": 1.0,
+          "psi_median": 0.0076,
+          "half_life_bars": 1.62,
+          "regime_slot": "universal"
+        }
+      ],
+      "blend": 0.348,
+      "factor_trials": 17.0,
+      "inner_trials": 13,
+      "selections": {
+        "grid_on": "tradfi_slow_vol_managed_gp",
+        "grid_off": "tradfi_slow_vol_managed_gp",
+        "off": "recency_elite_v1",
+        "on": "recency_elite_v1",
+        "probe": "recency_elite_v1"
+      },
+      "scores": {
+        "gp2013_dynamic_cta/0": 0.4704076056048132,
+        "gp2013_man_ahl_cta/0": 0.05160155484338963,
+        "tradfi_slow_vol_managed_gp/0": 1.3395776336766663,
+        "balanced/0": 0.25081201908119155,
+        "momentum_lead/0": 0.11437976459809845,
+        "orderflow_micro/0": 0.3142663707349948,
+        "defensive_wide/0": -0.31591720607112356,
+        "low_friction_mtf_v1/0": 0.8358081461154913,
+        "low_friction_band8/0": -0.5985545329551417,
+        "recency_elite_v1/0": -0.12733828991332916,
+        "recency_elite_v1/1": -0.5929285863457392,
+        "recency_defensive_v2/0": -0.43341422286358405,
+        "recency_defensive_v2/1": -0.022757667599852538
+      },
+      "probe": {
+        "id": "autopsy_volume_recency_friction_g1",
+        "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+        "weight": 1.0,
+        "sign": 1
+      },
+      "metrics": {
+        "grid_on": {
+          "sharpe": 0.2782832622560723,
+          "return_pct": 0.4760410528979797,
+          "drawdown_pct": 1.3175275369951556
+        },
+        "grid_off": {
+          "sharpe": 0.2782832622560723,
+          "return_pct": 0.4760410528979797,
+          "drawdown_pct": 1.3175275369951556
+        },
+        "off": {
+          "sharpe": -0.38672343255104713,
+          "return_pct": -2.9117051039155295,
+          "drawdown_pct": 7.338545195001778
+        },
+        "on": {
+          "sharpe": -0.39100669152116596,
+          "return_pct": -2.5272661736026936,
+          "drawdown_pct": 4.91756901982815
+        },
+        "probe": {
+          "sharpe": -0.48183281214638113,
+          "return_pct": -3.1701038974748186,
+          "drawdown_pct": 5.702395851558483
+        },
+        "equal": {
+          "sharpe": 0.5034065769793176,
+          "return_pct": 11.02215561268547,
+          "drawdown_pct": 11.389618166129234
+        },
+        "SPY": {
+          "sharpe": 0.5136408169272876,
+          "return_pct": 13.464376150283396,
+          "drawdown_pct": 13.006096436360837
+        }
+      },
+      "injected": {
+        "grid_on": [],
+        "grid_off": [],
+        "off": [],
+        "on": [
+          "autopsy_volume_recency_friction_g1"
+        ],
+        "probe": [
+          "autopsy_volume_recency_friction_g1"
+        ]
+      },
+      "paths_sha256": {
+        "grid_on": "07874b1a5c505b4cb7b22aa4857c77963a82682d336f6b96396546916a784e8e",
+        "grid_off": "07874b1a5c505b4cb7b22aa4857c77963a82682d336f6b96396546916a784e8e",
+        "off": "7224b292a51dcaa55432dc06fe3ace087a51728b2b93c295e4479ac68c57e32e",
+        "on": "028032da4b134044db64b6a5c5d8bd5038d84ef0f72172a5f8d2ab6c30126a62",
+        "probe": "b0fd5f04853171562532015e2d7359d24dd90cedd7d65b02035111e5e3b995f4",
+        "equal": "d2317604624e50eced82c08c8a14d277f483f2b116d637202c33cdb2287b0b23",
+        "SPY": "80b39fe8d3ebdaa80f16d99c2d3e5f10ce99d487c419982c7290f35eb20101df"
+      }
+    },
+    {
+      "train_first": 1386968400,
+      "discovery_last": 1462824000,
+      "train_last": 1481662800,
+      "test_first": 1483477200,
+      "test_last": 1546290000,
+      "n_test": 502,
+      "gap": 12,
+      "regime": "range",
+      "elite_factors": [
+        {
+          "id": "entropy_compression",
+          "name_cn": "收益香农熵压缩反转",
+          "formula": "-ts_zscore(np_entropy, 20)",
+          "weight": 1.0,
+          "sign": 1.0,
+          "psi_median": 0.0678,
+          "half_life_bars": 2.71,
+          "regime_slot": "defensive"
+        }
+      ],
+      "blend": 0.287,
+      "factor_trials": 16.0,
+      "inner_trials": 13,
+      "selections": {
+        "grid_on": "recency_defensive_v2",
+        "grid_off": "low_friction_band8",
+        "off": "recency_defensive_v2",
+        "on": "recency_defensive_v2",
+        "probe": "recency_defensive_v2"
+      },
+      "scores": {
+        "gp2013_dynamic_cta/0": -0.22526464441787647,
+        "gp2013_man_ahl_cta/0": -0.6875803792498161,
+        "tradfi_slow_vol_managed_gp/0": -0.5902421120632054,
+        "balanced/0": -0.2596086203118193,
+        "momentum_lead/0": -0.3011034811880428,
+        "orderflow_micro/0": -0.4903688197919187,
+        "defensive_wide/0": -0.31472123491695314,
+        "low_friction_mtf_v1/0": -1.214143834077321,
+        "low_friction_band8/0": 0.1007133102947621,
+        "recency_elite_v1/0": -0.9352898321629483,
+        "recency_elite_v1/1": -1.1396047018396036,
+        "recency_defensive_v2/0": -0.02672121197815258,
+        "recency_defensive_v2/1": 0.2553430520182465
+      },
+      "probe": {
+        "id": "entropy_compression",
+        "formula": "-ts_zscore(np_entropy, 20)",
+        "weight": 1.0,
+        "sign": 1
+      },
+      "metrics": {
+        "grid_on": {
+          "sharpe": 0.8577421416586148,
+          "return_pct": 3.811731697700016,
+          "drawdown_pct": 2.377289099676705
+        },
+        "grid_off": {
+          "sharpe": 1.312541882515844,
+          "return_pct": 6.915811717901987,
+          "drawdown_pct": 2.510832056958201
+        },
+        "off": {
+          "sharpe": 1.2390423357622462,
+          "return_pct": 6.5782953482282025,
+          "drawdown_pct": 2.446680479339891
+        },
+        "on": {
+          "sharpe": 0.8577421416586148,
+          "return_pct": 3.811731697700016,
+          "drawdown_pct": 2.377289099676705
+        },
+        "probe": {
+          "sharpe": 0.8813922118089186,
+          "return_pct": 3.9504624266761823,
+          "drawdown_pct": 2.2913562698142154
+        },
+        "equal": {
+          "sharpe": 0.600254080062736,
+          "return_pct": 12.480585239366725,
+          "drawdown_pct": 16.79485869838856
+        },
+        "SPY": {
+          "sharpe": 0.6157665187325047,
+          "return_pct": 15.27270322417198,
+          "drawdown_pct": 19.338780026848013
+        }
+      },
+      "injected": {
+        "grid_on": [
+          "entropy_compression"
+        ],
+        "grid_off": [],
+        "off": [],
+        "on": [
+          "entropy_compression"
+        ],
+        "probe": [
+          "entropy_compression"
+        ]
+      },
+      "paths_sha256": {
+        "grid_on": "76f24311877eeab2d2842d20936ca40c78edbcba347331da8d06b46a47ce75d0",
+        "grid_off": "2d5bd1be876cca9a479d9a46f242a05b1bccd6aae2daac68134f58c18d8465c5",
+        "off": "c36327d8a64230c4c383e5e9658600ab9c03658e205d1cda1b33c9bc07479917",
+        "on": "76f24311877eeab2d2842d20936ca40c78edbcba347331da8d06b46a47ce75d0",
+        "probe": "b02f20036b40ae1913c3d8ab370dea1760eb641b6ff43e61c17afdf48932a33b",
+        "equal": "0ecedaa464082c6833c2ee8c1d2d9fd08de97cf758f686c22f23731646144741",
+        "SPY": "afcf0b9b64ba4d4bdface1607bdf38bd625453dd187d74749dbe2d3d0bc516ea"
+      }
+    },
+    {
+      "train_first": 1449867600,
+      "discovery_last": 1525723200,
+      "train_last": 1544648400,
+      "test_first": 1546462800,
+      "test_last": 1609448400,
+      "n_test": 505,
+      "gap": 12,
+      "regime": "high_vol",
+      "elite_factors": [
+        {
+          "id": "amihud_reversal",
+          "name_cn": "低流动性冲击反转",
+          "formula": "-ts_zscore(ret_5 * (1.0 + abs(amihud_illiq)), 20)",
+          "weight": 1.0,
+          "sign": -1.0,
+          "psi_median": 0.0309,
+          "half_life_bars": 1.91,
+          "regime_slot": "defensive"
+        }
+      ],
+      "blend": 0.196,
+      "factor_trials": 17.0,
+      "inner_trials": 13,
+      "selections": {
+        "grid_on": "defensive_wide",
+        "grid_off": "defensive_wide",
+        "off": "recency_elite_v1",
+        "on": "recency_elite_v1",
+        "probe": "recency_elite_v1"
+      },
+      "scores": {
+        "gp2013_dynamic_cta/0": -1.2056961191587152,
+        "gp2013_man_ahl_cta/0": -0.7588527801655098,
+        "tradfi_slow_vol_managed_gp/0": -0.13137526423684903,
+        "balanced/0": -1.1369573751870372,
+        "momentum_lead/0": -0.6909670686032814,
+        "orderflow_micro/0": -1.2943412875413296,
+        "defensive_wide/0": 1.4835675882960238,
+        "low_friction_mtf_v1/0": -0.8685923212758823,
+        "low_friction_band8/0": -0.732653773088942,
+        "recency_elite_v1/0": 0.09654556547746765,
+        "recency_elite_v1/1": 0.04758913545093091,
+        "recency_defensive_v2/0": -0.9208584599470987,
+        "recency_defensive_v2/1": -0.7192106724204007
+      },
+      "probe": {
+        "id": "amihud_reversal",
+        "formula": "-ts_zscore(ret_5 * (1.0 + abs(amihud_illiq)), 20)",
+        "weight": 1.0,
+        "sign": -1
+      },
+      "metrics": {
+        "grid_on": {
+          "sharpe": 1.2477983733302025,
+          "return_pct": 7.785226158365166,
+          "drawdown_pct": 3.1063854681168457
+        },
+        "grid_off": {
+          "sharpe": 1.2477983733302025,
+          "return_pct": 7.785226158365166,
+          "drawdown_pct": 3.1063854681168457
+        },
+        "off": {
+          "sharpe": 0.937366356969342,
+          "return_pct": 8.097389273108412,
+          "drawdown_pct": 3.0847609581513447
+        },
+        "on": {
+          "sharpe": 0.6077446609008705,
+          "return_pct": 4.406376854516658,
+          "drawdown_pct": 2.882746735500785
+        },
+        "probe": {
+          "sharpe": 0.5321111821312481,
+          "return_pct": 3.7459761978731576,
+          "drawdown_pct": 2.7482483820578163
+        },
+        "equal": {
+          "sharpe": 1.0117157292139467,
+          "return_pct": 47.40658991233282,
+          "drawdown_pct": 30.30694111341322
+        },
+        "SPY": {
+          "sharpe": 0.99694615661169,
+          "return_pct": 55.170368572901474,
+          "drawdown_pct": 33.69981365621448
+        }
+      },
+      "injected": {
+        "grid_on": [],
+        "grid_off": [],
+        "off": [],
+        "on": [
+          "amihud_reversal"
+        ],
+        "probe": [
+          "amihud_reversal"
+        ]
+      },
+      "paths_sha256": {
+        "grid_on": "202157c85ddbd06f904e6d8f3675b3b28b815ad69afc5b6dd45e4a9b003c62ad",
+        "grid_off": "202157c85ddbd06f904e6d8f3675b3b28b815ad69afc5b6dd45e4a9b003c62ad",
+        "off": "a602f59378a9d033e673551ae247df979cb133a74f01f50d963b415a825dbd82",
+        "on": "c930e5ba61ae87c1863d70247733e82ee3f5d44e6a51e42a927dfa245098a69e",
+        "probe": "4a8df221173f4c452871d89fd36831cda500ee203dbfd1968e410507c3958725",
+        "equal": "306b62b47fe2bbb02ea3887ce175eb0a9f646931d8d71a9bac78d8f3aabae141",
+        "SPY": "1b9387b9a2e67df702e3b736e207ace7b245b2625afd72c463a72babe7789a2d"
+      }
+    },
+    {
+      "train_first": 1513198800,
+      "discovery_last": 1588968000,
+      "train_last": 1607979600,
+      "test_first": 1609794000,
+      "test_last": 1672434000,
+      "n_test": 503,
+      "gap": 12,
+      "regime": "high_vol",
+      "elite_factors": [
+        {
+          "id": "ofi_momentum",
+          "name_cn": "订单流净失衡动量 (OFI Z20)",
+          "formula": "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+          "weight": 0.474,
+          "sign": -1.0,
+          "psi_median": 0.021,
+          "half_life_bars": 1.68,
+          "regime_slot": "trend"
+        },
+        {
+          "id": "price_recency_5",
+          "name_cn": "价格波动近期度 (sig_0525 泛化)",
+          "formula": "ts_recency(abs(ret_1), 5) - 2.0",
+          "weight": 0.526,
+          "sign": -1.0,
+          "psi_median": 0.0182,
+          "half_life_bars": 0.84,
+          "regime_slot": "universal"
+        }
+      ],
+      "blend": 0.179,
+      "factor_trials": 17.0,
+      "inner_trials": 13,
+      "selections": {
+        "grid_on": "defensive_wide",
+        "grid_off": "defensive_wide",
+        "off": "recency_elite_v1",
+        "on": "recency_elite_v1",
+        "probe": "recency_elite_v1"
+      },
+      "scores": {
+        "gp2013_dynamic_cta/0": 0.9591867843918023,
+        "gp2013_man_ahl_cta/0": 0.5555676551286277,
+        "tradfi_slow_vol_managed_gp/0": -0.44890722050102805,
+        "balanced/0": 0.8293269554069331,
+        "momentum_lead/0": 0.8037448229322977,
+        "orderflow_micro/0": 1.373262850690997,
+        "defensive_wide/0": 2.0636476719614008,
+        "low_friction_mtf_v1/0": 0.5300208001607158,
+        "low_friction_band8/0": 0.050607643375475936,
+        "recency_elite_v1/0": 0.4579287262696865,
+        "recency_elite_v1/1": 0.041426499018335006,
+        "recency_defensive_v2/0": 0.06493853643285957,
+        "recency_defensive_v2/1": 0.6047584126281813
+      },
+      "probe": {
+        "id": "price_recency_5",
+        "formula": "ts_recency(abs(ret_1), 5) - 2.0",
+        "weight": 1.0,
+        "sign": -1
+      },
+      "metrics": {
+        "grid_on": {
+          "sharpe": -0.5188988891595816,
+          "return_pct": -4.529059072358588,
+          "drawdown_pct": 5.117920994885861
+        },
+        "grid_off": {
+          "sharpe": -0.5188988891595816,
+          "return_pct": -4.529059072358588,
+          "drawdown_pct": 5.117920994885861
+        },
+        "off": {
+          "sharpe": -0.38618740622513553,
+          "return_pct": -4.620290436380847,
+          "drawdown_pct": 6.051866123291061
+        },
+        "on": {
+          "sharpe": -0.6550473800823446,
+          "return_pct": -6.343713637705751,
+          "drawdown_pct": 7.187930455415237
+        },
+        "probe": {
+          "sharpe": -1.0005782089346107,
+          "return_pct": -8.823232607656461,
+          "drawdown_pct": 8.902443295865336
+        },
+        "equal": {
+          "sharpe": 0.47844129718200107,
+          "return_pct": 13.811936467770813,
+          "drawdown_pct": 17.90020733393447
+        },
+        "SPY": {
+          "sharpe": 0.26674123592654875,
+          "return_pct": 6.80301615606127,
+          "drawdown_pct": 24.497244199287938
+        }
+      },
+      "injected": {
+        "grid_on": [],
+        "grid_off": [],
+        "off": [],
+        "on": [
+          "ofi_momentum",
+          "price_recency_5"
+        ],
+        "probe": [
+          "price_recency_5"
+        ]
+      },
+      "paths_sha256": {
+        "grid_on": "ac741de17a608c542f7dd4d11593f102865191601cf90f2f7315f51ac7016cae",
+        "grid_off": "ac741de17a608c542f7dd4d11593f102865191601cf90f2f7315f51ac7016cae",
+        "off": "9d5f036e24347e35114bb5f4521bb3aab5ba615d837534b9da2c34a9b1726bce",
+        "on": "a39af16f6f30d08d477881bdc0df0deb6ee2fd0669a3ae59fd995fce1151713e",
+        "probe": "bdbfc19b6178fe072754cad9d5cfd9da7ca3683cce1cb3762b2528be81cff77e",
+        "equal": "d123bfe1407301f24b4da3279dd2afc269949c7d96f8db9b7f19bb76331e11b7",
+        "SPY": "527150576d5135976d3e8887ccdf13ce3451302792037a36c5b623caa3c2b8e2"
+      }
+    },
+    {
+      "train_first": 1576270800,
+      "discovery_last": 1651867200,
+      "train_last": 1670965200,
+      "test_first": 1672779600,
+      "test_last": 1735678800,
+      "n_test": 502,
+      "gap": 12,
+      "regime": "high_vol",
+      "elite_factors": [
+        {
+          "id": "trade_count_surge",
+          "name_cn": "成交笔数对数脉冲 (Trade Surge)",
+          "formula": "ts_zscore(s_log1p(trade_count), 20)",
+          "weight": 1.0,
+          "sign": 1.0,
+          "psi_median": 0.1012,
+          "half_life_bars": 1.29,
+          "regime_slot": "universal"
+        }
+      ],
+      "blend": 0.125,
+      "factor_trials": 15.0,
+      "inner_trials": 13,
+      "selections": {
+        "grid_on": "recency_defensive_v2",
+        "grid_off": "recency_defensive_v2",
+        "off": "recency_defensive_v2",
+        "on": "recency_defensive_v2",
+        "probe": "recency_defensive_v2"
+      },
+      "scores": {
+        "gp2013_dynamic_cta/0": -1.424044652330158,
+        "gp2013_man_ahl_cta/0": -1.4977336956358869,
+        "tradfi_slow_vol_managed_gp/0": -1.594474524400687,
+        "balanced/0": -1.262229639978868,
+        "momentum_lead/0": -1.187623086731842,
+        "orderflow_micro/0": -1.3824963549959284,
+        "defensive_wide/0": -1.3811555052288007,
+        "low_friction_mtf_v1/0": -0.4211159170827161,
+        "low_friction_band8/0": -0.18970831772947522,
+        "recency_elite_v1/0": -0.8712479472598746,
+        "recency_elite_v1/1": -0.6270463648653415,
+        "recency_defensive_v2/0": -0.054387714651032204,
+        "recency_defensive_v2/1": 0.3516980769750728
+      },
+      "probe": {
+        "id": "trade_count_surge",
+        "formula": "ts_zscore(s_log1p(trade_count), 20)",
+        "weight": 1.0,
+        "sign": 1
+      },
+      "metrics": {
+        "grid_on": {
+          "sharpe": 0.6978766176770203,
+          "return_pct": 5.59183522648814,
+          "drawdown_pct": 3.9242414815360727
+        },
+        "grid_off": {
+          "sharpe": 1.066108585588995,
+          "return_pct": 9.26412708820299,
+          "drawdown_pct": 3.314074887987417
+        },
+        "off": {
+          "sharpe": 1.066108585588995,
+          "return_pct": 9.26412708820299,
+          "drawdown_pct": 3.314074887987417
+        },
+        "on": {
+          "sharpe": 0.6978766176770203,
+          "return_pct": 5.59183522648814,
+          "drawdown_pct": 3.9242414815360727
+        },
+        "probe": {
+          "sharpe": 0.512362783904102,
+          "return_pct": 3.613817551534493,
+          "drawdown_pct": 3.53965641693863
+        },
+        "equal": {
+          "sharpe": 1.4870617475185048,
+          "return_pct": 37.20884570538851,
+          "drawdown_pct": 10.139019707903586
+        },
+        "SPY": {
+          "sharpe": 1.8643567119967057,
+          "return_pct": 58.25823020308152,
+          "drawdown_pct": 9.970451690741179
+        }
+      },
+      "injected": {
+        "grid_on": [
+          "trade_count_surge"
+        ],
+        "grid_off": [],
+        "off": [],
+        "on": [
+          "trade_count_surge"
+        ],
+        "probe": [
+          "trade_count_surge"
+        ]
+      },
+      "paths_sha256": {
+        "grid_on": "2c9a15b14f9aa2c5c2af24a158df2500c639f32a8cd6b2a5b94ba9857764973c",
+        "grid_off": "581fe427162de3924b7affe51cf97516741cad8e639ce788289241b061e2ce18",
+        "off": "581fe427162de3924b7affe51cf97516741cad8e639ce788289241b061e2ce18",
+        "on": "2c9a15b14f9aa2c5c2af24a158df2500c639f32a8cd6b2a5b94ba9857764973c",
+        "probe": "a6f03418a3148143f9f2f8dfe32d93372ac687546bd1d13d15d6256098aa2df0",
+        "equal": "f8d1b45bed42b77de451727e45fad5bcf607034f1575153b350fd718dc045c36",
+        "SPY": "547ff6af9c5cd2e1a3d8fa4c8ee95bf2728c183103c0965223f6106eb6537823"
+      }
+    }
+  ],
+  "symbols": [
+    "SPY",
+    "QQQ",
+    "DIA",
+    "IWM",
+    "XLK",
+    "XLE",
+    "XLY",
+    "XLU",
+    "XLI",
+    "XLP",
+    "XLV",
+    "XLF",
+    "XLB",
+    "GLD",
+    "TLT"
+  ],
+  "n_test": 2516,
+  "panel_sha256": "9390252bc7d58dbeb760c59bc9f543f478b22de4b62a39a5afa765cd505756a5",
+  "registry_sha256": "8b7bce2f57d0ab2687d04da61cdfc2df2b33d0fe7dd80c6e57e0f60682f731bb"
+}

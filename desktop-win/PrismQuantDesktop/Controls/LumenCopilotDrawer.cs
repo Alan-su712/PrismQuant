@@ -25,10 +25,14 @@ public sealed class LumenCopilotWindow : Window
 
     private readonly TextBlock _ctxBadgeTxt;
     private readonly TextBlock _modelBadgeTxt;
+    private readonly SkiaThinkingOrbControl _headerOrb = new() { Width = 34, Height = 34, State = ThinkingOrbState.Idle, Margin = new Thickness(0, 0, 8, 0) };
     private readonly StackPanel _feedSp = new() { Spacing = 10 };
     private readonly ScrollViewer _feedScroll;
     private readonly TextBox _promptBox;
     private readonly Button _btnSend;
+    private readonly Button _btnJumpBottom;
+    private CancellationTokenSource? _activeGenCts;
+    private bool _userScrolledUp;
     private bool _busy;
 
     public LumenCopilotWindow(WorkstationHost host, Func<string> getActiveContext)
@@ -53,8 +57,7 @@ public sealed class LumenCopilotWindow : Window
             Margin = new Thickness(16, 12, 12, 10),
             Background = Brushes.Transparent,
         };
-        var logo = UiFactory.MakePrismLogo(24);
-        logo.Margin = new Thickness(0, 0, 10, 0);
+        var logo = _headerOrb;
         var titleSp = new StackPanel { Spacing = 3 };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new TextBlock { Text = "Lumen AI Co-Pilot 指挥官", FontSize = 14.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
@@ -107,10 +110,39 @@ public sealed class LumenCopilotWindow : Window
             quickWrap.Children.Add(btn);
         }
 
-        // ─── 3. 对话滚动区 ────────────────────────────────────────────
+        // ─── 3. 对话滚动区（DawnUI `09/streaming-answer`：向上翻阅时自动暂停跟随并浮现「↓ 回到最新」胶囊） ─
         _feedScroll = new ScrollViewer { Padding = new Thickness(16, 4, 16, 12), Content = _feedSp };
+        _btnJumpBottom = new Button
+        {
+            Content = "↓ 新内容 · 回到最新",
+            Classes = { "primary" },
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(12, 4),
+            FontSize = 11,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 10),
+            IsVisible = false,
+            ZIndex = 10,
+        };
+        _btnJumpBottom.Click += (_, _) =>
+        {
+            _userScrolledUp = false;
+            _btnJumpBottom.IsVisible = false;
+            _feedScroll.ScrollToEnd();
+        };
+        _feedScroll.ScrollChanged += (_, _) =>
+        {
+            double maxOff = Math.Max(0, _feedScroll.Extent.Height - _feedScroll.Viewport.Height);
+            bool atBottom = maxOff - _feedScroll.Offset.Y < 32;
+            _userScrolledUp = !atBottom;
+            if (atBottom) _btnJumpBottom.IsVisible = false;
+        };
+        var feedHost = new Grid();
+        feedHost.Children.Add(_feedScroll);
+        feedHost.Children.Add(_btnJumpBottom);
 
-        // ─── 4. 底部输入区 ────────────────────────────────────────────
+        // ─── 4. 底部输入区（DawnUI `09/prompt-composer`：发送键在原位变形为「停止」键） ─
         _promptBox = UiFactory.MakeInput("自由提问或输入「分析我的嘉信实盘账户」，按 Enter 发送…");
         _promptBox.MinHeight = 36;
         _promptBox.KeyDown += async (_, e) =>
@@ -122,7 +154,11 @@ public sealed class LumenCopilotWindow : Window
             }
         };
         _btnSend = new Button { Content = "发送", Classes = { "primary" }, Padding = new Thickness(16, 6), MinHeight = 36 };
-        _btnSend.Click += async (_, _) => await SubmitFromBoxAsync();
+        _btnSend.Click += async (_, _) =>
+        {
+            if (_busy) { CancelActiveGeneration(); return; }
+            await SubmitFromBoxAsync();
+        };
         var inputGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,Auto"), Margin = new Thickness(16, 10, 16, 14) };
         Grid.SetColumn(_promptBox, 0); Grid.SetColumn(_btnSend, 2);
         inputGrid.Children.Add(_promptBox); inputGrid.Children.Add(_btnSend);
@@ -131,8 +167,8 @@ public sealed class LumenCopilotWindow : Window
         inputWrap.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
-        Grid.SetRow(hdrWrap, 0); Grid.SetRow(quickWrap, 1); Grid.SetRow(_feedScroll, 2); Grid.SetRow(inputWrap, 3);
-        layout.Children.Add(hdrWrap); layout.Children.Add(quickWrap); layout.Children.Add(_feedScroll); layout.Children.Add(inputWrap);
+        Grid.SetRow(hdrWrap, 0); Grid.SetRow(quickWrap, 1); Grid.SetRow(feedHost, 2); Grid.SetRow(inputWrap, 3);
+        layout.Children.Add(hdrWrap); layout.Children.Add(quickWrap); layout.Children.Add(feedHost); layout.Children.Add(inputWrap);
 
         var shell = new Border
         {
@@ -222,59 +258,65 @@ public sealed class LumenCopilotWindow : Window
         await HandlePromptAsync(txt);
     }
 
-    private (Border Card, DispatcherTimer Timer, TextBlock StatusTxt) AppendThinkingCard(string stageText)
+    private void CancelActiveGeneration()
     {
-        var dots = new Ellipse[3];
-        var dotsSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        for (int i = 0; i < 3; i++)
-        {
-            dots[i] = new Ellipse { Width = 6, Height = 6, Fill = new SolidColorBrush(Color.Parse("#60A5FA")), Opacity = 0.35 };
-            dotsSp.Children.Add(dots[i]);
-        }
+        try { _activeGenCts?.Cancel(); } catch { }
+    }
+
+    private (Border Card, DispatcherTimer Timer, TextBlock StatusTxt, SkiaAgentTimelineControl Timeline) AppendThinkingCard(string stageText, ThinkingOrbState orbState = ThinkingOrbState.Thinking)
+    {
+        _headerOrb.State = orbState;
+        var orb = new SkiaThinkingOrbControl { Width = 54, Height = 54, State = orbState, VerticalAlignment = VerticalAlignment.Center };
+        var timeline = new SkiaAgentTimelineControl([
+            "采集嘉信实盘 / 加密 / 预测三市场账本快照",
+            $"调用 {_modelBadgeTxt.Text} 深度推理",
+            "流式输出定量风控与策略结论",
+        ]);
 
         var sw = Stopwatch.StartNew();
-        var stTxt = new TextBlock { Text = $"{stageText} (0.0s)", FontSize = 12, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center };
-        var topRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        topRow.Children.Add(dotsSp);
-        topRow.Children.Add(stTxt);
+        var stTxt = new TextBlock { Text = $"{stageText} (0.0s)", FontSize = 12.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        var txtCol = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        txtCol.Children.Add(stTxt);
+        txtCol.Children.Add(timeline);
 
-        var prog = new ProgressBar { IsIndeterminate = true, Height = 2.5, MinHeight = 2.5, Margin = new Thickness(0, 6, 0, 0) };
-        var body = new StackPanel();
-        body.Children.Add(topRow);
-        body.Children.Add(prog);
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,12,*"), Margin = new Thickness(12, 10) };
+        Grid.SetColumn(orb, 0); Grid.SetColumn(txtCol, 2);
+        row.Children.Add(orb); row.Children.Add(txtCol);
 
         var card = new Border
         {
             CornerRadius = new CornerRadius(10),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(13, 10),
-            Child = body,
+            Child = row,
         };
         card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-        card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AccentBlueBrush"));
+        card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
-        int tick = 0;
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(160) };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         timer.Tick += (_, _) =>
         {
-            tick++;
-            for (int i = 0; i < 3; i++)
-                dots[i].Opacity = ((tick + i) % 3 == 0) ? 1.0 : 0.32;
-            stTxt.Text = $"{stageText} ({sw.Elapsed.TotalSeconds:F1}s)";
+            double sec = sw.Elapsed.TotalSeconds;
+            stTxt.Text = $"{stageText} ({sec:F1}s)";
+            if (sec >= 0.6) timeline.AdvanceTo(1);
         };
         timer.Start();
 
         _feedSp.Children.Add(card);
-        _feedScroll.ScrollToEnd();
-        return (card, timer, stTxt);
+        if (!_userScrolledUp) _feedScroll.ScrollToEnd();
+        return (card, timer, stTxt, timeline);
     }
 
     private async Task HandlePromptAsync(string prompt)
     {
         if (_busy) return;
         _busy = true;
-        _btnSend.IsEnabled = false;
-        _btnSend.Content = "推理中…";
+        _activeGenCts?.Dispose();
+        _activeGenCts = new CancellationTokenSource();
+        var ct = _activeGenCts.Token;
+
+        // DawnUI `09/prompt-composer`：发送键原位变形为红色「停止」键
+        _btnSend.Content = LocaleService.T("停止", "Stop");
+        UiFactory.SetExclusiveClass(_btnSend, "danger", "primary", true);
         RefreshContext();
 
         try
@@ -282,25 +324,25 @@ public sealed class LumenCopilotWindow : Window
             if (prompt == "__PROPOSALS__")
             {
                 AddMessageCard("你", "拉取待审批 MCP Agent 提案队列", isUser: true);
-                var (tc, tt, _) = AppendThinkingCard("正在拉取 MCP 审批提案队列…");
-                try { await LoadProposalsAsync(); }
+                var (tc, tt, _, tl) = AppendThinkingCard("正在拉取 MCP 审批提案队列…", ThinkingOrbState.Searching);
+                try { await LoadProposalsAsync(); tl.MarkCompleted(true); }
                 finally { tt.Stop(); _feedSp.Children.Remove(tc); }
                 return;
             }
             if (prompt == "__RECONCILE__")
             {
                 AddMessageCard("你", "执行全市场账本对账审计", isUser: true);
-                var (tc, tt, _) = AppendThinkingCard("正在比对三市场账本与渠道快照…");
+                var (tc, tt, _, tl) = AppendThinkingCard("正在比对三市场账本与渠道快照…", ThinkingOrbState.Searching);
                 try
                 {
                     var rec = await _host.Api.PostAsync("/api/reconcile/run", new { });
-                    tt.Stop(); _feedSp.Children.Remove(tc);
+                    tt.Stop(); tl.MarkCompleted(rec.Ok); _feedSp.Children.Remove(tc);
                     if (rec.Ok)
                     {
                         int drifts = (int)rec.Data.GetNum("drift_count", 0);
                         await StreamMessageCardAsync("Lumen Co-Pilot · 对账引擎", drifts == 0
                             ? $"全市场 {rec.Data.GetNum("domains_checked"):0} 个托管域对账完成，零漂移（RECONCILED），已写入 SHA-256 防篡改审计链。"
-                            : $"⚠ 检测到 {drifts} 项账本漂移！建议立即前往「风控 → 实时对账中心」核查。");
+                            : $"⚠ 检测到 {drifts} 项账本漂移！建议立即前往「风控 → 实时对账中心」核查。", ct: ct);
                         if (drifts > 0) AudioRadarService.PlayRiskSiren();
                     }
                     else AddMessageCard("Lumen Co-Pilot", $"对账接口返回错误：{rec.Error}", isUser: false);
@@ -313,11 +355,10 @@ public sealed class LumenCopilotWindow : Window
             _chatHistory.Add(new Dictionary<string, string> { ["role"] = "user", ["content"] = prompt });
             while (_chatHistory.Count > 12) _chatHistory.RemoveAt(0);
 
-            var (thinkCard, thinkTimer, _) = AppendThinkingCard($"正在调用 {_modelBadgeTxt.Text} 进行实时推理…");
+            var (thinkCard, thinkTimer, _, timeline) = AppendThinkingCard($"正在调用 {_modelBadgeTxt.Text} 进行实时推理…");
 
             try
             {
-                // 真正调用后端大模型多轮对话网关（支持本地 Ollama 冷加载最长 120s，绝不用假模板敷衍）
                 var llmRes = await _host.Api.PostAsync("/api/copilot/chat", new
                 {
                     prompt,
@@ -327,10 +368,20 @@ public sealed class LumenCopilotWindow : Window
                 }, suppressAuthEvent: true, timeoutSec: 120);
 
                 thinkTimer.Stop();
-                _feedSp.Children.Remove(thinkCard);
+                if (ct.IsCancellationRequested)
+                {
+                    timeline.MarkCompleted(false);
+                    _headerOrb.State = ThinkingOrbState.Idle;
+                    _feedSp.Children.Remove(thinkCard);
+                    AddMessageCard("Lumen Co-Pilot", LocaleService.T("已手动停止本次推理。", "Generation stopped by user."), isUser: false);
+                    return;
+                }
 
                 if (llmRes.Ok && llmRes.Data.GetBool("ok"))
                 {
+                    timeline.AdvanceTo(2);
+                    timeline.MarkCompleted(true);
+                    _headerOrb.State = ThinkingOrbState.Success;
                     string reply = llmRes.Data.GetStr("reply");
                     string prov = llmRes.Data.GetStrOr("provider_label", llmRes.Data.GetStrOr("provider", "LLM"));
                     string mod = llmRes.Data.GetStr("model");
@@ -340,11 +391,14 @@ public sealed class LumenCopilotWindow : Window
 
                     _chatHistory.Add(new Dictionary<string, string> { ["role"] = "assistant", ["content"] = reply });
                     string senderTag = $"Lumen AI · {prov} ({mod}) · {ms / 1000.0:F1}s";
-                    await StreamMessageCardAsync(senderTag, reply, showQuickLinks: false);
+                    _feedSp.Children.Remove(thinkCard);
+                    await StreamMessageCardAsync(senderTag, reply, showQuickLinks: false, ct: ct);
                 }
                 else
                 {
-                    // 失败时明确告知真实原因并提供一键跳转模型网关设置，绝不伪造固定答复
+                    timeline.MarkCompleted(false);
+                    _headerOrb.State = ThinkingOrbState.Error;
+                    _feedSp.Children.Remove(thinkCard);
                     string errMsg = llmRes.Data.ValueKind == JsonValueKind.Object && !string.IsNullOrWhiteSpace(llmRes.Data.GetStr("error"))
                         ? llmRes.Data.GetStr("error")
                         : (!string.IsNullOrWhiteSpace(llmRes.Error) ? llmRes.Error : "大模型接口无响应");
@@ -353,6 +407,7 @@ public sealed class LumenCopilotWindow : Window
             }
             catch (Exception ex)
             {
+                _headerOrb.State = ThinkingOrbState.Error;
                 thinkTimer.Stop();
                 _feedSp.Children.Remove(thinkCard);
                 AddErrorCardWithConfigLink($"调用大模型出现异常：{ex.Message}");
@@ -361,8 +416,8 @@ public sealed class LumenCopilotWindow : Window
         finally
         {
             _busy = false;
-            _btnSend.IsEnabled = true;
-            _btnSend.Content = "发送";
+            UiFactory.SetExclusiveClass(_btnSend, "primary", "danger", true);
+            _btnSend.Content = LocaleService.T("发送", "Send");
             _promptBox.Focus();
         }
     }
@@ -421,7 +476,7 @@ public sealed class LumenCopilotWindow : Window
         }
     }
 
-    private async Task StreamMessageCardAsync(string sender, string fullText, bool showQuickLinks = false)
+    private async Task StreamMessageCardAsync(string sender, string fullText, bool showQuickLinks = false, CancellationToken ct = default)
     {
         var sp = new StackPanel { Spacing = 5 };
         sp.Children.Add(new TextBlock
@@ -445,14 +500,19 @@ public sealed class LumenCopilotWindow : Window
         card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
         _feedSp.Children.Add(card);
 
+        // DawnUI `09/streaming-answer`：支持随时停止并保留已生成文本；用户上滑阅读时不强行抢滚条
         int step = Math.Max(4, fullText.Length / 48);
+        int written = 0;
         for (int i = step; i < fullText.Length; i += step)
         {
+            if (ct.IsCancellationRequested) break;
+            written = i;
             bodyTb.Text = fullText[..i] + "▍";
-            _feedScroll.ScrollToEnd();
-            await Task.Delay(12);
+            if (_userScrolledUp) _btnJumpBottom.IsVisible = true;
+            else _feedScroll.ScrollToEnd();
+            try { await Task.Delay(12, ct); } catch (OperationCanceledException) { break; }
         }
-        bodyTb.Text = fullText;
+        bodyTb.Text = ct.IsCancellationRequested && written > 0 ? fullText[..written] : fullText;
 
         if (showQuickLinks)
         {

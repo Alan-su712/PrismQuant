@@ -28,6 +28,11 @@ public sealed class CryptoView : UserControl, IWorkstationView
 
     private string _tradeScope = "both"; // crypto_major | tradfi_perps | both
     private string _levKey = "auto";         // auto | 2 | 3 | 5 | 10 | 15 | 20 | 30
+    // 用户刚切换后的短暂保护窗：防止旧缓存/旧响应把按钮弹回原值
+    private string? _pendingScope;
+    private DateTime _pendingScopeUntilUtc;
+    private string? _pendingLevKey;
+    private DateTime _pendingLevUntilUtc;
     private string _scanPool = "crypto_major"; // crypto_major | tradfi_perps | binance_alpha
 
     // 4 联主 KPI 卡文本
@@ -366,8 +371,9 @@ public sealed class CryptoView : UserControl, IWorkstationView
             RenderCryptoPayload(cOmni, cAttr, venue);
         }
 
-        var tOmni = _host.Api.GetAsync($"/api/crypto/omni?venue={Uri.EscapeDataString(venue)}&pool={Uri.EscapeDataString(_scanPool)}");
-        var tAttr = _host.Api.GetAsync("/api/crypto/attribution");
+        bool forceNet = !silent;
+        var tOmni = _host.Api.GetSwrAsync($"/api/crypto/omni?venue={Uri.EscapeDataString(venue)}&pool={Uri.EscapeDataString(_scanPool)}", TimeSpan.FromSeconds(15), forceNet);
+        var tAttr = _host.Api.GetSwrAsync("/api/crypto/attribution", TimeSpan.FromSeconds(30), forceNet);
         await Task.WhenAll(tOmni, tAttr);
         if (!tOmni.Result.Ok) return;
 
@@ -386,8 +392,13 @@ public sealed class CryptoView : UserControl, IWorkstationView
         var cfg = d.GetObj("config");
         var scanObj = d.GetObj("scan");
 
-        // 同步配置态（执行池与杠杆档位）
+        // 同步配置态（执行池与杠杆档位）——用户刚切换的保护窗内以用户选择为准
         string scopeCfg = cfg.GetStrOr("crypto_trade_scope", _tradeScope);
+        if (_pendingScope != null && DateTime.UtcNow < _pendingScopeUntilUtc)
+        {
+            if (string.Equals(scopeCfg, _pendingScope, StringComparison.OrdinalIgnoreCase)) _pendingScope = null;
+            scopeCfg = _pendingScope ?? scopeCfg;
+        }
         if (scopeCfg is "crypto_major" or "tradfi_perps" or "both")
         {
             _tradeScope = scopeCfg;
@@ -395,7 +406,17 @@ public sealed class CryptoView : UserControl, IWorkstationView
         }
         string levMode = cfg.GetStrOr("crypto_leverage_mode", ax.GetStrOr("leverage_mode", "auto")).ToLowerInvariant();
         int maxLev = (int)Math.Round(cfg.GetDouble("futures_leverage", "futures_max_leverage") ?? ax.GetDouble("leverage", "max_leverage") ?? 3);
-        _levKey = levMode == "fixed" ? maxLev.ToString() : "auto";
+        string serverLevKey = levMode == "fixed" ? maxLev.ToString() : "auto";
+        if (_pendingLevKey != null && DateTime.UtcNow < _pendingLevUntilUtc)
+        {
+            if (string.Equals(serverLevKey, _pendingLevKey, StringComparison.OrdinalIgnoreCase)) _pendingLevKey = null;
+            else
+            {
+                serverLevKey = _pendingLevKey;
+                if (int.TryParse(_pendingLevKey, out int pl)) maxLev = pl;
+            }
+        }
+        _levKey = serverLevKey;
         SyncSegButtons(_levBtns, _levKey);
 
         string scopeCn = _tradeScope switch
@@ -584,11 +605,23 @@ public sealed class CryptoView : UserControl, IWorkstationView
 
     private async Task SetTradeScopeAsync(string scope)
     {
+        string prev = _tradeScope;
         _tradeScope = scope;
+        _pendingScope = scope;
+        _pendingScopeUntilUtc = DateTime.UtcNow.AddSeconds(20);
         SyncSegButtons(_scopeBtns, scope);
-        await _host.Api.PostAsync("/api/settings", new { config = new { crypto_trade_scope = scope } });
+        var res = await _host.Api.PostAsync("/api/settings", new { config = new { crypto_trade_scope = scope } });
+        if (!res.Ok)
+        {
+            _pendingScope = null;
+            _tradeScope = prev;
+            SyncSegButtons(_scopeBtns, prev);
+            _host.Notify($"切换执行池失败：{res.Error}", true);
+            return;
+        }
         _host.Toast($"已切换执行池：{scope}", "ok");
-        await RefreshAsync(true);
+        // 必须强制走网络拉取最新配置，不能读 15s SWR 旧缓存（旧缓存正是按钮弹回的原因）
+        await RefreshAsync(false);
     }
 
     private async Task SetLeverageAsync(string levKey)
@@ -615,7 +648,10 @@ public sealed class CryptoView : UserControl, IWorkstationView
             }
         }
 
+        string prevLev = _levKey;
         _levKey = levKey;
+        _pendingLevKey = levKey;
+        _pendingLevUntilUtc = DateTime.UtcNow.AddSeconds(20);
         SyncSegButtons(_levBtns, levKey);
         int parsedLev = int.TryParse(levKey, out int lv) ? lv : 3;
         object cfgObj = levKey == "auto"
@@ -630,8 +666,14 @@ public sealed class CryptoView : UserControl, IWorkstationView
         if (res.Ok)
             _host.Toast(levKey == "auto" ? "已切换为波动率自适应杠杆" : $"已设定逐仓杠杆：{parsedLev}x", "ok");
         else
+        {
+            _pendingLevKey = null;
+            _levKey = prevLev;
+            SyncSegButtons(_levBtns, prevLev);
             _host.Notify($"切换杠杆失败：{res.Error}", true);
-        await RefreshAsync(true);
+            return;
+        }
+        await RefreshAsync(false);
     }
 
     private async Task ScanMarketAsync(bool useLlm)

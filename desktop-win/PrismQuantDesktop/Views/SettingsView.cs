@@ -17,7 +17,7 @@ namespace PrismQuantDesktop.Views;
 /// <summary>
 /// 系统设置中心（Avalonia 11 + Skia 4K 原生渲染 · 15 大全量分区 · 120fps 折叠卡片与图标微动效 · 1:1 椒盐音乐风关于页）。
 /// </summary>
-public sealed class SettingsView : UserControl, IWorkstationView
+public sealed class SettingsView : UserControl, IWorkstationView, IDisposable
 {
     private sealed record CategoryDef(string Key, string Title, string IconKey, string Keywords);
 
@@ -28,6 +28,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
     private readonly Dictionary<string, Control> _catIcons = new();
     private readonly StackPanel _catStack = new() { Spacing = 2 };
     private readonly ScrollViewer _rightScroll;
+    private readonly Grid _manualsPane;
     private readonly TextBox _searchBox;
     private readonly TextBlock _envMetaTxt = new() { Text = "系统配置 · 16 模块", FontSize = 11, Classes = { "caption" } };
 
@@ -57,6 +58,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
     private readonly ComboBox _partitionCombo;
     private readonly ComboBox _usSessionCombo;
     private readonly TextBox _schwabKeyBox, _schwabSecBox, _schwabCbBox, _schwabOauthRespBox;
+    private string _schwabOauthSessionId = "";
     private readonly TextBlock _schwabTokenStatusTxt = new() { Text = "正在检测嘉信 7 天令牌状态…", FontSize = 11.5, FontWeight = FontWeight.SemiBold };
     private readonly TextBlock _schwabTokenCountdownTxt = new() { Text = "-- / 7 天", FontSize = 11, Classes = { "mono", "muted" } };
     private readonly ProgressBar _schwabTokenProg = new() { Minimum = 0, Maximum = 168, Value = 0, Height = 6, CornerRadius = new CornerRadius(3), Foreground = new SolidColorBrush(Color.Parse("#00A0DF")) };
@@ -153,7 +155,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
     // 10. Vault & Admin Auth + 安全体检
     private readonly TextBlock _vaultInfoTxt;
     private readonly ToggleSwitch _adminAuthEnabledChk;
-    private readonly TextBox _vaultPwBox, _adminUserBox, _adminDisplayBox, _adminCurPwBox, _adminNewPwBox, _adminNewPw2Box;
+    private readonly TextBox _vaultPwBox, _vaultTotpBox, _adminUserBox, _adminDisplayBox, _adminCurPwBox, _adminNewPwBox, _adminNewPw2Box;
     private readonly TextBlock _secAuditTxt = new() { Text = "点击「执行一键安全审计」校验金库状态、哈希链与凭据隔离", FontSize = 11.5, Classes = { "mono", "muted" }, TextWrapping = TextWrapping.Wrap };
 
     // 11. Agent Hub (4 真实 KPI + 审批提案队列 + 13 端 MCP + 插件启停/脚手架 + 工具下拉试跑 + 审计流)
@@ -294,7 +296,9 @@ public sealed class SettingsView : UserControl, IWorkstationView
         _backdropCombo = UiFactory.MakeCombo([("亚克力毛玻璃（推荐）", "acrylic"), ("Mica 云母材质", "mica"), ("经典纯色背景", "solid")], 252, 0);
         _fontFamilyCombo = UiFactory.MakeCombo([("MiSans（小米兰亭·推荐）", "misans"), ("微软雅黑 UI", "yahei_ui"), ("微软雅黑标准", "yahei"), ("思源黑体", "noto_sc"), ("Win11 默认", "win11_default")], 252, 0);
         _uiModeCombo = UiFactory.MakeCombo([("专业量化模式", "dev"), ("新手引导模式", "beginner")], 224, 0);
-        _langCombo = UiFactory.MakeCombo([("简体中文", "zh-CN"), ("English", "en-US")], 152, 0);
+        _langCombo = UiFactory.MakeCombo(
+            LocaleService.SupportedLanguages.Select(l => (l.NativeLabel, l.Code)).ToArray(),
+            172, 0);
         _langCombo.Tag = "keep_locale";
         _tzCombo = UiFactory.MakeCombo([("北京时间 (Shanghai)", "Asia/Shanghai"), ("美东时间 (New_York)", "America/New_York"), ("协调世界时 (UTC)", "UTC")], 238, 0);
         _pollSecBox = UiFactory.MakeInput("5", 76, mono: true);
@@ -1136,7 +1140,8 @@ public sealed class SettingsView : UserControl, IWorkstationView
         _panes["engine"] = paneEngine;
 
         // ─── 10. 金库与密码 (security-vault · 含管理员账号保护 + 安全体检) ─
-        _vaultPwBox = UiFactory.MakeInput("输入金库主密码", 200, isPassword: true);
+        _vaultPwBox = UiFactory.MakeInput("输入金库主密码", 180, isPassword: true);
+        _vaultTotpBox = UiFactory.MakeInput("6位 TOTP", 104, mono: true);
         _adminAuthEnabledChk = UiFactory.MakeToggle("已保护", "免登录", true);
         _adminUserBox = UiFactory.MakeInput("admin", mono: true); _adminUserBox.Text = "admin";
         _adminDisplayBox = UiFactory.MakeInput("主理人 / Admin"); _adminDisplayBox.Text = "Admin";
@@ -1150,7 +1155,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
         bVUnseal.Click += async (_, _) => await VaultOpAsync("/api/security/unseal");
         var bVSeal = new Button { Content = "立即密封", Classes = { "danger" } };
         bVSeal.Click += async (_, _) => await VaultOpAsync("/api/security/seal");
-        vBtns.Children.Add(_vaultPwBox); vBtns.Children.Add(bVUnseal); vBtns.Children.Add(bVSeal);
+        vBtns.Children.Add(_vaultPwBox); vBtns.Children.Add(_vaultTotpBox); vBtns.Children.Add(bVUnseal); vBtns.Children.Add(bVSeal);
         paneVault.Children.Add(UiFactory.SettingsCard("IconLock", "PrismVault 实盘密钥金库", "检测状态中…", vBtns, out _vaultInfoTxt));
 
         var admBody = new StackPanel { Spacing = 8 };
@@ -1418,13 +1423,28 @@ public sealed class SettingsView : UserControl, IWorkstationView
         Grid.SetColumn(manTabs, 0); Grid.SetColumn(_manualSearchBox, 1); Grid.SetColumn(btnReopenOb, 2); Grid.SetColumn(btnReloadMan, 3);
         manToolRow.Children.Add(manTabs); manToolRow.Children.Add(_manualSearchBox); manToolRow.Children.Add(btnReopenOb); manToolRow.Children.Add(btnReloadMan);
 
-        _markdownViewer = new MarkdownViewerControl(msg => _host.Toast(msg, "ok")) { Height = 590 };
-        var manualsCard = new Border { Classes = { "bento-pane" }, Padding = new Thickness(16, 12), Child = _markdownViewer };
+        _markdownViewer = new MarkdownViewerControl(msg => _host.Toast(msg, "ok"));
+        var manualsCard = new Border
+        {
+            Classes = { "bento-pane" },
+            Padding = new Thickness(16, 12),
+            VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Child = _markdownViewer,
+        };
 
-        var paneManuals = new StackPanel();
-        paneManuals.Children.Add(manToolRow);
-        paneManuals.Children.Add(manualsCard);
-        _panes["manuals"] = paneManuals;
+        // 使用独立自适应 Grid 撑满右栏全部可用高度（不再写死 Height=590 导致大屏底部空出一大片）
+        _manualsPane = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"),
+            Margin = new Thickness(22, 18, 22, 16),
+            IsVisible = _currentKey == "manuals",
+        };
+        Grid.SetRow(manToolRow, 0);
+        Grid.SetRow(manualsCard, 1);
+        _manualsPane.Children.Add(manToolRow);
+        _manualsPane.Children.Add(manualsCard);
+        _panes["manuals"] = _manualsPane;
 
         // ─── 14. 关于与更新 (about · 1:1 复刻椒盐音乐 + GitHub 更新配置) ─
         _ghRepoBox = UiFactory.MakeInput("Alan-su712/PrismQuant", mono: true); _ghRepoBox.Text = "Alan-su712/PrismQuant";
@@ -1460,14 +1480,19 @@ public sealed class SettingsView : UserControl, IWorkstationView
         var rightStack = new StackPanel();
         foreach (var (k, p) in _panes)
         {
+            if (k == "manuals") continue;
             p.IsVisible = k == _currentKey;
             rightStack.Children.Add(p);
         }
         _rightScroll = new ScrollViewer { Padding = new Thickness(22, 18, 22, 28), Content = rightStack };
 
+        var rightHost = new Grid();
+        rightHost.Children.Add(_rightScroll);
+        rightHost.Children.Add(_manualsPane);
+
         var root = new Grid { ColumnDefinitions = new ColumnDefinitions("216,*") };
-        Grid.SetColumn(leftBar, 0); Grid.SetColumn(_rightScroll, 1);
-        root.Children.Add(leftBar); root.Children.Add(_rightScroll);
+        Grid.SetColumn(leftBar, 0); Grid.SetColumn(rightHost, 1);
+        root.Children.Add(leftBar); root.Children.Add(rightHost);
         Content = root;
 
         _autoSaveTimer.Tick += async (_, _) => { _autoSaveTimer.Stop(); await SaveAllAsync(); };
@@ -1499,7 +1524,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
         bLogo.Margin = new Thickness(0, 0, 20, 0);
 
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        var verTxt = new TextBlock { Text = "PrismQuant v0.40.0", FontSize = 20, FontWeight = FontWeight.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Tag = "keep_locale" };
+        var verTxt = new TextBlock { Text = "PrismQuant v0.41.0", FontSize = 20, FontWeight = FontWeight.Bold, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, Tag = "keep_locale" };
         var previewPill = new Border
         {
             CornerRadius = new CornerRadius(10),
@@ -1534,16 +1559,16 @@ public sealed class SettingsView : UserControl, IWorkstationView
 
         Grid.SetColumn(bLogo, 0); Grid.SetColumn(midInfo, 1); Grid.SetColumn(updBtns, 2);
         heroGrid.Children.Add(bLogo); heroGrid.Children.Add(midInfo); heroGrid.Children.Add(updBtns);
-        var heroCard = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Color.Parse("#38FFFFFF")), Background = bannerBg, Child = heroGrid };
+        var heroCard = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(1), BorderBrush = new SolidColorBrush(Color.Parse("#2CFFFFFF")), Background = bannerBg, Child = heroGrid };
         sp.Children.Add(heroCard);
 
         // Preview 预览版说明 + GitHub Issues 反馈引导卡
         var pvGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         var pvSp = new StackPanel { Spacing = 3 };
-        pvSp.Children.Add(new TextBlock { Text = "关于 v0.40.0 Preview 预览版与问题反馈", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#FDE68A")) });
+        pvSp.Children.Add(new TextBlock { Text = "关于 v0.41.0 Preview 预览版与问题反馈", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#FDE68A")) });
         pvSp.Children.Add(new TextBlock
         {
-            Text = "本版本由 Prism Studio 与核心作者 Alan Su (@Alan-su712) 持续高频迭代。Preview 预览版用于第一时间交付最新量化研究、多市场通道与 Win11 原生亚克力特性；如您遇到任何 Bug、渲染异常、券商适配或功能建议，请及时前往 GitHub Issues 提出议题。",
+            Text = "本版本由 Prism Studio 持续高频迭代。Preview 预览版用于第一时间交付最新量化研究、多市场通道与 Win11 原生亚克力特性；如您遇到任何 Bug、渲染异常、券商适配或功能建议，请及时前往 GitHub Issues 提出议题。",
             FontSize = 11.5,
             Classes = { "muted" },
             TextWrapping = TextWrapping.Wrap,
@@ -1570,10 +1595,9 @@ public sealed class SettingsView : UserControl, IWorkstationView
         grp1.Children.Add(SaltRow("制作人员与核心架构", "IconChevronRight", () =>
             _ = PrismDialog.ShowInfoAsync(
                 "制作人员与核心架构",
-                "PrismQuant Desktop v0.40.0 Preview · Lumen OS 2.0\n\n"
-                + "【制作团队与作者】\n"
+                "PrismQuant Desktop v0.41.0 Preview · Lumen OS 2.0\n\n"
+                + "【制作团队】\n"
                 + "• 出品工作室：Prism Studio\n"
-                + "• 项目创始人 / 核心作者：Alan Su (@Alan-su712)\n"
                 + "• 官方仓库：https://github.com/Alan-su712/PrismQuant\n\n"
                 + "【核心技术架构】\n"
                 + "• UI 渲染引擎：.NET 10 + Avalonia 11 + Skia + HarfBuzz（4K PerMonitorV2 纯灰度抗锯齿）\n"
@@ -1600,8 +1624,8 @@ public sealed class SettingsView : UserControl, IWorkstationView
             Grid.SetColumn(tv, 1); g.Children.Add(tv);
             envSp.Children.Add(g);
         }
-        AddEnv("出品与作者", "Prism Studio · Alan Su (@Alan-su712)");
-        AddEnv("软件版本", "v0.40.0 Preview (Lumen OS 2.0)");
+        AddEnv("出品工作室", "Prism Studio");
+        AddEnv("软件版本", "v0.41.0 Preview (Lumen OS 2.0)");
         AddEnv("运行时框架", $".NET {Environment.Version.Major}.{Environment.Version.Minor} (win-x64)");
         AddEnv("图形渲染管线", "Skia GPU · WinUIComposition");
         AddEnv("桌面材质引擎", "Win11 Acrylic / Mica 亚克力");
@@ -1751,6 +1775,9 @@ public sealed class SettingsView : UserControl, IWorkstationView
             _ = SaveAllAsync();
         }
         _currentKey = key;
+        bool isManuals = key == "manuals";
+        _rightScroll.IsVisible = !isManuals;
+        _manualsPane.IsVisible = isManuals;
         foreach (var (k, p) in _panes) p.IsVisible = k == key;
         foreach (var (k, b) in _catBtns)
             UiFactory.SetExclusiveClass(b, "set-nav-active", "set-nav", k == key);
@@ -1821,11 +1848,41 @@ public sealed class SettingsView : UserControl, IWorkstationView
             UiFactory.SelectComboTag(_closeActionCombo, TrayHostService.CloseAction);
             _miniTickerChk.IsChecked = _host.IsMiniTickerVisible || TrayHostService.AutoShowMiniTicker;
 
-            var res = await _host.Api.GetAsync("/api/settings");
+            // 0ms 秒开：首次进入设置页先从持久化快照即刻渲染全部参数与渠道徽章，后台静默校准
+            if (!_loadedOnce && DesktopCacheService.TryGet("settings_v1", out var cachedSettings, out _))
+            {
+                ApplySettingsPayload(cachedSettings);
+            }
+
+            var res = await _host.Api.GetSwrAsync("/api/settings", TimeSpan.FromSeconds(20), forceNetwork: !silent);
             if (res.Ok)
             {
                 _loadedOnce = true;
-                var d = res.Data;
+                DesktopCacheService.Set("settings_v1", res.Data);
+                ApplySettingsPayload(res.Data);
+            }
+
+            var disp = await _host.Api.GetSwrAsync("/api/research/dispatcher/status", TimeSpan.FromSeconds(25), forceNetwork: !silent);
+            if (disp.Ok)
+            {
+                var dCfg = disp.Data.GetObj("config");
+                var dSrc = dCfg.ValueKind == JsonValueKind.Object ? dCfg : disp.Data;
+                _autoEvoChk.IsChecked = dSrc.GetBool("auto_enabled");
+                _autoIncubChk.IsChecked = dSrc.GetBool("allow_factor_incubation");
+                _autoShadowChk.IsChecked = dSrc.GetBool("auto_shadow_sync");
+            }
+            if (_currentKey == "agent-hub") _ = LoadAgentHubAsync();
+            _ = ProbeBackendAsync(quiet: true);
+            _ = LoadSchwabTokenHealthAsync();
+        }
+        finally
+        {
+            _suppressAutoSave = false;
+        }
+    }
+
+    private void ApplySettingsPayload(JsonElement d)
+    {
                 _lastSettingsSnapshot = d;
                 var cfg = d.GetObj("config").ValueKind == JsonValueKind.Object ? d.GetObj("config") : d;
 
@@ -2000,25 +2057,6 @@ public sealed class SettingsView : UserControl, IWorkstationView
                     RenderDevParamGroup();
                     RenderDevRuntimeEnv();
                 }
-            }
-
-            var disp = await _host.Api.GetAsync("/api/research/dispatcher/status");
-            if (disp.Ok)
-            {
-                var dCfg = disp.Data.GetObj("config");
-                var dSrc = dCfg.ValueKind == JsonValueKind.Object ? dCfg : disp.Data;
-                _autoEvoChk.IsChecked = dSrc.GetBool("auto_enabled");
-                _autoIncubChk.IsChecked = dSrc.GetBool("allow_factor_incubation");
-                _autoShadowChk.IsChecked = dSrc.GetBool("auto_shadow_sync");
-            }
-            if (_currentKey == "agent-hub") _ = LoadAgentHubAsync();
-            await ProbeBackendAsync(quiet: true);
-            _ = LoadSchwabTokenHealthAsync();
-        }
-        finally
-        {
-            _suppressAutoSave = false;
-        }
     }
 
     private static double ParseDbl(TextBox tb, double fb) => double.TryParse((tb.Text ?? "").Trim(), out var v) ? v : fb;
@@ -2061,8 +2099,8 @@ public sealed class SettingsView : UserControl, IWorkstationView
                 cfgMap["tradfi_kline_source"] = UiFactory.GetComboTag(_tradfiKlineSrcCombo, "auto");
                 cfgMap["tradfi_kline_custom_url"] = (_tradfiKlineUrlBox.Text ?? "").Trim();
                 cfgMap["tradfi_kline_custom_auth"] = (_tradfiKlineAuthBox.Text ?? "").Trim();
-                PutSec("schwab_app_key", _schwabKeyBox);
-                PutSec("schwab_app_secret", _schwabSecBox);
+                PutSec("schwab_client_id", _schwabKeyBox);
+                PutSec("schwab_client_secret", _schwabSecBox);
                 PutSec("alpaca_api_key", _alpacaKeyBox);
                 PutSec("alpaca_api_secret", _alpacaSecBox);
                 PutSec("tradier_access_token", _tradierTokenBox);
@@ -2593,13 +2631,14 @@ public sealed class SettingsView : UserControl, IWorkstationView
         {
             var res = await _host.Api.PostAsync("/api/schwab/oauth/start", new
             {
-                app_key = (_schwabKeyBox.Text ?? "").Trim(),
-                app_secret = (_schwabSecBox.Text ?? "").Trim(),
+                client_id = (_schwabKeyBox.Text ?? "").Trim(),
+                client_secret = (_schwabSecBox.Text ?? "").Trim(),
                 callback_url = (_schwabCbBox.Text ?? "").Trim(),
             });
             if (res.Ok)
             {
-                string url = res.Data.GetStr("auth_url", "url");
+                _schwabOauthSessionId = res.Data.GetStr("session_id");
+                string url = res.Data.GetStr("authorization_url", "auth_url", "url");
                 if (!string.IsNullOrEmpty(url)) OpenUrl(url);
                 _host.Notify("已打开嘉信登录页，登录完成后请粘贴回调 URL");
             }
@@ -2610,12 +2649,22 @@ public sealed class SettingsView : UserControl, IWorkstationView
     private async Task CompleteSchwabOauthAsync()
     {
         string cbUrl = (_schwabOauthRespBox.Text ?? "").Trim();
+        if (string.IsNullOrEmpty(_schwabOauthSessionId)) { _host.Notify("请先点击「1. 生成并打开嘉信登录页」获取授权会话", true); return; }
         if (string.IsNullOrEmpty(cbUrl)) { _host.Notify("请先粘贴浏览器回调完整 URL", true); return; }
         await _host.RunBusyAsync("校验嘉信授权码…", async () =>
         {
-            var res = await _host.Api.PostAsync("/api/schwab/oauth/complete", new { redirect_url = cbUrl, callback_response_url = cbUrl });
+            var res = await _host.Api.PostAsync("/api/schwab/oauth/complete", new
+            {
+                session_id = _schwabOauthSessionId,
+                callback_url = cbUrl,
+                verify_connectivity = true,
+            });
             _host.Notify(res.Ok ? "嘉信 OAuth2 授权成功并已落库加密" : $"授权失败：{res.Error}", !res.Ok);
-            if (res.Ok) await LoadSchwabTokenHealthAsync();
+            if (res.Ok)
+            {
+                _schwabOauthSessionId = "";
+                await LoadSchwabTokenHealthAsync();
+            }
         });
     }
 
@@ -2972,9 +3021,30 @@ public sealed class SettingsView : UserControl, IWorkstationView
 
     private async Task VaultOpAsync(string route)
     {
-        string pw = _vaultPwBox.Text ?? "";
-        var res = await _host.Api.PostAsync(route, new { passphrase = pw, password = pw });
-        _vaultPwBox.Text = "";
+        ApiResult res;
+        if (route == "/api/security/unseal")
+        {
+            string pw = _vaultPwBox.Text ?? "";
+            string totp = (_vaultTotpBox.Text ?? "").Trim();
+            if (string.IsNullOrEmpty(pw) || string.IsNullOrEmpty(totp))
+            {
+                _host.Notify("解封金库需同时输入主密码与 6 位 TOTP 动态码", true);
+                return;
+            }
+            res = await _host.Api.PostAsync(route, new
+            {
+                master_password = pw,
+                totp_code = totp,
+                auth_method = "password",
+                ttl_seconds = 86400,
+            });
+            _vaultPwBox.Text = "";
+            _vaultTotpBox.Text = "";
+        }
+        else
+        {
+            res = await _host.Api.PostAsync(route, new { });
+        }
         _host.Notify(res.Ok ? "金库状态已更新" : res.Error, !res.Ok);
         await LoadVaultStatusAsync();
     }
@@ -3229,7 +3299,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
         }
 
         string lookupKey = _activeManualKey;
-        if (LocaleService.IsEnglish)
+        if (!LocaleService.IsDefaultChinese)
         {
             if (lookupKey == "tutorial_md" && _manualDocs.TryGetValue("tutorial_md_en", out var te) && !string.IsNullOrWhiteSpace(te)) lookupKey = "tutorial_md_en";
             else if (lookupKey == "live_manual_md" && _manualDocs.TryGetValue("live_manual_md_en", out var le) && !string.IsNullOrWhiteSpace(le)) lookupKey = "live_manual_md_en";
@@ -3287,7 +3357,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
 
     private async Task OpenChangelogAsync()
     {
-        string md = "# 更新日志 (CHANGELOG)\n\n## v0.40.0 Preview · Lumen OS 2.0\n- Prism Studio (Alan Su) 多资产机构级原生桌面端：美股/OPRA 期权链 + Moomoo 富途牛牛 + 加密多所/Carry + Polymarket CLOB + 蒙特卡洛压力测试室 + 真大模型 AI 指挥官。";
+        string md = "# 更新日志 (CHANGELOG)\n\n## v0.41.0 Preview · Lumen OS 2.0\n- AlphaForge (CADS) 自主科研内核、Deribit 障碍期权双向偏度纠偏与近端插针护栏、29 项 P0 实盘/预测/安全/桌面端零信任缺陷清零、Windows 内嵌独立 Python 引擎一体机打包与二留二冻三砍开源宪章。";
         try
         {
             var dir = new DirectoryInfo(AppContext.BaseDirectory);
@@ -3427,7 +3497,7 @@ public sealed class SettingsView : UserControl, IWorkstationView
         var card = new Border
         {
             CornerRadius = new CornerRadius(10),
-            BorderThickness = new Thickness(1.5),
+            BorderThickness = new Thickness(1),
             Padding = new Thickness(13, 11),
             Cursor = new Cursor(StandardCursorType.Hand),
             Child = body,
@@ -3578,11 +3648,14 @@ public sealed class SettingsView : UserControl, IWorkstationView
             bool active = string.Equals(m.Id, selectedId, StringComparison.OrdinalIgnoreCase);
             if (active)
             {
-                card.BorderBrush = new SolidColorBrush(Color.Parse(m.AccentHex));
-                card.BorderThickness = new Thickness(1.6);
+                // 沉稳机构级选中态：去掉刺眼彩色外圈描边，改为细腻中性亮边 + 柔和提亮底色
+                card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceElevatedBrush"));
+                card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderHoverBrush"));
+                card.BorderThickness = new Thickness(1);
             }
             else
             {
+                card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceCardBrush"));
                 card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
                 card.BorderThickness = new Thickness(1);
             }
@@ -3592,5 +3665,10 @@ public sealed class SettingsView : UserControl, IWorkstationView
     private static void OpenUrl(string url)
     {
         try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+    }
+
+    public void Dispose()
+    {
+        _autoSaveTimer.Stop();
     }
 }

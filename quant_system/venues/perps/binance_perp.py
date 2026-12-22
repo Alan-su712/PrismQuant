@@ -596,21 +596,32 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         close_side = "SELL" if s_upper == "BUY" else "BUY"
         entry_sign = 1.0 if s_upper == "BUY" else -1.0
 
+        stop_params: dict[str, Any] = {
+            "symbol": sym,
+            "side": close_side,
+            "type": "STOP_MARKET",
+            "stopPrice": stop_str,
+            "quantity": qty_str,
+            "workingType": "MARK_PRICE",
+            "reduceOnly": "true",
+            "newClientOrderId": generate_client_order_id("PQSL"),
+        }
         try:
-            stop_res = self._signed_request(
-                "POST",
-                "/fapi/v1/order",
-                {
-                    "symbol": sym,
-                    "side": close_side,
-                    "type": "STOP_MARKET",
-                    "stopPrice": stop_str,
-                    "quantity": qty_str,
-                    "workingType": "MARK_PRICE",
-                    "reduceOnly": "true",
-                    "newClientOrderId": generate_client_order_id("PQSL"),
-                },
-            )
+            try:
+                stop_res = self._signed_request("POST", "/fapi/v1/order", stop_params)
+            except BrokerError as s_err:
+                # 仅在确认下单前空仓且 PostOnly LIMIT 遇 -2022（无持仓拒 reduceOnly）时改挂 closePosition 条件单；
+                # 基线未知或已有持仓时绝不发 closePosition=true，防止误平既有仓位或触发反向 -2022。
+                if not (
+                    otype == "LIMIT"
+                    and "-2022" in str(s_err)
+                    and baseline_signed_amt is not None
+                    and abs(baseline_signed_amt) <= 1e-9
+                ):
+                    raise
+                cp_params = {k: v for k, v in stop_params.items() if k not in {"quantity", "reduceOnly"}}
+                cp_params.update(closePosition="true", newClientOrderId=generate_client_order_id("PQSL"))
+                stop_res = self._signed_request("POST", "/fapi/v1/order", cp_params)
         except Exception as stop_err:  # noqa: BLE001
             rollback_res: Any = None
             try:
@@ -652,11 +663,6 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                         _safe_float((cancel_res or {}).get("executedQty") if isinstance(cancel_res, dict) else 0.0, 0.0),
                     )
                     cancel_st_up = str((cancel_res or {}).get("status") or "").strip().upper()
-                    cancel_explicit_unfilled = (
-                        cancel_st_up in {"CANCELED", "CANCELLED", "EXPIRED", "REJECTED"}
-                        and not bool((cancel_res or {}).get("already_gone"))
-                        and filled_qty <= 1e-9
-                    )
                     pos_checked = False
                     cur_signed_amt = 0.0
                     same_side_avail = 0.0
@@ -674,7 +680,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                                 same_side_delta = max(0.0, (cur_signed_amt - baseline_signed_amt) * entry_sign)
                                 if same_side_delta > 1e-9:
                                     filled_qty = max(filled_qty, same_side_delta)
-                            elif (not cancel_explicit_unfilled) and same_side_avail > 1e-9:
+                            elif same_side_avail > 1e-9:
+                                # 基线未知时不得盲信撤单回执（竞态部分成交可能未体现在回执中）：以真实同向仓位 fail-closed 回滚。
                                 filled_qty = max(filled_qty, min(qty_f, same_side_avail))
                     except Exception:  # noqa: BLE001
                         pos_checked = False
@@ -881,6 +888,59 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             "executed_qty": _safe_float((res or {}).get("executedQty") if isinstance(res, dict) else 0.0, 0.0),
             "raw": res,
         }
+
+    def place_stop_market_order(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        stop_price: float,
+        reduce_only: bool = True,
+        order_type: str = "STOP_MARKET",
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """挂载服务端 reduceOnly 条件止损单（供动态保本/追踪止损先挂新再撤旧）。"""
+        sym = _norm_fapi_symbol(symbol)
+        raw_side = str(side or "").strip().upper()
+        s_upper = {"BUY": "BUY", "LONG": "BUY", "SELL": "SELL", "SHORT": "SELL"}.get(raw_side, raw_side)
+        if s_upper not in {"BUY", "SELL"}:
+            raise BrokerError("rejected", f"非法止损单方向: {side}")
+        qty_f = _safe_float(quantity, -1.0)
+        stop_f = _safe_float(stop_price, -1.0)
+        if qty_f <= 0.0 or stop_f <= 0.0:
+            raise BrokerError("rejected", "止损单数量与触发价必须为有限正数 (> 0)")
+        if sym not in self._meta_cache and not self._has_custom_transport:
+            try:
+                self.exchange_info()
+            except Exception:  # noqa: BLE001
+                pass
+        meta = self._meta_cache.get(sym)
+        step_sz = float(meta.get("step_size") or 0.0) if meta else 0.0
+        tick_sz = float(meta.get("tick_size") or 0.0) if meta else 0.0
+        qty_str = format_step_value(qty_f, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(qty_f, 6)
+        stop_str = format_step_value(stop_f, tick_sz, rounding="nearest") if tick_sz > 0 else _fmt_decimal(stop_f, 6)
+        if to_float(qty_str, 0.0) <= 0.0:
+            raise BrokerError("rejected", f"{sym} 规整后止损数量为 0")
+        cid = normalize_perp_client_order_id(client_order_id, prefix="PQSL", max_len=36, alnum_only=False)
+        return self._signed_request(
+            "POST",
+            "/fapi/v1/order",
+            {
+                "symbol": sym,
+                "side": s_upper,
+                "type": str(order_type or "STOP_MARKET").upper(),
+                "stopPrice": stop_str,
+                "quantity": qty_str,
+                "workingType": "MARK_PRICE",
+                "reduceOnly": "true" if reduce_only else "false",
+                "newClientOrderId": cid,
+            },
+        )
+
+    def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
+        """按 orderId 精确撤销单笔订单（兼容 PrivateExecutionSyncManager）。"""
+        return self.cancel_open_entry_order(symbol, order_id=str(order_id))
 
     def get_entry_order_status(
         self,
@@ -1212,6 +1272,30 @@ class BinanceOmniAdapter:
         return self.futures.cancel_open_entry_order(
             symbol, order_id=order_id, client_order_id=client_order_id
         )
+
+    def place_stop_market_order(
+        self,
+        *,
+        symbol: str,
+        side: str,
+        quantity: float,
+        stop_price: float,
+        reduce_only: bool = True,
+        order_type: str = "STOP_MARKET",
+        client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self.futures.place_stop_market_order(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            stop_price=stop_price,
+            reduce_only=reduce_only,
+            order_type=order_type,
+            client_order_id=client_order_id,
+        )
+
+    def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
+        return self.futures.cancel_order(symbol, order_id)
 
     def get_entry_order_status(
         self,

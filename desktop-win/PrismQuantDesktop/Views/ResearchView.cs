@@ -18,10 +18,10 @@ namespace PrismQuantDesktop.Views;
 /// <summary>
 /// 旗舰级量化研究工作台 v7.2（Win11 Bento 圆角悬浮玻璃卡片 · 6 大全功能模块 · 真亚克力 TradingView v5 图表 · 磨砂加载动画 + 参数级缓存）。
 /// </summary>
-public sealed class ResearchView : UserControl, IWorkstationView
+public sealed class ResearchView : UserControl, IWorkstationView, IDisposable
 {
     private readonly WorkstationHost _host;
-    private string _activeTab = "cross";
+    private string _activeTab = "rigor";
     private readonly Dictionary<string, Button> _tabBtns = new();
     private readonly Dictionary<string, Control> _tabPanes = new();
 
@@ -214,6 +214,7 @@ public sealed class ResearchView : UserControl, IWorkstationView
     private readonly InstitutionalResearchPanel _instPanel;
     private readonly LumenTimeMachineControl _timeMachine;
     private readonly MonteCarloLabPanel _mcPanel;
+    private readonly AlphaForgeRigorPanel _rigorPanel;
 
     private static TextBlock KpiVal(string init = "--") => new() { Text = init, FontSize = 16, FontWeight = FontWeight.Bold, Classes = { "mono" } };
     private static TextBlock KpiSub(string init = "") => new() { Text = init, FontSize = 10.5, Classes = { "caption", "mono" } };
@@ -269,6 +270,7 @@ public sealed class ResearchView : UserControl, IWorkstationView
         sideNavStack.Children.Add(new TextBlock { Text = "量化研究模块", FontSize = 11, FontWeight = FontWeight.SemiBold, Classes = { "caption" }, Margin = new Thickness(8, 0, 0, 6) });
         foreach (var (k, lbl, icoKey) in new[]
         {
+            ("rigor", "防过拟合实验室", "IconShield"),
             ("cross", "截面与轮动", "IconMarket"),
             ("factors", "因子实验室", "IconResearch"),
             ("backtest", "高保真回测", "IconTrade"),
@@ -289,7 +291,7 @@ public sealed class ResearchView : UserControl, IWorkstationView
             _tabBtns[k] = tb;
             sideNavStack.Children.Add(tb);
         }
-        var sideRail = new Border { Width = 158, BorderThickness = new Thickness(0, 0, 1, 0), Child = sideNavStack };
+        var sideRail = new Border { Width = 172, BorderThickness = new Thickness(0, 0, 1, 0), Child = sideNavStack };
         sideRail.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSidebarBrush"));
         sideRail.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
@@ -342,6 +344,10 @@ public sealed class ResearchView : UserControl, IWorkstationView
         // Tab 8: Lumen Time-Machine 60fps 策略逐帧复盘影院
         _timeMachine = new LumenTimeMachineControl(_host);
         _tabPanes["timemachine"] = _timeMachine;
+
+        // Tab 0: AlphaForge 防过拟合、零未来函数安检仪与 3 槽位影子竞技场
+        _rigorPanel = new AlphaForgeRigorPanel(_host);
+        _tabPanes["rigor"] = _rigorPanel;
 
         // Tab 9: Lumen OS 2.0 蒙特卡洛经验块自助压力测试室
         _mcPanel = new MonteCarloLabPanel(_host);
@@ -1212,6 +1218,7 @@ public sealed class ResearchView : UserControl, IWorkstationView
         _ = RefreshWarehouseBadgeAsync(forceRefresh);
         switch (_activeTab)
         {
+            case "rigor": await _rigorPanel.RefreshAsync(forceRefresh); break;
             case "cross": await LoadCsAsync(forceRefresh); break;
             case "factors":
                 await LoadSavedFactorsAsync(forceRefresh);
@@ -3130,5 +3137,11 @@ public sealed class ResearchView : UserControl, IWorkstationView
             _host.Notify(res.Ok ? "执行完成" : res.Error, !res.Ok);
             await LoadAiDispatcherAsync(true);
         });
+    }
+
+    public void Dispose()
+    {
+        _dispPollTimer?.Stop();
+        _dispPollTimer = null;
     }
 }

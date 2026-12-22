@@ -18,14 +18,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+import numpy as np
+
 from quant_system.broker.base import Quote
 from quant_system.broker.paper_broker import PaperBroker
-from quant_system.io_utils import atomic_write_json, safe_read_json
+from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
 from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
 from quant_system.research_os.cta_execution import plan_cta_execution_slices
 from quant_system.research_os.factor_lab import compile_and_eval_factor
 from quant_system.research_os.orderflow_features import extract_microstructure_features
+from quant_system.research_os.purged_validation import ledoit_wolf_sharpe_diff_test
 from quant_system.research_os.service import (
     generate_deterministic_benchmark_candles,
     resolve_research_candles,
@@ -89,9 +92,14 @@ class ShadowPaperBridge:
         self.ledger_path = self.base_dir / "shadow_paper_ledger.json"
         self.state_path = self.base_dir / "shadow_paper_state.json"
         self.candidates_path = self.base_dir / "live_candidates.json"
+        self.arena_state_path = self.base_dir / "shadow_arena_state.json"
+        self._state_lock_path = self.base_dir / ".shadow_paper_state.lock"
+        self._arena_lock_path = self.base_dir / ".shadow_arena_state.lock"
+        self._candidates_lock_path = self.base_dir / ".live_candidates.lock"
         self.initial_capital = float(initial_capital)
         self._lock = threading.RLock()
         self._state: dict[str, Any] = self._load_state()
+        self._arena_state: dict[str, Any] = self._load_arena_state()
 
     def _default_state(self) -> dict[str, Any]:
         return {
@@ -101,12 +109,15 @@ class ShadowPaperBridge:
             "last_step_utc": "",
             "last_quote_source": "",
             "step_count": 0,
+            "last_step_bar_ts": 0,
             "initial_capital": self.initial_capital,
+            "peak_equity_usd": self.initial_capital,
+            "max_drawdown_pct": 0.0,
             "recipe": None,
             "equity_curve": [],
             "slippage_samples_bps": [],
-            "saved_friction_samples_bps": [],
             "recent_trades": [],
+            "last_step_errors": [],
             "parity_history": [],
             "last_parity_audit": None,
             "expected_benchmarks": {
@@ -126,7 +137,8 @@ class ShadowPaperBridge:
         return st
 
     def _save_state(self) -> None:
-        atomic_write_json(self.state_path, self._state)
+        with FileLock(self._state_lock_path):
+            atomic_write_json(self.state_path, self._state)
 
     def _broker(self) -> PaperBroker:
         return PaperBroker(
@@ -163,6 +175,8 @@ class ShadowPaperBridge:
                 "no_trade_band": max(0.0, min(0.20, float(src.get("no_trade_band", 0.04)))),
                 "mtf_trend_filter": bool(src.get("mtf_trend_filter", True)),
                 "recency_gate": bool(src.get("recency_gate", False)),
+                "elite_factor_formulas": [dict(f) for f in src.get("elite_factor_formulas") or []],
+                "elite_blend_weight": float(src.get("elite_blend_weight", 0.28)),
                 "rebalance_mode": str(src.get("rebalance_mode") or "qp_static"),
                 "trend_response_mode": str(src.get("trend_response_mode") or "tanh"),
                 "high_vol_scale": max(0.1, min(1.0, float(src.get("high_vol_scale", 0.35)))),
@@ -316,12 +330,14 @@ class ShadowPaperBridge:
         max_dd_pct: float,
         ret_pct: float,
         realized_slip: float,
+        state: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """反向衰减哨兵（Live Alpha Decay Monitor）：检测滑点失真/回撤/持续负收益，触发 DECAY_DEMOTE 冻结升实盘。"""
-        step_count = int(self._state.get("step_count", 0))
-        exp_bench = self._state.get("expected_benchmarks") or {}
-        exp_slip = max(1.0, float(exp_bench.get("expected_slippage_bps", 3.0)))
-        has_slip = bool(self._state.get("slippage_samples_bps"))
+        src = state if state is not None else self._state
+        step_count = int(src.get("step_count", 0))
+        exp_bench = src.get("expected_benchmarks") if isinstance(src.get("expected_benchmarks"), Mapping) else {}
+        exp_slip = max(1.0, float(src.get("expected_slippage_bps", exp_bench.get("expected_slippage_bps", 3.0))))
+        has_slip = bool(src.get("slippage_samples_bps"))
         slip_2x_limit = max(6.0, exp_slip * 2.0)
 
         reasons_cn: list[str] = []
@@ -346,30 +362,78 @@ class ShadowPaperBridge:
             "reasons_en": reasons_en,
         }
 
-    def _evaluate_live_promotion_readiness(self, *, equity: float, ret_pct: float, realized_slip: float) -> dict[str, Any]:
-        """评估当前影跑策略是否满足代码验毒对齐、滑点一致性与硬回撤红线（禁止将短期影跑当作多周期策略进化证据）。"""
-        recipe = self._state.get("recipe")
-        step_count = int(self._state.get("step_count", 0))
-        curve = list(self._state.get("equity_curve") or [])
-        peak = float(self._state.get("initial_capital") or self.initial_capital)
-        max_dd_pct = 0.0
-        for pt in curve:
+    def _update_equity_drawdown(self, container: dict[str, Any], equity: float) -> tuple[float, float]:
+        init_cap = max(1.0, float(container.get("initial_capital") or self.initial_capital))
+        eq = float(equity)
+        persisted_peak = float(container.get("peak_equity_usd") or 0.0)
+        max_dd = max(0.0, float(container.get("max_drawdown_pct") or 0.0))
+        # 按时间正序扫描历史曲线（严禁用当前/未来最新净值预置 peak 去回除历史低点）
+        hist_peak = init_cap
+        for pt in container.get("equity_curve") or []:
+            if isinstance(pt, Mapping):
+                pt_eq = float(pt.get("equity") or 0.0)
+                if pt_eq > hist_peak:
+                    hist_peak = pt_eq
+                if hist_peak > 0.0:
+                    pt_dd = max(0.0, (hist_peak - pt_eq) / hist_peak * 100.0)
+                    if pt_dd > max_dd:
+                        max_dd = pt_dd
+        peak = max(init_cap, persisted_peak, hist_peak, eq)
+        cur_dd = max(0.0, (peak - eq) / peak * 100.0) if peak > 0.0 else 0.0
+        max_dd = max(max_dd, cur_dd)
+        container["peak_equity_usd"] = round(peak, 6)
+        container["max_drawdown_pct"] = round(max_dd, 4)
+        return peak, max_dd
+
+    def _compute_all_time_max_dd_pct(self, container: Mapping[str, Any], current_equity: float | None = None) -> float:
+        init_cap = max(1.0, float(container.get("initial_capital") or self.initial_capital))
+        persisted_peak = float(container.get("peak_equity_usd") or 0.0)
+        max_dd = max(0.0, float(container.get("max_drawdown_pct") or 0.0))
+        hist_peak = init_cap
+        for pt in container.get("equity_curve") or []:
+            if not isinstance(pt, Mapping):
+                continue
             eq_v = float(pt.get("equity") or 0.0)
-            if eq_v > peak:
-                peak = eq_v
-            if peak > 0:
-                dd = max(0.0, (peak - eq_v) / peak * 100.0)
-                if dd > max_dd_pct:
-                    max_dd_pct = dd
-        exp_bench = self._state.get("expected_benchmarks") or {}
-        exp_slip = float(exp_bench.get("expected_slippage_bps", 3.0))
-        slip_drift = max(0.0, realized_slip - exp_slip) if self._state.get("slippage_samples_bps") else 0.0
-        last_parity = self._state.get("last_parity_audit") if isinstance(self._state.get("last_parity_audit"), dict) else None
+            if eq_v > hist_peak:
+                hist_peak = eq_v
+            if hist_peak > 0.0:
+                dd = max(0.0, (hist_peak - eq_v) / hist_peak * 100.0)
+                if dd > max_dd:
+                    max_dd = dd
+        peak = max(init_cap, persisted_peak, hist_peak)
+        if current_equity is not None:
+            eq_now = float(current_equity)
+            if eq_now > peak:
+                peak = eq_now
+            if peak > 0.0:
+                dd_now = max(0.0, (peak - eq_now) / peak * 100.0)
+                if dd_now > max_dd:
+                    max_dd = dd_now
+        return round(max_dd, 4)
+
+    def _evaluate_live_promotion_readiness(
+        self,
+        *,
+        equity: float,
+        ret_pct: float,
+        realized_slip: float,
+        slot: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """评估当前影跑策略是否满足代码验毒对齐、滑点一致性与硬回撤红线（禁止将短期影跑当作多周期策略进化证据）。"""
+        src: Mapping[str, Any] = slot if slot is not None else self._state
+        recipe = src.get("recipe")
+        step_count = int(src.get("step_count", 0))
+        max_dd_pct = self._compute_all_time_max_dd_pct(src, current_equity=equity)
+        exp_bench = src.get("expected_benchmarks") if isinstance(src.get("expected_benchmarks"), Mapping) else {}
+        exp_slip = float(src.get("expected_slippage_bps", exp_bench.get("expected_slippage_bps", 3.0)))
+        slip_drift = max(0.0, realized_slip - exp_slip) if src.get("slippage_samples_bps") else 0.0
+        last_parity = src.get("last_parity_audit") if isinstance(src.get("last_parity_audit"), dict) else None
         parity_verdict = str((last_parity or {}).get("verdict") or "UNAUDITED")
         alpha_decay = self.evaluate_live_alpha_decay(
             max_dd_pct=max_dd_pct,
             ret_pct=ret_pct,
             realized_slip=realized_slip,
+            state=src,
         )
 
         min_steps = 5
@@ -460,7 +524,8 @@ class ShadowPaperBridge:
             }
             items = self.list_live_candidates()
             items.insert(0, cand)
-            atomic_write_json(self.candidates_path, items[:30])
+            with FileLock(self._candidates_lock_path):
+                atomic_write_json(self.candidates_path, items[:30])
             return {
                 "ok": True,
                 "candidate": cand,
@@ -519,7 +584,8 @@ class ShadowPaperBridge:
                     break
             if target is None:
                 return {"ok": False, "code": "CANDIDATE_NOT_FOUND", "error": f"未找到候选策略包：{cid}"}
-            atomic_write_json(self.candidates_path, items[:30])
+            with FileLock(self._candidates_lock_path):
+                atomic_write_json(self.candidates_path, items[:30])
             return {
                 "ok": True,
                 "candidate": target,
@@ -620,6 +686,8 @@ class ShadowPaperBridge:
                     no_trade_band=float(recipe.get("no_trade_band", 0.04)),
                     mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
                     recency_gate=bool(recipe.get("recency_gate", False)),
+                    elite_factor_formulas=recipe.get("elite_factor_formulas"),
+                    elite_blend_weight=float(recipe.get("elite_blend_weight", 0.28)),
                     rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
                     trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
                     high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
@@ -643,6 +711,30 @@ class ShadowPaperBridge:
                 panel_syms = list(panel.keys())[:12]
 
             broker = self._broker()
+            if latest_bar_ts <= 0:
+                return {
+                    "ok": False,
+                    "code": "MISSING_BAR_TIMESTAMP",
+                    "error": "当前 K 线缺少有效时间戳 (latest_bar_ts <= 0)，拒绝计步",
+                    "step_count": int(self._state.get("step_count", 0)),
+                }
+            prev_bar_ts = int(self._state.get("last_step_bar_ts") or 0)
+            if prev_bar_ts == 0:
+                p_hist_prev = self._state.get("parity_history") or []
+                if p_hist_prev and isinstance(p_hist_prev[-1], Mapping):
+                    prev_bar_ts = int(p_hist_prev[-1].get("last_bar_ts") or 0)
+            if prev_bar_ts > 0 and latest_bar_ts <= prev_bar_ts:
+                return {
+                    "ok": False,
+                    "code": "DUPLICATE_BAR_TIMESTAMP",
+                    "error": f"K 线时间戳未推进（latest_bar_ts={latest_bar_ts} <= last_step_bar_ts={prev_bar_ts}），拒绝重复计步",
+                    "latest_bar_ts": latest_bar_ts,
+                    "last_step_bar_ts": prev_bar_ts,
+                    "step_count": int(self._state.get("step_count", 0)),
+                }
+            for stale_order in list(broker.open_orders()):
+                broker.cancel(stale_order.order_id)
+
             held_syms = set(broker.positions().keys())
             all_syms = sorted(held_syms | set(target_weights.keys()) | set(panel_syms))
             if quotes_override is not None:
@@ -651,16 +743,18 @@ class ShadowPaperBridge:
             else:
                 quotes, q_src = _try_fetch_live_quotes(mkt, all_syms, fallback_px)
 
-            # 1) 先估值当前权益，再按换手死区 + Maker Post-Only / TWAP 执行规划调仓
+            # 1) 先估值当前权益，再按换手死区提交 PaperBroker 调仓，滑点严格按真实成交价相对下单前 mid 核计
             equity_before = broker.mark_equity(quotes)
+            self._update_equity_drawdown(self._state, equity_before)
             band = max(0.01, float(recipe.get("no_trade_band", 0.04)))
             cur_positions = broker.positions()
             executed_orders: list[dict[str, Any]] = []
             step_slips: list[float] = []
-            step_saved_bps: list[float] = []
+            step_errors: list[dict[str, Any]] = []
+            pending_meta: dict[str, dict[str, Any]] = {}
             exec_mkt = "tradfi" if mkt.startswith("tradfi") else "crypto"
 
-            # 先减仓/平仓（全清或大幅降仓视为保护性退出，零延迟直通；常规再平衡优先 Maker Post-Only + 切片）
+            # 先减仓/平仓（全清或大幅降仓视为保护性退出）
             for sym, pos in list(cur_positions.items()):
                 q = quotes.get(sym)
                 if not q or q.mid <= 0:
@@ -686,35 +780,32 @@ class ShadowPaperBridge:
                             market=exec_mkt,
                             is_protective_exit=is_full_exit,
                         )
-                        # 提交给 PaperBroker 的保护成交上限以保证当步确定性交割，滑点与费用按 Maker 队列规划核计
-                        broker_limit_px = round(q.bid * 0.9995, 4)
+                        raw_limit_s = q.bid * 0.9995
+                        broker_limit_px = round(raw_limit_s, 8 if raw_limit_s < 1.0 else 4)
                         try:
                             oid = broker.submit_limit(sym, "SELL", round(sell_qty, 6), broker_limit_px)
-                            raw_half_spread = abs(q.mid - q.bid) / max(q.mid, 1e-6) * 1e4
-                            slip_bps = raw_half_spread if is_full_exit else round(max(0.2, raw_half_spread * 0.45), 2)
-                            step_slips.append(slip_bps)
-                            step_saved_bps.append(float(plan.get("saved_friction_bps", 0.0)))
-                            executed_orders.append({
-                                "ts_utc": _utc_now_iso(),
-                                "order_id": oid,
+                            pending_meta[oid] = {
                                 "symbol": sym,
                                 "side": "SELL",
-                                "qty": round(sell_qty, 4),
-                                "ref_mid": round(q.mid, 4),
+                                "req_qty": sell_qty,
+                                "ref_mid": float(q.mid),
                                 "limit_quote": float(plan["limit_price"]),
-                                "fill_est": round(q.bid if is_full_exit else q.mid, 4),
                                 "order_mode": plan["order_mode"],
                                 "slice_count": int(plan["slice_count"]),
-                                "saved_friction_bps": float(plan["saved_friction_bps"]),
                                 "window_state": plan["timing_guard"]["window_state"],
-                                "slip_bps": round(slip_bps, 2),
+                            }
+                        except Exception as exc:
+                            step_errors.append({
+                                "symbol": sym,
+                                "side": "SELL",
+                                "qty": round(sell_qty, 6),
+                                "limit_price": broker_limit_px,
+                                "error": f"{type(exc).__name__}: {exc}",
                             })
-                        except Exception:
-                            pass
 
             broker.sync(quotes)
 
-            # 再加仓/开仓（智能 Maker Post-Only + TWAP/VWAP 拆单规划）
+            # 再加仓/开仓
             equity_mid = broker.mark_equity(quotes)
             cur_positions = broker.positions()
             for sym, tgt_w in target_weights.items():
@@ -742,51 +833,89 @@ class ShadowPaperBridge:
                             market=exec_mkt,
                             is_protective_exit=False,
                         )
-                        broker_limit_px = round(q.ask * 1.0005, 4)
+                        raw_limit_b = q.ask * 1.0005
+                        broker_limit_px = round(raw_limit_b, 8 if raw_limit_b < 1.0 else 4)
                         try:
                             oid = broker.submit_limit(sym, "BUY", round(buy_qty, 6), broker_limit_px)
-                            raw_half_spread = abs(q.ask - q.mid) / max(q.mid, 1e-6) * 1e4
-                            # 被动 Post-Only Maker 模型：节省跨点差吃单滑点
-                            slip_bps = round(max(0.2, raw_half_spread * 0.45), 2)
-                            step_slips.append(slip_bps)
-                            step_saved_bps.append(float(plan.get("saved_friction_bps", 0.0)))
-                            executed_orders.append({
-                                "ts_utc": _utc_now_iso(),
-                                "order_id": oid,
+                            pending_meta[oid] = {
                                 "symbol": sym,
                                 "side": "BUY",
-                                "qty": round(buy_qty, 4),
-                                "ref_mid": round(q.mid, 4),
+                                "req_qty": buy_qty,
+                                "ref_mid": float(q.mid),
                                 "limit_quote": float(plan["limit_price"]),
-                                "fill_est": round(q.mid, 4),
                                 "order_mode": plan["order_mode"],
                                 "slice_count": int(plan["slice_count"]),
-                                "saved_friction_bps": float(plan["saved_friction_bps"]),
                                 "window_state": plan["timing_guard"]["window_state"],
-                                "slip_bps": round(slip_bps, 2),
+                            }
+                        except Exception as exc:
+                            step_errors.append({
+                                "symbol": sym,
+                                "side": "BUY",
+                                "qty": round(buy_qty, 6),
+                                "limit_price": broker_limit_px,
+                                "error": f"{type(exc).__name__}: {exc}",
                             })
-                        except Exception:
-                            pass
 
             broker.sync(quotes)
+            fills_by_oid = {
+                str(f.get("order_id") or ""): f
+                for f in broker.fills()
+                if isinstance(f, Mapping) and f.get("order_id")
+            }
+            for oid, meta in pending_meta.items():
+                fill_row = fills_by_oid.get(oid)
+                if fill_row is None:
+                    step_errors.append({
+                        "order_id": oid,
+                        "symbol": meta["symbol"],
+                        "side": meta["side"],
+                        "error": "订单提交后未在本拍 PaperBroker.sync 中成交",
+                    })
+                    continue
+                fill_px = float(fill_row.get("price") or 0.0)
+                ref_mid = float(meta["ref_mid"])
+                if fill_px <= 0.0 or ref_mid <= 0.0:
+                    step_errors.append({
+                        "order_id": oid,
+                        "symbol": meta["symbol"],
+                        "side": meta["side"],
+                        "error": f"成交价或参考中间价无效 (fill_price={fill_px}, ref_mid={ref_mid})",
+                    })
+                    continue
+                slip_bps = abs(fill_px - ref_mid) / ref_mid * 1e4
+                step_slips.append(slip_bps)
+                executed_orders.append({
+                    "ts_utc": _utc_now_iso(),
+                    "order_id": oid,
+                    "symbol": meta["symbol"],
+                    "side": meta["side"],
+                    "qty": round(float(fill_row.get("quantity") or meta["req_qty"]), 6),
+                    "ref_mid": round(ref_mid, 8 if ref_mid < 1.0 else 4),
+                    "limit_quote": meta["limit_quote"],
+                    "fill_price": fill_px,
+                    "order_mode": meta["order_mode"],
+                    "slice_count": meta["slice_count"],
+                    "window_state": meta["window_state"],
+                    "slip_bps": round(slip_bps, 4),
+                })
+
             equity_after = broker.mark_equity(quotes)
             now_iso = _utc_now_iso()
 
             step_num = int(self._state.get("step_count", 0)) + 1
             self._state["step_count"] = step_num
+            self._state["last_step_bar_ts"] = latest_bar_ts
             self._state["last_step_utc"] = now_iso
             self._state["last_quote_source"] = q_src
+            self._state["last_step_errors"] = step_errors[-20:]
+            self._update_equity_drawdown(self._state, equity_after)
             curve = list(self._state.get("equity_curve") or [])
             curve.append({"t_utc": now_iso, "equity": round(equity_after, 2), "orders": len(executed_orders)})
             self._state["equity_curve"] = curve[-120:]
 
             slips = list(self._state.get("slippage_samples_bps") or [])
-            slips.extend(round(s, 2) for s in step_slips)
+            slips.extend(round(s, 4) for s in step_slips)
             self._state["slippage_samples_bps"] = slips[-200:]
-
-            saved_samples = list(self._state.get("saved_friction_samples_bps") or [])
-            saved_samples.extend(round(s, 2) for s in step_saved_bps)
-            self._state["saved_friction_samples_bps"] = saved_samples[-200:]
 
             recent = list(self._state.get("recent_trades") or [])
             recent.extend(executed_orders)
@@ -801,8 +930,7 @@ class ShadowPaperBridge:
                 "last_bar_ts": latest_bar_ts,
                 "data_signature": data_sig,
                 "target_weights": {str(k).upper(): round(float(v), 4) for k, v in target_weights.items()},
-                "realized_slippage_bps": round(sum(step_slips) / len(step_slips), 2) if step_slips else 0.0,
-                "saved_friction_bps": round(sum(step_saved_bps) / len(step_saved_bps), 2) if step_saved_bps else 0.0,
+                "realized_slippage_bps": round(sum(step_slips) / len(step_slips), 4) if step_slips else 0.0,
                 "last_signal_z": self._state.get("last_signal_z"),
             })
             self._state["parity_history"] = p_hist[-60:]
@@ -811,6 +939,10 @@ class ShadowPaperBridge:
 
             status = self.get_status(quotes=quotes)
             status["step_orders"] = executed_orders
+            status["step_errors"] = step_errors
+            if step_errors and not executed_orders:
+                status["ok"] = False
+                status["error"] = f"本拍存在 {len(step_errors)} 笔订单被拒或未成交: {step_errors[0]['error']}"
             return status
 
     def audit_paper_backtest_parity(
@@ -902,6 +1034,8 @@ class ShadowPaperBridge:
                     no_trade_band=float(recipe.get("no_trade_band", 0.04)),
                     mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
                     recency_gate=bool(recipe.get("recency_gate", False)),
+                    elite_factor_formulas=recipe.get("elite_factor_formulas"),
+                    elite_blend_weight=float(recipe.get("elite_blend_weight", 0.28)),
                     rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
                     trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
                     high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
@@ -996,9 +1130,7 @@ class ShadowPaperBridge:
             init_cap = max(1.0, float(self._state.get("initial_capital") or self.initial_capital))
             ret_pct = (equity / init_cap - 1.0) * 100.0
             slips = list(self._state.get("slippage_samples_bps") or [])
-            saved_f = list(self._state.get("saved_friction_samples_bps") or [])
             realized_slip = round(sum(slips) / len(slips), 2) if slips else 0.0
-            avg_saved_bps = round(sum(saved_f) / len(saved_f), 2) if saved_f else 0.0
             exp_bench = self._state.get("expected_benchmarks") or {}
             exp_slip = float(exp_bench.get("expected_slippage_bps", 3.0))
             pos_list = []
@@ -1019,10 +1151,13 @@ class ShadowPaperBridge:
                 "deployment_id": self._state.get("deployment_id", ""),
                 "deployed_utc": self._state.get("deployed_utc", ""),
                 "last_step_utc": self._state.get("last_step_utc", ""),
+                "last_step_bar_ts": int(self._state.get("last_step_bar_ts") or 0),
                 "last_quote_source": self._state.get("last_quote_source", ""),
                 "step_count": int(self._state.get("step_count", 0)),
                 "recipe": self._state.get("recipe"),
                 "equity_usd": round(equity, 2),
+                "peak_equity_usd": round(max(init_cap, float(self._state.get("peak_equity_usd") or 0.0), equity), 2),
+                "max_drawdown_pct": self._compute_all_time_max_dd_pct(self._state, current_equity=equity),
                 "cash_usd": round(broker.cash(), 2),
                 "fees_paid_usd": round(broker.fees_paid(), 2),
                 "forward_return_pct": round(ret_pct, 2),
@@ -1031,19 +1166,18 @@ class ShadowPaperBridge:
                 "reality_gap": {
                     "expected_slippage_bps": round(exp_slip, 2),
                     "realized_slippage_bps": realized_slip,
-                    "avg_saved_friction_bps": avg_saved_bps,
-                    "slippage_model": "maker_post_only_twap_aware",
-                    "slippage_note_zh": "采用 Maker Post-Only + TWAP/VWAP 智能拆单执行，专职核验滑点偏差与回测重放一致性",
+                    "slippage_model": "paper_broker_actual_fill",
+                    "slippage_note_zh": "按 PaperBroker 实际成交价相对下单前盘口中间价计算真实滑点",
                     "slippage_drift_bps": round(realized_slip - exp_slip, 2) if slips else 0.0,
                     "expected_oos_return_pct": float(exp_bench.get("oos_return_pct", 0.0)),
                     "expected_oos_sharpe": float(exp_bench.get("oos_sharpe", 0.0)),
                     "forward_return_pct": round(ret_pct, 2),
                 },
                 "execution_stats": {
-                    "order_mode_default": "MAKER_POST_ONLY + TWAP/VWAP",
-                    "avg_saved_friction_bps": avg_saved_bps,
-                    "samples": len(saved_f),
+                    "order_mode_default": "PAPER_BROKER_ACTUAL_FILL",
+                    "samples": len(slips),
                 },
+                "last_step_errors": list(self._state.get("last_step_errors") or []),
                 "last_parity_audit": self._state.get("last_parity_audit"),
                 "equity_curve": list(self._state.get("equity_curve") or [])[-40:],
                 "recent_trades": list(reversed(self._state.get("recent_trades") or []))[:10],
@@ -1054,6 +1188,1114 @@ class ShadowPaperBridge:
                     realized_slip=realized_slip,
                 ),
                 "live_candidates": self.list_live_candidates()[:10],
+            }
+
+    # ------------------------------------------------------------------
+    # 多槽位隔离前向竞技场（Shadow Arena: slot_1..slot_3 + benchmark）
+    # ------------------------------------------------------------------
+    def _default_arena_slot(
+        self,
+        *,
+        slot_id: str,
+        fingerprint: str,
+        recipe: dict[str, Any],
+        enrolled_at_utc: str,
+        expected_slippage_bps: float = 3.0,
+    ) -> dict[str, Any]:
+        return {
+            "slot_id": slot_id,
+            "fingerprint": fingerprint,
+            "enrolled_at_utc": enrolled_at_utc,
+            "last_step_utc": "",
+            "recipe": recipe,
+            "initial_capital": self.initial_capital,
+            "cash": self.initial_capital,
+            "last_equity": self.initial_capital,
+            "peak_equity_usd": self.initial_capital,
+            "max_drawdown_pct": 0.0,
+            "positions": {},
+            "fees_paid_usd": 0.0,
+            "fill_count": 0,
+            "step_count": 0,
+            "last_step_bar_ts": 0,
+            "expected_slippage_bps": round(float(expected_slippage_bps), 2),
+            "step_returns": [],
+            "step_records": [],
+            "equity_curve": [],
+            "slippage_samples_bps": [],
+            "recent_trades": [],
+            "last_target_weights": {},
+            "last_signal_z": None,
+        }
+
+    def _default_arena_state(self) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "max_slots": 3,
+            "global_step_id": 0,
+            "last_step_bar_ts": 0,
+            "last_quotes_snapshot": {},
+            "last_step_utc": "",
+            "last_quote_source": "",
+            "slots": {},
+            "benchmark": None,
+            "evicted_history": [],
+        }
+
+    def _load_arena_state(self) -> dict[str, Any]:
+        st = self._default_arena_state()
+        raw = safe_read_json(self.arena_state_path, default={})
+        if isinstance(raw, dict):
+            for k in st:
+                if k in raw:
+                    st[k] = raw[k]
+        if not isinstance(st.get("slots"), dict):
+            st["slots"] = {}
+        if not isinstance(st.get("evicted_history"), list):
+            st["evicted_history"] = []
+        return st
+
+    def _save_arena_state(self) -> None:
+        with FileLock(self._arena_lock_path):
+            atomic_write_json(self.arena_state_path, self._arena_state)
+
+    def _normalize_arena_recipe(self, recipe_payload: Mapping[str, Any]) -> tuple[dict[str, Any], str, float]:
+        nested = recipe_payload.get("recipe") if isinstance(recipe_payload.get("recipe"), Mapping) else {}
+        src: dict[str, Any] = {
+            **dict(nested),
+            **{k: v for k, v in recipe_payload.items() if k != "recipe"},
+        }
+        raw_mkt = str(src.get("market") or "tradfi").strip().lower()
+        mkt = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto", "crypto_broad"} else "tradfi"
+        iv = str(src.get("interval") or "15m").strip().lower()
+        formula = str(src.get("formula") or "").strip()
+        raw_tw = src.get("target_weights")
+        clean_tw: dict[str, float] = {}
+        if isinstance(raw_tw, Mapping):
+            for k, v in raw_tw.items():
+                sym = str(k or "").strip().upper()
+                try:
+                    w = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if sym and math.isfinite(w) and w > 0.0:
+                    clean_tw[sym] = round(w, 6)
+
+        if formula or str(src.get("strategy_type") or "") == "factor_ast":
+            sym = "".join(
+                ch for ch in str(src.get("symbol") or "").strip().upper() if ch.isalnum() or ch in {"_", "-", "."}
+            )
+            if not sym:
+                sym = "BTCUSDT" if mkt.startswith("crypto") else "SPY"
+            recipe: dict[str, Any] = {
+                "id": str(src.get("recipe_id") or src.get("id") or f"factor_{sym.lower()}"),
+                "strategy_type": "factor_ast",
+                "label_cn": str(src.get("label_cn") or f"竞技场因子 · {sym} ({iv})")[:80],
+                "label_en": str(src.get("label_en") or f"Arena Factor · {sym} ({iv})")[:80],
+                "market": mkt,
+                "symbol": sym,
+                "interval": iv,
+                "formula": formula,
+                "signal_direction": -1 if int(src.get("signal_direction", 1)) < 0 else 1,
+                "entry_z": round(max(0.1, min(4.0, float(src.get("entry_z", 0.75)))), 3),
+                "exit_z": round(max(-2.0, min(4.0, float(src.get("exit_z", 0.15)))), 3),
+                "no_trade_band": round(max(0.0, min(0.20, float(src.get("no_trade_band", 0.03)))), 4),
+                "allow_short": False,
+            }
+            if clean_tw:
+                recipe["target_weights"] = clean_tw
+            fp_basis = {
+                "strategy_type": "factor_ast",
+                "market": mkt,
+                "symbol": sym,
+                "interval": iv,
+                "formula": formula,
+                "signal_direction": recipe["signal_direction"],
+                "entry_z": recipe["entry_z"],
+                "exit_z": recipe["exit_z"],
+                "target_weights": clean_tw,
+            }
+        else:
+            recipe = {
+                "id": str(src.get("recipe_id") or src.get("id") or "arena_math_cta"),
+                "strategy_type": "static_weights" if clean_tw else "pure_math_cta",
+                "label_cn": str(src.get("label_cn") or src.get("id") or "竞技场挑战者 CTA")[:80],
+                "label_en": str(src.get("label_en") or src.get("label_cn") or src.get("id") or "Arena Challenger CTA")[:80],
+                "market": mkt,
+                "interval": iv,
+                "w_csmom": float(src.get("w_csmom", 0.35)),
+                "w_tsmom": float(src.get("w_tsmom", 0.35)),
+                "w_orderflow": float(src.get("w_orderflow", 0.20)),
+                "w_oi_fr": float(src.get("w_oi_fr", 0.10)),
+                "w_carry": float(src.get("w_carry", 0.15)),
+                "corr_cluster_threshold": float(src.get("corr_cluster_threshold", 0.70)),
+                "top_k": max(1, min(15, int(src.get("top_k", 3)))),
+                "rebalance_bars": max(1, min(48, int(src.get("rebalance_bars", 12)))),
+                "no_trade_band": round(max(0.0, min(0.20, float(src.get("no_trade_band", 0.04)))), 4),
+                "mtf_trend_filter": bool(src.get("mtf_trend_filter", True)),
+                "recency_gate": bool(src.get("recency_gate", False)),
+                "elite_factor_formulas": [dict(f) for f in src.get("elite_factor_formulas") or []],
+                "elite_blend_weight": float(src.get("elite_blend_weight", 0.28)),
+                "rebalance_mode": str(src.get("rebalance_mode") or "qp_static"),
+                "trend_response_mode": str(src.get("trend_response_mode") or "tanh"),
+                "high_vol_scale": max(0.1, min(1.0, float(src.get("high_vol_scale", 0.35)))),
+                "allow_short": False,
+            }
+            if clean_tw:
+                recipe["target_weights"] = clean_tw
+            fp_basis = {
+                "strategy_type": recipe["strategy_type"],
+                "id": recipe["id"],
+                "market": mkt,
+                "interval": iv,
+                "w_csmom": recipe["w_csmom"],
+                "w_tsmom": recipe["w_tsmom"],
+                "w_orderflow": recipe["w_orderflow"],
+                "w_oi_fr": recipe["w_oi_fr"],
+                "w_carry": recipe["w_carry"],
+                "top_k": recipe["top_k"],
+                "rebalance_bars": recipe["rebalance_bars"],
+                "no_trade_band": recipe["no_trade_band"],
+                "mtf_trend_filter": recipe["mtf_trend_filter"],
+                "recency_gate": recipe["recency_gate"],
+                "elite_factor_formulas": recipe["elite_factor_formulas"],
+                "elite_blend_weight": recipe["elite_blend_weight"],
+                "rebalance_mode": recipe["rebalance_mode"],
+                "trend_response_mode": recipe["trend_response_mode"],
+                "high_vol_scale": recipe["high_vol_scale"],
+                "target_weights": clean_tw,
+            }
+
+        explicit_fp = str(src.get("fingerprint") or "").strip()
+        if explicit_fp:
+            fingerprint = explicit_fp[:120]
+        else:
+            canonical = json.dumps(fp_basis, sort_keys=True, ensure_ascii=False)
+            fingerprint = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+        exp_slip = max(0.0, float(src.get("expected_slippage_bps", 3.0)))
+        return recipe, fingerprint, exp_slip
+
+    def _slot_strength_key(self, slot: Mapping[str, Any]) -> tuple[float, float, int, str]:
+        """计算槽位综合强度排序键（升序排第一者为最弱槽）。"""
+        init_cap = max(1.0, float(slot.get("initial_capital") or self.initial_capital))
+        eq = float(slot.get("last_equity") or init_cap)
+        ret_pct = (eq / init_cap - 1.0) * 100.0
+        rets = [float(x) for x in (slot.get("step_returns") or []) if math.isfinite(float(x))]
+        step_cnt = int(slot.get("step_count") or 0)
+        if len(rets) >= 2:
+            arr = np.asarray(rets, dtype=np.float64)
+            sd = float(np.std(arr, ddof=1))
+            primary_score = (float(np.mean(arr)) / sd) if sd > 1e-12 else ret_pct
+        else:
+            primary_score = ret_pct
+        return (primary_score, ret_pct, step_cnt, str(slot.get("enrolled_at_utc") or ""))
+
+    def _arena_coerce_quote(self, sym: str, val: Any, now: datetime) -> Quote | None:
+        u = str(sym or "").strip().upper()
+        if not u:
+            return None
+        if isinstance(val, Quote):
+            if val.mid > 0.0:
+                return val
+            return None
+        if isinstance(val, Mapping):
+            last_px = float(val.get("last") or val.get("price") or val.get("mid") or 0.0)
+            bid = float(val.get("bid") or 0.0)
+            ask = float(val.get("ask") or 0.0)
+            spread_bps = float(val.get("spread_bps") or 0.0)
+            if last_px <= 0.0 and bid > 0.0 and ask > 0.0:
+                last_px = 0.5 * (bid + ask)
+            if last_px <= 0.0:
+                return None
+            half_ratio = (max(0.0, spread_bps) / 20_000.0) if spread_bps > 0.0 else 0.00015
+            if bid <= 0.0:
+                bid = round(last_px * (1.0 - half_ratio), 6)
+            if ask <= 0.0:
+                ask = round(last_px * (1.0 + half_ratio), 6)
+            return Quote(symbol=u, bid=bid, ask=ask, last=last_px, timestamp=now)
+        try:
+            px = float(val)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(px) or px <= 0.0:
+            return None
+        return Quote(
+            symbol=u,
+            bid=round(px * 0.99985, 6),
+            ask=round(px * 1.00015, 6),
+            last=px,
+            timestamp=now,
+        )
+
+    def _compute_arena_slot_target_weights(
+        self,
+        slot: Mapping[str, Any],
+        *,
+        panel_override: Mapping[str, Any] | None,
+        panel_cache: dict[tuple[str, str], dict[str, list[dict[str, Any]]]],
+    ) -> tuple[dict[str, float], dict[str, float], float | None]:
+        """计算单个竞技场槽位的目标多头权重，完全隔离不读取主模拟盘或单槽 PaperBroker。"""
+        recipe = slot.get("recipe") if isinstance(slot.get("recipe"), Mapping) else {}
+        explicit_tw = recipe.get("target_weights")
+        if isinstance(explicit_tw, Mapping) and explicit_tw:
+            weights: dict[str, float] = {}
+            for k, v in explicit_tw.items():
+                sym = str(k or "").strip().upper()
+                try:
+                    w = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if sym and math.isfinite(w) and w > 0.0:
+                    weights[sym] = w
+            w_sum = sum(weights.values())
+            if w_sum > 1.0:
+                weights = {k: round(v / w_sum, 6) for k, v in weights.items()}
+            return weights, {}, None
+
+        mkt = str(recipe.get("market") or "tradfi")
+        iv = str(recipe.get("interval") or "15m")
+        strat_type = str(recipe.get("strategy_type") or "pure_math_cta")
+
+        if strat_type == "factor_ast":
+            sym = str(recipe.get("symbol") or ("BTCUSDT" if mkt.startswith("crypto") else "SPY")).upper()
+            formula = str(recipe.get("formula") or "").strip()
+            direction = -1 if int(recipe.get("signal_direction", 1)) < 0 else 1
+            entry_z = float(recipe.get("entry_z", 0.75))
+            exit_z = float(recipe.get("exit_z", 0.15))
+
+            bars: list[dict[str, Any]] = []
+            if panel_override and isinstance(panel_override.get(sym), list):
+                bars = list(panel_override[sym])
+            else:
+                bars, _ = resolve_research_candles(
+                    market="tradfi" if mkt.startswith("tradfi") else "crypto",
+                    symbol=sym,
+                    interval=iv,
+                    limit=400,
+                    warehouse_path=self.warehouse_path,
+                )
+            if not bars or len(bars) < 40 or not formula:
+                return {}, ({sym: float(bars[-1]["c"])} if bars else {}), None
+
+            fields = extract_microstructure_features(bars)["fields"]
+            sig_z = _build_signal_z(formula, fields, direction)
+            fallback_px = {sym: float(bars[-1]["c"])}
+            if sig_z.size == 0 or not math.isfinite(float(sig_z[-1])):
+                return {}, fallback_px, 0.0
+            z_now = float(sig_z[-1])
+            slot_pos = slot.get("positions") if isinstance(slot.get("positions"), Mapping) else {}
+            pos_row = slot_pos.get(sym) if isinstance(slot_pos.get(sym), Mapping) else {}
+            currently_held = float(pos_row.get("quantity") or 0.0) > 1e-6
+            if z_now >= entry_z or (currently_held and z_now >= exit_z):
+                return {sym: 0.85}, fallback_px, round(z_now, 3)
+            return {}, fallback_px, round(z_now, 3)
+
+        cache_key = (mkt, iv)
+        if cache_key not in panel_cache:
+            panel, _ = resolve_universe_panel(
+                market=mkt,
+                interval=iv,
+                limit=1500,
+                warehouse_path=self.warehouse_path,
+                panel_override=panel_override,
+            )
+            panel_cache[cache_key] = panel
+        panel = panel_cache[cache_key]
+
+        cta = run_pure_math_cta_pipeline(
+            panel,
+            market="tradfi" if mkt.startswith("tradfi") else "crypto",
+            interval=iv,
+            top_k=int(recipe.get("top_k", 3)),
+            allow_short=False,
+            w_csmom=float(recipe.get("w_csmom", 0.35)),
+            w_tsmom=float(recipe.get("w_tsmom", 0.35)),
+            w_orderflow=float(recipe.get("w_orderflow", 0.20)),
+            w_oi_fr=float(recipe.get("w_oi_fr", 0.10)),
+            w_carry=float(recipe.get("w_carry", 0.15)),
+            corr_cluster_threshold=float(recipe.get("corr_cluster_threshold", 0.70)),
+            rebalance_bars=int(recipe.get("rebalance_bars", 12)),
+            no_trade_band=float(recipe.get("no_trade_band", 0.04)),
+            mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
+            recency_gate=bool(recipe.get("recency_gate", False)),
+            elite_factor_formulas=recipe.get("elite_factor_formulas"),
+            elite_blend_weight=float(recipe.get("elite_blend_weight", 0.28)),
+            rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
+            trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
+            high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
+        )
+        fallback_px = {
+            sym.upper(): float(bars[-1]["c"])
+            for sym, bars in panel.items()
+            if bars and float(bars[-1].get("c") or 0.0) > 0.0
+        }
+        if not cta.get("ok"):
+            return {}, fallback_px, None
+
+        target_weights: dict[str, float] = {}
+        for pos in cta.get("latest_sim_allocation") or []:
+            if pos.get("side") == "LONG":
+                target_weights[str(pos["symbol"]).upper()] = float(pos["weight_pct"]) / 100.0
+        w_tot = sum(target_weights.values())
+        if w_tot > 0.95:
+            scale = 0.95 / w_tot
+            target_weights = {k: round(v * scale, 4) for k, v in target_weights.items()}
+        return target_weights, fallback_px, None
+
+    def _mark_virtual_slot_equity(self, slot: Mapping[str, Any], quotes: Mapping[str, Quote]) -> float:
+        cash = float(slot.get("cash") or 0.0)
+        pos_val = 0.0
+        positions = slot.get("positions") if isinstance(slot.get("positions"), Mapping) else {}
+        for sym, row in positions.items():
+            if not isinstance(row, Mapping):
+                continue
+            qty = float(row.get("quantity") or 0.0)
+            if qty <= 1e-8:
+                continue
+            q = quotes.get(sym)
+            mark = float(q.mid) if (q is not None and q.mid > 0.0) else float(row.get("avg_price") or 0.0)
+            pos_val += qty * mark
+        return cash + pos_val
+
+    def _execute_virtual_slot_step(
+        self,
+        slot: dict[str, Any],
+        target_weights: Mapping[str, float],
+        quotes: Mapping[str, Quote],
+        *,
+        fee_bps: float,
+        no_trade_band: float,
+        now_iso: str,
+        step_id: int,
+    ) -> dict[str, Any]:
+        """在完全内存隔离的虚拟账户中推进一拍撮合并记录滑点 Reality Gap 与单步收益。"""
+        fee_rate = max(0.0, float(fee_bps)) / 10_000.0
+        band = max(0.0, float(no_trade_band))
+        cash = float(slot.get("cash") or 0.0)
+        positions: dict[str, dict[str, float]] = {}
+        for sym, row in (slot.get("positions") or {}).items():
+            if isinstance(row, Mapping) and float(row.get("quantity") or 0.0) > 1e-8:
+                positions[str(sym).upper()] = {
+                    "quantity": float(row["quantity"]),
+                    "avg_price": float(row.get("avg_price") or 0.0),
+                }
+
+        prev_equity = float(slot.get("last_equity") or slot.get("initial_capital") or self.initial_capital)
+        slot["positions"] = positions
+        equity_before = self._mark_virtual_slot_equity(slot, quotes)
+        self._update_equity_drawdown(slot, equity_before)
+
+        step_orders: list[dict[str, Any]] = []
+        step_slips: list[float] = []
+        step_fees = 0.0
+
+        # 1) 先减仓/平仓
+        for sym in list(positions.keys()):
+            q = quotes.get(sym)
+            if q is None or q.mid <= 0.0 or q.bid <= 0.0:
+                continue
+            qty = float(positions[sym]["quantity"])
+            cur_w = (qty * q.mid) / max(equity_before, 1e-6)
+            tgt_w = max(0.0, float(target_weights.get(sym, 0.0)))
+            if (cur_w - tgt_w) >= band or (tgt_w <= 1e-8 and cur_w > 0.005):
+                sell_val = max(0.0, (cur_w - tgt_w) * equity_before)
+                sell_qty = min(qty, sell_val / max(q.bid, 1e-9))
+                if sell_qty > 1e-6:
+                    fill_px = float(q.bid)
+                    proceeds = sell_qty * fill_px
+                    fee = proceeds * fee_rate
+                    cash += proceeds - fee
+                    step_fees += fee
+                    left_qty = qty - sell_qty
+                    if left_qty <= 1e-6:
+                        positions.pop(sym, None)
+                    else:
+                        positions[sym]["quantity"] = round(left_qty, 8)
+                    slip_bps = abs(q.mid - fill_px) / max(q.mid, 1e-9) * 1e4
+                    step_slips.append(slip_bps)
+                    step_orders.append(
+                        {
+                            "step_id": step_id,
+                            "ts_utc": now_iso,
+                            "symbol": sym,
+                            "side": "SELL",
+                            "qty": round(sell_qty, 6),
+                            "ref_mid": round(q.mid, 6),
+                            "fill_price": round(fill_px, 6),
+                            "fee_usd": round(fee, 6),
+                            "slip_bps": round(slip_bps, 2),
+                        }
+                    )
+
+        slot["cash"] = cash
+        slot["positions"] = positions
+        equity_mid = self._mark_virtual_slot_equity(slot, quotes)
+
+        # 2) 再加仓/开仓
+        for sym, raw_tgt_w in sorted(target_weights.items()):
+            tgt_w = max(0.0, float(raw_tgt_w))
+            if tgt_w <= 1e-8:
+                continue
+            q = quotes.get(sym)
+            if q is None or q.mid <= 0.0 or q.ask <= 0.0:
+                continue
+            held_qty = float(positions.get(sym, {}).get("quantity") or 0.0)
+            cur_w = (held_qty * q.mid) / max(equity_mid, 1e-6)
+            if (tgt_w - cur_w) >= band:
+                desired_val = (tgt_w - cur_w) * equity_mid
+                max_buy_notional = (cash / (1.0 + fee_rate)) * 0.999
+                buy_val = min(desired_val, max_buy_notional)
+                if buy_val >= 1.0:
+                    fill_px = float(q.ask)
+                    buy_qty = buy_val / max(fill_px, 1e-9)
+                    fee = buy_val * fee_rate
+                    cash = max(0.0, cash - buy_val - fee)
+                    step_fees += fee
+                    prev_row = positions.get(sym)
+                    if prev_row is not None:
+                        old_qty = float(prev_row["quantity"])
+                        old_avg = float(prev_row["avg_price"])
+                        new_qty = old_qty + buy_qty
+                        new_avg = ((old_qty * old_avg) + (buy_qty * fill_px)) / max(new_qty, 1e-9)
+                    else:
+                        new_qty = buy_qty
+                        new_avg = fill_px
+                    positions[sym] = {
+                        "quantity": round(new_qty, 8),
+                        "avg_price": round(new_avg, 6),
+                    }
+                    slip_bps = abs(fill_px - q.mid) / max(q.mid, 1e-9) * 1e4
+                    step_slips.append(slip_bps)
+                    step_orders.append(
+                        {
+                            "step_id": step_id,
+                            "ts_utc": now_iso,
+                            "symbol": sym,
+                            "side": "BUY",
+                            "qty": round(buy_qty, 6),
+                            "ref_mid": round(q.mid, 6),
+                            "fill_price": round(fill_px, 6),
+                            "fee_usd": round(fee, 6),
+                            "slip_bps": round(slip_bps, 2),
+                        }
+                    )
+
+        slot["cash"] = round(cash, 6)
+        slot["positions"] = positions
+        equity_after = self._mark_virtual_slot_equity(slot, quotes)
+        step_ret = ((equity_after / prev_equity) - 1.0) if prev_equity > 1e-9 else 0.0
+
+        slot["last_equity"] = round(equity_after, 6)
+        self._update_equity_drawdown(slot, equity_after)
+        slot["fees_paid_usd"] = round(float(slot.get("fees_paid_usd") or 0.0) + step_fees, 6)
+        slot["fill_count"] = int(slot.get("fill_count") or 0) + len(step_orders)
+        slot["step_count"] = int(slot.get("step_count") or 0) + 1
+        slot["last_step_utc"] = now_iso
+        slot["last_target_weights"] = {str(k).upper(): round(float(v), 6) for k, v in target_weights.items()}
+
+        step_avg_slip = (sum(step_slips) / len(step_slips)) if step_slips else 0.0
+        recs = list(slot.get("step_records") or [])
+        recs.append(
+            {
+                "step_id": int(step_id),
+                "t_utc": now_iso,
+                "return": round(float(step_ret), 8),
+                "equity": round(float(equity_after), 4),
+                "orders": len(step_orders),
+                "slip_bps": round(float(step_avg_slip), 2),
+            }
+        )
+        slot["step_records"] = recs[-500:]
+
+        rets = list(slot.get("step_returns") or [])
+        rets.append(round(float(step_ret), 8))
+        slot["step_returns"] = rets[-500:]
+
+        curve = list(slot.get("equity_curve") or [])
+        curve.append({"step_id": int(step_id), "t_utc": now_iso, "equity": round(float(equity_after), 4)})
+        slot["equity_curve"] = curve[-200:]
+
+        slips = list(slot.get("slippage_samples_bps") or [])
+        slips.extend(round(float(s), 2) for s in step_slips)
+        slot["slippage_samples_bps"] = slips[-300:]
+
+        recent = list(slot.get("recent_trades") or [])
+        recent.extend(step_orders)
+        slot["recent_trades"] = recent[-40:]
+
+        init_cap = max(1.0, float(slot.get("initial_capital") or self.initial_capital))
+        fwd_ret_pct = (equity_after / init_cap - 1.0) * 100.0
+        realized_slip = (sum(slips) / len(slips)) if slips else 0.0
+        exp_slip = float(slot.get("expected_slippage_bps") or 3.0)
+        return {
+            "slot_id": str(slot.get("slot_id") or ""),
+            "fingerprint": str(slot.get("fingerprint") or ""),
+            "step_count": int(slot["step_count"]),
+            "step_return": round(float(step_ret), 8),
+            "equity_usd": round(float(equity_after), 4),
+            "forward_return_pct": round(float(fwd_ret_pct), 4),
+            "orders_executed": len(step_orders),
+            "realized_slippage_bps": round(float(realized_slip), 2),
+            "expected_slippage_bps": round(exp_slip, 2),
+            "slippage_reality_gap_bps": round(float(realized_slip - exp_slip), 2) if slips else 0.0,
+        }
+
+    def enroll_arena_challenger(
+        self,
+        recipe_payload: dict[str, Any],
+        *,
+        max_slots: int = 3,
+    ) -> dict[str, Any]:
+        """将候选配方/因子按指纹去重入驻多槽位前向竞技场（最多 `slot_1..slot_3`；满槽时淘汰最弱槽）。"""
+        if not isinstance(recipe_payload, Mapping):
+            return {"ok": False, "error": "recipe_payload 必须为字典对象"}
+
+        eff_max = max(1, min(3, int(max_slots)))
+        with self._lock:
+            recipe, fingerprint, exp_slip = self._normalize_arena_recipe(recipe_payload)
+            if recipe.get("strategy_type") == "factor_ast" and recipe.get("formula"):
+                try:
+                    probe_bars = generate_deterministic_benchmark_candles(symbol="SPY", interval="15m", count=48)
+                    probe_fields = extract_microstructure_features(probe_bars)["fields"]
+                    compile_and_eval_factor(str(recipe["formula"]), probe_fields)
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "error": f"因子公式语法校验未通过: {exc}"}
+
+            now_iso = _utc_now_iso()
+            slots: dict[str, dict[str, Any]] = self._arena_state.setdefault("slots", {})
+            self._arena_state["max_slots"] = eff_max
+
+            # 确保基准对照槽已初始化
+            if not isinstance(self._arena_state.get("benchmark"), dict):
+                self._arena_state["benchmark"] = self._default_arena_slot(
+                    slot_id="benchmark",
+                    fingerprint="arena_equal_weight_benchmark",
+                    recipe={
+                        "id": "arena_equal_weight_benchmark",
+                        "strategy_type": "benchmark_equal_weight",
+                        "label_cn": "等权买入持有基准槽",
+                        "label_en": "Equal-Weight Buy-and-Hold Benchmark",
+                        "no_trade_band": 0.15,
+                    },
+                    enrolled_at_utc=now_iso,
+                    expected_slippage_bps=1.5,
+                )
+
+            slot_names = [f"slot_{i}" for i in range(1, eff_max + 1)]
+            # 1) 指纹去重
+            for sid in slot_names:
+                existing = slots.get(sid)
+                if isinstance(existing, dict) and str(existing.get("fingerprint") or "") == fingerprint:
+                    return {
+                        "ok": True,
+                        "action": "deduplicated",
+                        "slot_id": sid,
+                        "fingerprint": fingerprint,
+                        "enrolled_at_utc": str(existing.get("enrolled_at_utc") or ""),
+                        "active_slots": [s for s in slot_names if isinstance(slots.get(s), dict)],
+                        "slot": dict(existing),
+                    }
+
+            # 2) 寻找空闲槽位
+            free_sid = next((sid for sid in slot_names if not isinstance(slots.get(sid), dict)), None)
+            evicted_info: dict[str, Any] | None = None
+            if free_sid is not None:
+                target_sid = free_sid
+                action = "enrolled"
+            else:
+                # 3) 槽位已满，按前向绩效淘汰最弱槽
+                active_candidates = [(sid, slots[sid]) for sid in slot_names if isinstance(slots.get(sid), dict)]
+                weakest_sid, weakest_slot = min(active_candidates, key=lambda pair: self._slot_strength_key(pair[1]))
+                target_sid = weakest_sid
+                action = "evicted_and_enrolled"
+                init_cap = max(1.0, float(weakest_slot.get("initial_capital") or self.initial_capital))
+                evicted_info = {
+                    "evicted_at_utc": now_iso,
+                    "slot_id": weakest_sid,
+                    "fingerprint": str(weakest_slot.get("fingerprint") or ""),
+                    "step_count": int(weakest_slot.get("step_count") or 0),
+                    "forward_return_pct": round(
+                        (float(weakest_slot.get("last_equity") or init_cap) / init_cap - 1.0) * 100.0,
+                        4,
+                    ),
+                    "replaced_by_fingerprint": fingerprint,
+                }
+                hist = list(self._arena_state.get("evicted_history") or [])
+                hist.append(evicted_info)
+                self._arena_state["evicted_history"] = hist[-20:]
+
+            new_slot = self._default_arena_slot(
+                slot_id=target_sid,
+                fingerprint=fingerprint,
+                recipe=recipe,
+                enrolled_at_utc=now_iso,
+                expected_slippage_bps=exp_slip,
+            )
+            slots[target_sid] = new_slot
+            self._save_arena_state()
+
+            res: dict[str, Any] = {
+                "ok": True,
+                "action": action,
+                "slot_id": target_sid,
+                "fingerprint": fingerprint,
+                "enrolled_at_utc": now_iso,
+                "active_slots": [s for s in slot_names if isinstance(slots.get(s), dict)],
+                "slot": dict(new_slot),
+            }
+            if evicted_info is not None:
+                res["evicted"] = evicted_info
+            return res
+
+    def step_arena_forward(
+        self,
+        *,
+        quotes_override: dict[str, float] | None = None,
+        panel_override: dict[str, Any] | None = None,
+        fee_bps: float = 4.0,
+    ) -> dict[str, Any]:
+        """在同一时刻、同一组报价下同步推进所有活跃挑战者槽位及基准槽的隔离虚拟撮合。"""
+        with self._lock:
+            slots: dict[str, dict[str, Any]] = self._arena_state.setdefault("slots", {})
+            active_ids = [sid for sid in ("slot_1", "slot_2", "slot_3") if isinstance(slots.get(sid), dict)]
+            if not active_ids:
+                return {"ok": False, "error": "竞技场暂无已入驻的挑战者槽位，请先调用 enroll_arena_challenger"}
+
+            now = datetime.now(timezone.utc)
+            now_iso = now.isoformat(timespec="seconds")
+            if not isinstance(self._arena_state.get("benchmark"), dict):
+                self._arena_state["benchmark"] = self._default_arena_slot(
+                    slot_id="benchmark",
+                    fingerprint="arena_equal_weight_benchmark",
+                    recipe={
+                        "id": "arena_equal_weight_benchmark",
+                        "strategy_type": "benchmark_equal_weight",
+                        "label_cn": "等权买入持有基准槽",
+                        "label_en": "Equal-Weight Buy-and-Hold Benchmark",
+                        "no_trade_band": 0.15,
+                    },
+                    enrolled_at_utc=now_iso,
+                    expected_slippage_bps=1.5,
+                )
+            bench_slot: dict[str, Any] = self._arena_state["benchmark"]
+
+            # 1) 计算所有活跃挑战者槽位目标权重
+            panel_cache: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = {}
+            target_weights_by_slot: dict[str, dict[str, float]] = {}
+            fallback_px: dict[str, float] = {}
+            all_syms: set[str] = set()
+            primary_mkt = "tradfi"
+
+            for sid in active_ids:
+                slot = slots[sid]
+                rcp = slot.get("recipe") if isinstance(slot.get("recipe"), Mapping) else {}
+                primary_mkt = str(rcp.get("market") or primary_mkt)
+                tw, fb, sig_z = self._compute_arena_slot_target_weights(
+                    slot,
+                    panel_override=panel_override,
+                    panel_cache=panel_cache,
+                )
+                target_weights_by_slot[sid] = tw
+                slot["last_signal_z"] = sig_z
+                fallback_px.update(fb)
+                all_syms.update(tw.keys())
+                all_syms.update(str(k).upper() for k in (slot.get("positions") or {}).keys())
+
+            all_syms.update(str(k).upper() for k in (bench_slot.get("positions") or {}).keys())
+            latest_bar_ts = 0
+            for cached_panel in panel_cache.values():
+                for rows in cached_panel.values():
+                    if isinstance(rows, list) and rows and isinstance(rows[-1], Mapping):
+                        latest_bar_ts = max(latest_bar_ts, int(rows[-1].get("t") or 0))
+            for sid in active_ids:
+                slot_rcp = slots[sid].get("recipe") if isinstance(slots[sid].get("recipe"), Mapping) else {}
+                if str(slot_rcp.get("strategy_type") or "") == "factor_ast" and not (slot_rcp.get("target_weights")):
+                    f_sym = str(slot_rcp.get("symbol") or ("BTCUSDT" if str(slot_rcp.get("market") or "").startswith("crypto") else "SPY")).upper()
+                    f_bars = panel_override.get(f_sym) if isinstance(panel_override, Mapping) else None
+                    if not isinstance(f_bars, list) or not f_bars:
+                        f_bars, _ = resolve_research_candles(
+                            market="tradfi" if str(slot_rcp.get("market") or "tradfi").startswith("tradfi") else "crypto",
+                            symbol=f_sym,
+                            interval=str(slot_rcp.get("interval") or "15m"),
+                            limit=5,
+                            warehouse_path=self.warehouse_path,
+                        )
+                    if isinstance(f_bars, list) and f_bars and isinstance(f_bars[-1], Mapping):
+                        latest_bar_ts = max(latest_bar_ts, int(f_bars[-1].get("t") or 0))
+            if isinstance(panel_override, Mapping):
+                for s_k, rows in panel_override.items():
+                    if isinstance(rows, list) and rows:
+                        u = str(s_k).upper()
+                        all_syms.add(u)
+                        if isinstance(rows[-1], Mapping):
+                            latest_bar_ts = max(latest_bar_ts, int(rows[-1].get("t") or 0))
+                            last_c = float(rows[-1].get("c") or 0.0)
+                            if last_c > 0.0:
+                                fallback_px.setdefault(u, last_c)
+
+            # 2) 构建本步所有槽位共享的唯一统一报价快照（无 K 线面板时仅允许显式且已推进的 quotes_override 步进）
+            unified_quotes: dict[str, Quote] = {}
+            quote_snap: dict[str, Any] = {}
+            if quotes_override is not None:
+                for raw_sym, raw_val in quotes_override.items():
+                    q_obj = self._arena_coerce_quote(str(raw_sym), raw_val, now)
+                    if q_obj is not None:
+                        unified_quotes[q_obj.symbol] = q_obj
+                        all_syms.add(q_obj.symbol)
+                        if isinstance(raw_val, Quote):
+                            quote_snap[q_obj.symbol] = [
+                                round(float(q_obj.bid), 10),
+                                round(float(q_obj.ask), 10),
+                                round(float(q_obj.last), 10),
+                                q_obj.timestamp.isoformat() if q_obj.timestamp else "",
+                            ]
+                        else:
+                            quote_snap[q_obj.symbol] = round(float(q_obj.mid), 10)
+                for sym in sorted(all_syms):
+                    if sym not in unified_quotes and sym in fallback_px:
+                        q_fb = self._arena_coerce_quote(sym, fallback_px[sym], now)
+                        if q_fb is not None:
+                            unified_quotes[sym] = q_fb
+                q_src = "caller_quotes_override"
+            else:
+                fetch_syms = sorted(all_syms)
+                if not fetch_syms and fallback_px:
+                    fetch_syms = sorted(
+                        str(k).upper() for k, v in fallback_px.items() if float(v or 0.0) > 0.0
+                    )[:12]
+                unified_quotes, q_src = _try_fetch_live_quotes(primary_mkt, fetch_syms, fallback_px)
+
+            if latest_bar_ts <= 0:
+                if quotes_override is None or not quote_snap:
+                    return {
+                        "ok": False,
+                        "code": "MISSING_BAR_TIMESTAMP",
+                        "error": "竞技场缺少有效 K 线时间戳且未提供显式报价快照，拒绝计步",
+                        "global_step_id": int(self._arena_state.get("global_step_id") or 0),
+                    }
+                prev_snap = self._arena_state.get("last_quotes_snapshot")
+                if isinstance(prev_snap, dict) and prev_snap and prev_snap == quote_snap:
+                    return {
+                        "ok": False,
+                        "code": "DUPLICATE_BAR_TIMESTAMP",
+                        "error": "显式报价快照未变化，拒绝重复计步",
+                        "global_step_id": int(self._arena_state.get("global_step_id") or 0),
+                    }
+            else:
+                prev_bar_ts = int(self._arena_state.get("last_step_bar_ts") or 0)
+                if prev_bar_ts > 0 and latest_bar_ts <= prev_bar_ts:
+                    return {
+                        "ok": False,
+                        "code": "DUPLICATE_BAR_TIMESTAMP",
+                        "error": f"K 线时间戳未推进（latest_bar_ts={latest_bar_ts} <= last_step_bar_ts={prev_bar_ts}），拒绝重复计步",
+                        "latest_bar_ts": latest_bar_ts,
+                        "last_step_bar_ts": prev_bar_ts,
+                        "global_step_id": int(self._arena_state.get("global_step_id") or 0),
+                    }
+
+            if not unified_quotes:
+                return {"ok": False, "error": "本步未能获取任何有效标的报价，无法推进竞技场虚拟撮合"}
+
+            # 3) 同一 step_id、同一报价同步推进 benchmark 与全部挑战者槽位
+            next_step_id = int(self._arena_state.get("global_step_id") or 0) + 1
+            self._arena_state["global_step_id"] = next_step_id
+            if latest_bar_ts > 0:
+                self._arena_state["last_step_bar_ts"] = latest_bar_ts
+            if quote_snap:
+                self._arena_state["last_quotes_snapshot"] = quote_snap
+            self._arena_state["last_step_utc"] = now_iso
+            self._arena_state["last_quote_source"] = q_src
+
+            bench_syms = sorted(sym for sym, q in unified_quotes.items() if q.mid > 0.0)
+            bench_tw = {sym: round(0.95 / float(len(bench_syms)), 6) for sym in bench_syms} if bench_syms else {}
+            bench_band = float((bench_slot.get("recipe") or {}).get("no_trade_band", 0.15))
+            bench_summary = self._execute_virtual_slot_step(
+                bench_slot,
+                bench_tw,
+                unified_quotes,
+                fee_bps=fee_bps,
+                no_trade_band=bench_band,
+                now_iso=now_iso,
+                step_id=next_step_id,
+            )
+            bench_slot["last_step_bar_ts"] = latest_bar_ts
+
+            slot_summaries: dict[str, dict[str, Any]] = {}
+            for sid in active_ids:
+                slot = slots[sid]
+                rcp = slot.get("recipe") if isinstance(slot.get("recipe"), Mapping) else {}
+                band = float(rcp.get("no_trade_band", 0.04))
+                slot_summaries[sid] = self._execute_virtual_slot_step(
+                    slot,
+                    target_weights_by_slot[sid],
+                    unified_quotes,
+                    fee_bps=fee_bps,
+                    no_trade_band=band,
+                    now_iso=now_iso,
+                    step_id=next_step_id,
+                )
+                slot["last_step_bar_ts"] = latest_bar_ts
+
+            self._save_arena_state()
+            return {
+                "ok": True,
+                "global_step_id": next_step_id,
+                "last_step_bar_ts": latest_bar_ts,
+                "t_utc": now_iso,
+                "quote_source": q_src,
+                "fee_bps": round(float(fee_bps), 2),
+                "symbols_quoted": sorted(unified_quotes.keys()),
+                "benchmark": bench_summary,
+                "slots": slot_summaries,
+            }
+
+    def evaluate_arena_leaderboard(
+        self,
+        *,
+        min_steps: int = 10,
+        max_slippage_budget_bps: float = 25.0,
+        min_lw_z: float = 1.65,
+        auto_promote: bool = False,
+    ) -> dict[str, Any]:
+        """评估多槽位前向竞技场排行榜，使用 Ledoit-Wolf (2008) HAC 检验相对基准槽的超额夏普显著性。"""
+        with self._lock:
+            now_iso = _utc_now_iso()
+            min_steps_req = max(2, int(min_steps))
+            max_slip = max(0.0, float(max_slippage_budget_bps))
+            min_z = float(min_lw_z)
+
+            slots: dict[str, dict[str, Any]] = self._arena_state.get("slots") or {}
+            bench_slot = self._arena_state.get("benchmark") if isinstance(self._arena_state.get("benchmark"), dict) else None
+            bench_ret_by_step: dict[int, float] = {}
+            if bench_slot is not None:
+                for rec in bench_slot.get("step_records") or []:
+                    if isinstance(rec, Mapping) and "step_id" in rec:
+                        bench_ret_by_step[int(rec["step_id"])] = float(rec.get("return") or 0.0)
+
+            bench_summary: dict[str, Any] | None = None
+            if bench_slot is not None:
+                b_init = max(1.0, float(bench_slot.get("initial_capital") or self.initial_capital))
+                b_eq = float(bench_slot.get("last_equity") or b_init)
+                b_slips = [float(x) for x in (bench_slot.get("slippage_samples_bps") or [])]
+                bench_summary = {
+                    "slot_id": "benchmark",
+                    "step_count": int(bench_slot.get("step_count") or 0),
+                    "equity_usd": round(b_eq, 4),
+                    "forward_return_pct": round((b_eq / b_init - 1.0) * 100.0, 4),
+                    "max_drawdown_pct": self._compute_all_time_max_dd_pct(bench_slot, current_equity=b_eq),
+                    "realized_slippage_bps": round(sum(b_slips) / len(b_slips), 2) if b_slips else 0.0,
+                }
+
+            entries: list[dict[str, Any]] = []
+            promoted_candidates: list[dict[str, Any]] = []
+
+            for sid in ("slot_1", "slot_2", "slot_3"):
+                slot = slots.get(sid)
+                if not isinstance(slot, dict):
+                    continue
+                init_cap = max(1.0, float(slot.get("initial_capital") or self.initial_capital))
+                eq_usd = float(slot.get("last_equity") or init_cap)
+                fwd_ret_pct = (eq_usd / init_cap - 1.0) * 100.0
+                step_count = int(slot.get("step_count") or 0)
+                max_dd_pct = self._compute_all_time_max_dd_pct(slot, current_equity=eq_usd)
+                slips = [float(x) for x in (slot.get("slippage_samples_bps") or [])]
+                realized_slip = (sum(slips) / len(slips)) if slips else 0.0
+                exp_slip = float(slot.get("expected_slippage_bps") or 3.0)
+
+                # 按 step_id 严格对齐挑战者与基准的同步前向收益序列
+                aligned_slot_rets: list[float] = []
+                aligned_bench_rets: list[float] = []
+                for rec in slot.get("step_records") or []:
+                    if not isinstance(rec, Mapping) or "step_id" not in rec:
+                        continue
+                    step_k = int(rec["step_id"])
+                    if step_k in bench_ret_by_step:
+                        aligned_slot_rets.append(float(rec.get("return") or 0.0))
+                        aligned_bench_rets.append(bench_ret_by_step[step_k])
+
+                if len(aligned_slot_rets) >= 2:
+                    lw = ledoit_wolf_sharpe_diff_test(
+                        np.asarray(aligned_slot_rets, dtype=np.float64),
+                        np.asarray(aligned_bench_rets, dtype=np.float64),
+                    )
+                else:
+                    lw = {
+                        "ok": False,
+                        "n_obs": len(aligned_slot_rets),
+                        "sharpe_challenger": 0.0,
+                        "sharpe_benchmark": 0.0,
+                        "sharpe_diff": 0.0,
+                        "hac_se": 0.0,
+                        "z_score": 0.0,
+                        "p_value": 0.5,
+                    }
+
+                z_score = float(lw.get("z_score") or 0.0)
+                recipe = slot.get("recipe") if isinstance(slot.get("recipe"), dict) else {}
+                promo_gate = self._evaluate_live_promotion_readiness(
+                    equity=eq_usd,
+                    ret_pct=fwd_ret_pct,
+                    realized_slip=realized_slip,
+                    slot=slot,
+                )
+                promo_checks = promo_gate["checks"]
+                steps_ok = step_count >= min_steps_req and len(aligned_slot_rets) >= min_steps_req
+                net_return_ok = fwd_ret_pct > 0.0
+                drawdown_ok = bool(promo_checks["drawdown_ok"])
+                slippage_ok = realized_slip <= max_slip and bool(promo_checks["slippage_ok"])
+                has_slot_parity_audit = isinstance(slot.get("last_parity_audit"), dict) and bool(slot.get("last_parity_audit"))
+                parity_clean = bool(promo_checks["parity_clean"]) if has_slot_parity_audit else True
+                decay_clean = bool(promo_checks["decay_clean"])
+                lw_z_ok = bool(lw.get("ok")) and math.isfinite(z_score) and z_score >= min_z
+
+                block_reasons: list[str] = []
+                if not steps_ok:
+                    block_reasons.append("INSUFFICIENT_ARENA_STEPS")
+                if not net_return_ok:
+                    block_reasons.append("NONPOSITIVE_FORWARD_RETURN")
+                if not drawdown_ok:
+                    block_reasons.append("MAX_DRAWDOWN_EXCEEDED")
+                if not slippage_ok:
+                    block_reasons.append("SLIPPAGE_EXCEEDS_BUDGET")
+                if not parity_clean:
+                    block_reasons.append("PARITY_UNVERIFIED")
+                if not decay_clean:
+                    block_reasons.append("ALPHA_DECAY_DEMOTE")
+                if not lw_z_ok:
+                    block_reasons.append("INSUFFICIENT_LEDOIT_WOLF_Z")
+
+                eligible = bool(
+                    steps_ok
+                    and net_return_ok
+                    and drawdown_ok
+                    and slippage_ok
+                    and parity_clean
+                    and decay_clean
+                    and lw_z_ok
+                )
+
+                entry = {
+                    "slot_id": sid,
+                    "fingerprint": str(slot.get("fingerprint") or ""),
+                    "enrolled_at_utc": str(slot.get("enrolled_at_utc") or ""),
+                    "last_step_utc": str(slot.get("last_step_utc") or ""),
+                    "label_cn": str(recipe.get("label_cn") or recipe.get("id") or sid),
+                    "strategy_type": str(recipe.get("strategy_type") or "pure_math_cta"),
+                    "step_count": step_count,
+                    "aligned_steps": len(aligned_slot_rets),
+                    "equity_usd": round(eq_usd, 4),
+                    "forward_return_pct": round(fwd_ret_pct, 4),
+                    "max_drawdown_pct": max_dd_pct,
+                    "realized_slippage_bps": round(realized_slip, 2),
+                    "expected_slippage_bps": round(exp_slip, 2),
+                    "slippage_reality_gap_bps": round(realized_slip - exp_slip, 2) if slips else 0.0,
+                    "fees_paid_usd": round(float(slot.get("fees_paid_usd") or 0.0), 4),
+                    "fill_count": int(slot.get("fill_count") or 0),
+                    "z_score": round(z_score, 6),
+                    "lw_p_value": float(lw.get("p_value") or 0.5),
+                    "sharpe_diff": float(lw.get("sharpe_diff") or 0.0),
+                    "ledoit_wolf": lw,
+                    "alpha_decay": promo_gate["alpha_decay"],
+                    "checks": {
+                        "steps_ok": steps_ok,
+                        "net_return_ok": net_return_ok,
+                        "drawdown_ok": drawdown_ok,
+                        "slippage_ok": slippage_ok,
+                        "parity_clean": parity_clean,
+                        "decay_clean": decay_clean,
+                        "lw_z_ok": lw_z_ok,
+                    },
+                    "block_reasons": block_reasons,
+                    "eligible_for_live_candidate": eligible,
+                    "live_execution_enabled": False,
+                }
+                entries.append(entry)
+
+            entries.sort(
+                key=lambda item: (
+                    1 if item["eligible_for_live_candidate"] else 0,
+                    float(item["z_score"]),
+                    float(item["forward_return_pct"]),
+                ),
+                reverse=True,
+            )
+            for idx, item in enumerate(entries, start=1):
+                item["rank"] = idx
+
+            if auto_promote:
+                items = self.list_live_candidates()
+                existing_pending_fps = {
+                    str(it.get("fingerprint_sha256") or "")
+                    for it in items
+                    if isinstance(it, dict) and str(it.get("status") or "") == "pending_human_approval"
+                }
+                changed = False
+                for item in entries:
+                    if not item["eligible_for_live_candidate"]:
+                        continue
+                    slot = slots[item["slot_id"]]
+                    recipe = slot.get("recipe") if isinstance(slot.get("recipe"), dict) else {}
+                    canonical = json.dumps(recipe, sort_keys=True, ensure_ascii=False)
+                    fp_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+                    if fp_hash in existing_pending_fps:
+                        continue
+                    cand = {
+                        "candidate_id": f"arenacand-{uuid.uuid4().hex[:8]}",
+                        "created_utc": now_iso,
+                        "source": "shadow_arena_leaderboard",
+                        "arena_slot_id": item["slot_id"],
+                        "enrolled_at_utc": item["enrolled_at_utc"],
+                        "status": "pending_human_approval",
+                        "requires_human_unlock": True,
+                        "live_execution_enabled": False,
+                        "fingerprint_sha256": fp_hash,
+                        "arena_fingerprint": item["fingerprint"],
+                        "strategy_type": str(recipe.get("strategy_type") or "pure_math_cta"),
+                        "label_cn": str(recipe.get("label_cn") or recipe.get("id") or item["slot_id"]),
+                        "label_en": str(recipe.get("label_en") or recipe.get("label_cn") or item["slot_id"]),
+                        "market": str(recipe.get("market") or "tradfi"),
+                        "interval": str(recipe.get("interval") or "15m"),
+                        "symbol": str(recipe.get("symbol") or ""),
+                        "formula": str(recipe.get("formula") or ""),
+                        "recipe": recipe,
+                        "shadow_metrics": {
+                            "step_count": int(item["step_count"]),
+                            "forward_return_pct": float(item["forward_return_pct"]),
+                            "equity_usd": float(item["equity_usd"]),
+                            "max_drawdown_pct": float(item["max_drawdown_pct"]),
+                            "realized_slippage_bps": float(item["realized_slippage_bps"]),
+                            "lw_z_score": float(item["z_score"]),
+                            "gate_passed": True,
+                        },
+                        "note": (
+                            f"Shadow Arena {item['slot_id']} passed Ledoit-Wolf z={item['z_score']:.2f} "
+                            f"(>= {min_z:.2f}) over {item['step_count']} OOT steps"
+                        ),
+                    }
+                    items.insert(0, cand)
+                    existing_pending_fps.add(fp_hash)
+                    promoted_candidates.append(cand)
+                    changed = True
+                if changed:
+                    with FileLock(self._candidates_lock_path):
+                        atomic_write_json(self.candidates_path, items[:30])
+
+            return {
+                "ok": True,
+                "evaluated_at_utc": now_iso,
+                "global_step_id": int(self._arena_state.get("global_step_id") or 0),
+                "benchmark": bench_summary,
+                "leaderboard": entries,
+                "eligible_slots": [e["slot_id"] for e in entries if e["eligible_for_live_candidate"]],
+                "promoted_candidates": promoted_candidates,
+                "live_execution_enabled": False,
+                "thresholds": {
+                    "min_steps": min_steps_req,
+                    "max_slippage_budget_bps": max_slip,
+                    "min_lw_z": min_z,
+                    "auto_promote": bool(auto_promote),
+                },
             }
 
 

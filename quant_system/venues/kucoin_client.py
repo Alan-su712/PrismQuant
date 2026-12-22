@@ -263,6 +263,45 @@ class KuCoinSpotClient:
             raise BrokerError("rejected", "KuCoin 撤单缺少 order_id")
         self._signed_request("DELETE", f"/api/v1/orders/{urllib.parse.quote(order_id, safe='')}")
 
+    def get_order_by_client_id(
+        self,
+        client_order_id: str,
+        *,
+        symbol: str | None = None,
+    ) -> dict[str, Any] | None:
+        cid = str(client_order_id or "").strip()[:40]
+        if not cid:
+            return None
+        try:
+            data = self._signed_request("GET", f"/api/v1/order/client-order/{urllib.parse.quote(cid, safe='')}")
+        except BrokerError as err:
+            from quant_system.venues.perps.base import is_order_not_found_error
+
+            if is_order_not_found_error(err):
+                return None
+            raise
+        if not isinstance(data, dict) or not str(data.get("id") or "").strip():
+            return None
+        is_active = bool(data.get("isActive", False))
+        cancel_exist = bool(data.get("cancelExist", False))
+        deal_sz = to_float(data.get("dealSize"), 0.0)
+        if is_active:
+            status = "PARTIALLY_FILLED" if deal_sz > 0 else "OPEN"
+        elif cancel_exist:
+            status = "CANCELED"
+        else:
+            status = "FILLED"
+        return {
+            "order_id": str(data.get("id") or "").strip(),
+            "client_order_id": str(data.get("clientOid") or cid),
+            "symbol": from_venue_symbol(str(data.get("symbol") or symbol or ""), "kucoin"),
+            "side": str(data.get("side") or "").strip().upper(),
+            "quantity": to_float(data.get("size"), 0.0),
+            "filled_quantity": deal_sz,
+            "limit_price": to_float(data.get("price"), 0.0),
+            "status": status,
+        }
+
     def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
         _acct, order_id, _sym = unpack_order_ref_args(*args, **kwargs)
         data = self._signed_request("GET", f"/api/v1/orders/{urllib.parse.quote(order_id, safe='')}")

@@ -92,6 +92,25 @@ def simulate_clob_fill(
     asks = _norm_levels(raw_asks, reverse=False)
     best_bid = bids[0][0] if bids else to_float(book.get("best_bid"), 0.0)
     best_ask = asks[0][0] if asks else to_float(book.get("best_ask"), 1.0)
+    if (
+        (not math.isfinite(best_bid))
+        or (not math.isfinite(best_ask))
+        or (best_bid > 0.0 and best_ask > 0.0 and best_bid >= best_ask)
+    ):
+        return {
+            "ok": False,
+            "side": side_u,
+            "best_bid": round(best_bid, 4) if math.isfinite(best_bid) else 0.0,
+            "best_ask": round(best_ask, 4) if math.isfinite(best_ask) else 0.0,
+            "vwap_price": 0.0,
+            "filled_usd": 0.0,
+            "filled_shares": 0.0,
+            "proceeds_usd": 0.0,
+            "depth_usd": 0.0,
+            "slippage_bps": 0.0,
+            "depth_ok": False,
+            "book_source": "CROSSED_BOOK",
+        }
 
     if side_u == "BUY":
         target_usd = max(1.0, stake_f if stake_f > 0.0 else 25.0)
@@ -764,18 +783,28 @@ class PolymarketClient:
             prices = [to_float(x, -1.0) for x in _parse_json_list(data.get("outcomePrices"))]
             closed = bool(data.get("closed"))
             resolved = False
+            is_void = False
+            payout_yes: float | None = None
             outcome_yes_won: bool | None = None
             if closed and len(prices) >= 2:
                 if prices[0] >= 0.99 and prices[1] <= 0.01:
                     resolved = True
                     outcome_yes_won = True
+                    payout_yes = 1.0
                 elif prices[0] <= 0.01 and prices[1] >= 0.99:
                     resolved = True
                     outcome_yes_won = False
+                    payout_yes = 0.0
+                elif abs(prices[0] - 0.5) <= 0.01 and abs(prices[1] - 0.5) <= 0.01:
+                    resolved = True
+                    is_void = True
+                    payout_yes = 0.5
             return {
                 "market_id": mid,
                 "closed": closed,
                 "resolved": resolved,
+                "is_void": is_void,
+                "payout_yes": payout_yes,
                 "outcome_yes_won": outcome_yes_won,
                 "outcome_prices": prices,
                 "resolution_source": str(data.get("resolutionSource") or ""),

@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import urllib.request
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -52,9 +53,17 @@ from quant_system.venues.factory import test_venue_connection
 
 # /api/status 非阻塞 SWR 内存快照缓存（仅在后台 feed 开启的常驻服务模式下启用，毫秒级响应不阻塞交易通道）
 _STATUS_SWR_LOCK = threading.Lock()
-_STATUS_SWR_CACHE: dict[tuple[int, str], tuple[float, dict[str, Any]]] = {}
+_STATUS_SWR_CACHE: OrderedDict[tuple[int, str], tuple[float, dict[str, Any]]] = OrderedDict()
 _STATUS_SWR_INFLIGHT: set[tuple[int, str]] = set()
 _STATUS_SWR_TTL_SEC = 2.5
+_MAX_STATUS_SWR_ENTRIES = 64
+
+
+def _set_status_swr_cache_locked(key: tuple[int, str], value: tuple[float, dict[str, Any]]) -> None:
+    _STATUS_SWR_CACHE[key] = value
+    _STATUS_SWR_CACHE.move_to_end(key)
+    while len(_STATUS_SWR_CACHE) > _MAX_STATUS_SWR_ENTRIES:
+        _STATUS_SWR_CACHE.popitem(last=False)
 
 # 未保存/非官方网关的连通性测试必须由本次请求提供完整临时凭据，禁止复用金库密钥对
 # 任意 host 签名（否则 /api/test-venue 会变成签名预言机，把已存密钥外发）。
@@ -154,11 +163,6 @@ def _check_left_track_freeze_guard(
     cfg_patch = body.get("config") if isinstance(body.get("config"), dict) else body
     if not isinstance(cfg_patch, dict):
         cfg_patch = {}
-
-    # 显式测试/紧急覆盖标放行
-    for override_key in ("override_left_track_freeze", "allow_freeze_override", "emergency_freeze_override"):
-        if bool(body.get(override_key)) or bool(cfg_patch.get(override_key)):
-            return True, ""
 
     rt_dir = Path(config_path).resolve().parent if config_path is not None else RUNTIME
     baseline_path = rt_dir / "paper_freeze_baseline.json"
@@ -301,6 +305,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 with _STATUS_SWR_LOCK:
                     hit = _STATUS_SWR_CACHE.get(swr_key)
                     if hit is not None:
+                        _STATUS_SWR_CACHE.move_to_end(swr_key)
                         age = now_mono - hit[0]
                         if age <= 15.0:
                             cached_payload = hit[1]
@@ -314,7 +319,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                             try:
                                 fresh = _build_fresh_status()
                                 with _STATUS_SWR_LOCK:
-                                    _STATUS_SWR_CACHE[k] = (time.monotonic(), fresh)
+                                    _set_status_swr_cache_locked(k, (time.monotonic(), fresh))
                             except Exception:  # noqa: BLE001
                                 pass
                             finally:
@@ -327,9 +332,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 
                 payload = _build_fresh_status()
                 with _STATUS_SWR_LOCK:
-                    if len(_STATUS_SWR_CACHE) > 24:
-                        _STATUS_SWR_CACHE.clear()
-                    _STATUS_SWR_CACHE[swr_key] = (time.monotonic(), payload)
+                    _set_status_swr_cache_locked(swr_key, (time.monotonic(), payload))
             else:
                 payload = _build_fresh_status()
 
@@ -1300,21 +1303,29 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
 
     if path == "/api/refresh-radar":
         try:
-            if srv.radar_refresher is not None:
+            req_venue_raw = str(body.get("venue") or "").strip().lower()
+            include_8k_flag = bool(body.get("include_8k", False))
+            if srv.radar_refresher is not None and not req_venue_raw:
                 report = srv.radar_refresher()
             else:
-                from quant_system.risk_radar import build_risk_radar_report
+                from quant_system.risk_radar import build_risk_radar_report, radar_path_for_venue
 
                 cur_cfg = load_runtime_config(srv.runtime_config_path)
-                target_radar_p = srv.resolved_risk_radar_path()
+                target_venue = req_venue_raw if req_venue_raw in VENUE_PRESETS else str(cur_cfg.venue or "schwab").strip().lower()
+                # 按目标券商独立落盘，杜绝加密/美股双通道互相串台覆盖
+                base_override = srv.risk_radar_path if (srv.risk_radar_path is not None and not req_venue_raw) else None
+                target_radar_p = radar_path_for_venue(target_venue, base_override)
                 report = build_risk_radar_report(
-                    include_8k=True,
+                    include_8k=include_8k_flag,
                     use_deepseek=False,
                     save_path=target_radar_p,
-                    venue=cur_cfg.venue,
+                    venue=target_venue,
                     runtime_config_path=srv.runtime_config_path,
                     secrets_path=srv.secrets_path,
                 )
+            # 实盘快照刷新完成后立即失效 /api/status SWR 缓存，确保紧随查询 100% 返回最新净值与持仓
+            with _STATUS_SWR_LOCK:
+                _STATUS_SWR_CACHE.clear()
             handler._send_json({"ok": True, "risk_radar": report}, 200)
         except Exception as err:  # noqa: BLE001
             handler._send_json(

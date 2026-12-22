@@ -104,7 +104,7 @@ public sealed class LoginWindow : Window
         });
         brandCenter.Children.Add(new TextBlock
         {
-            Text = "v0.40.0 Preview · Lumen OS 2.0",
+            Text = "v0.41.0 Preview · Lumen OS 2.0",
             FontSize = 12,
             Foreground = new SolidColorBrush(Color.Parse("#64748B")),
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -113,7 +113,7 @@ public sealed class LoginWindow : Window
 
         var copyTxt = new TextBlock
         {
-            Text = "© 2025-2026 Prism Studio · Alan Su (@Alan-su712)",
+            Text = "© 2025-2026 Prism Studio",
             FontSize = 10.5,
             Foreground = new SolidColorBrush(Color.Parse("#475569")),
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -170,12 +170,11 @@ public sealed class LoginWindow : Window
 
         _userBox = new TextBox
         {
+            Classes = { "clean-input" },
             Watermark = LocaleService.T("管理员用户名", "Admin username"),
             Height = 38,
             FontSize = 13,
-            Background = new SolidColorBrush(Color.Parse("#FFFFFF")),
-            Foreground = new SolidColorBrush(Color.Parse("#111827")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#D1D5DB")),
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
         };
         form.Children.Add(_userBox);
@@ -183,14 +182,13 @@ public sealed class LoginWindow : Window
         var passGrid = new Grid();
         _passBox = new TextBox
         {
+            Classes = { "clean-input" },
             Watermark = LocaleService.T("输入管理员密码", "Admin password"),
             PasswordChar = '●',
             Height = 38,
             FontSize = 13,
             Padding = new Thickness(11, 7, 38, 7),
-            Background = new SolidColorBrush(Color.Parse("#FFFFFF")),
-            Foreground = new SolidColorBrush(Color.Parse("#111827")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#D1D5DB")),
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
         };
         var eyeBtn = new Button
@@ -214,12 +212,11 @@ public sealed class LoginWindow : Window
 
         _totpBox = new TextBox
         {
+            Classes = { "clean-input" },
             Watermark = LocaleService.T("6 位动态验证码（TOTP）", "6-digit TOTP code"),
             Height = 36,
             FontSize = 13,
-            Background = Brushes.White,
-            Foreground = new SolidColorBrush(Color.Parse("#111827")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#D1D5DB")),
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
         };
         _totpGroup = new StackPanel { IsVisible = false };
@@ -261,14 +258,11 @@ public sealed class LoginWindow : Window
 
         _submitBtn = new Button
         {
+            Classes = { "login-primary" },
             Content = LocaleService.T("登  录", "Sign In"),
             Height = 38,
             FontSize = 13.5,
             FontWeight = FontWeight.SemiBold,
-            Background = new SolidColorBrush(Color.Parse("#1677FF")),
-            Foreground = Brushes.White,
-            BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(8),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,

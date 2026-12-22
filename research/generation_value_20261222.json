@@ -1,0 +1,1889 @@
+{
+  "totals": {
+    "base": {
+      "sharpe": 0.4574257826868559,
+      "return_pct": 20.672248004618865,
+      "drawdown_pct": 7.338545195001778,
+      "stress_return_pct": 7.166571370585029,
+      "turnover": 146.01115660800906
+    },
+    "cold": {
+      "sharpe": 0.277218693260897,
+      "return_pct": 10.239835507505536,
+      "drawdown_pct": 8.557371309098972,
+      "stress_return_pct": -0.8532864863125544,
+      "turnover": 130.84828335429043
+    },
+    "filtered_cold": {
+      "sharpe": 0.4574257826868559,
+      "return_pct": 20.672248004618865,
+      "drawdown_pct": 7.338545195001778,
+      "stress_return_pct": 7.166571370585029,
+      "turnover": 146.01115660800906
+    },
+    "warm": {
+      "sharpe": 0.3887595825906836,
+      "return_pct": 15.995016081764701,
+      "drawdown_pct": 10.466499405455165,
+      "stress_return_pct": 3.65332649045913,
+      "turnover": 139.3797201954971
+    },
+    "filtered_warm": {
+      "sharpe": 0.4574257826868559,
+      "return_pct": 20.672248004618865,
+      "drawdown_pct": 7.338545195001778,
+      "stress_return_pct": 7.166571370585029,
+      "turnover": 146.01115660800906
+    },
+    "matched": {
+      "sharpe": 0.4125574011499528,
+      "return_pct": 17.070356844153032,
+      "drawdown_pct": 7.338545195001778,
+      "stress_return_pct": 5.167299463286579,
+      "turnover": 132.7042461403059
+    },
+    "equal": {
+      "sharpe": 0.7862902518415772,
+      "return_pct": 187.45776567541355,
+      "drawdown_pct": 30.30694111341319
+    },
+    "SPY": {
+      "sharpe": 0.7898013743209472,
+      "return_pct": 243.03988757175702,
+      "drawdown_pct": 33.699813656214495
+    }
+  },
+  "pairs": {
+    "warm-cold": {
+      "changed_days": [
+        448,
+        471,
+        467,
+        403,
+        454
+      ],
+      "wins": 4,
+      "ci95_pct": [
+        -0.28215570583245936,
+        1.3645743034932352
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": 0.5195567346056276
+    },
+    "warm-matched": {
+      "changed_days": [
+        466,
+        471,
+        0,
+        422,
+        454
+      ],
+      "wins": 3,
+      "ci95_pct": [
+        -1.4473854291112225,
+        1.1310258372286681
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": -0.09205471313187241
+    },
+    "warm-base": {
+      "changed_days": [
+        466,
+        0,
+        0,
+        443,
+        0
+      ],
+      "wins": 1,
+      "ci95_pct": [
+        -1.2796923407997718,
+        0.4018240120433864
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": -0.40791784045902285
+    },
+    "cold-base": {
+      "changed_days": [
+        466,
+        471,
+        467,
+        442,
+        454
+      ],
+      "wins": 1,
+      "ci95_pct": [
+        -2.0525331983125845,
+        0.15369791884240736
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": -0.9274745750646505
+    },
+    "filtered_warm-filtered_cold": {
+      "changed_days": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wins": 0,
+      "ci95_pct": [
+        0.0,
+        0.0
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": 0.0
+    },
+    "filtered_warm-warm": {
+      "changed_days": [
+        466,
+        0,
+        0,
+        443,
+        0
+      ],
+      "wins": 1,
+      "ci95_pct": [
+        -0.4018240120433866,
+        1.2796923407997718
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": 0.40791784045902285
+    },
+    "filtered_cold-cold": {
+      "changed_days": [
+        466,
+        471,
+        467,
+        442,
+        454
+      ],
+      "wins": 4,
+      "ci95_pct": [
+        -0.1536979188424075,
+        2.0525331983125845
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": 0.9274745750646505
+    },
+    "filtered_warm-base": {
+      "changed_days": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wins": 0,
+      "ci95_pct": [
+        0.0,
+        0.0
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": 0.0
+    },
+    "filtered_cold-base": {
+      "changed_days": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "wins": 0,
+      "ci95_pct": [
+        0.0,
+        0.0
+      ],
+      "passed": false,
+      "annual_mean_delta_pct": 0.0
+    }
+  },
+  "accepted": false,
+  "trials": {
+    "cold": 300,
+    "warm": 171,
+    "matched": 171,
+    "matched_extra": 96,
+    "audit": 16
+  },
+  "useful": false,
+  "folds": [
+    {
+      "year": 2015,
+      "train_first": 1323723600,
+      "audit_first": 1401307200,
+      "audit_last": 1418418000,
+      "test_first": 1420232400,
+      "test_last": 1483131600,
+      "n_test": 504,
+      "rounds": [
+        {
+          "end": 252,
+          "last": 1355346000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0251,
+                "half_life_bars": 1.6,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.329
+          },
+          "warm": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0251,
+                "half_life_bars": 1.6,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.329
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0251,
+                "half_life_bars": 1.6,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.329
+          },
+          "extra_trials": 0
+        },
+        {
+          "end": 378,
+          "last": 1371240000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [
+              {
+                "id": "ofi_momentum",
+                "name_cn": "订单流净失衡动量 (OFI Z20)",
+                "formula": "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+                "weight": 0.547,
+                "sign": -1.0,
+                "psi_median": 0.0459,
+                "half_life_bars": 1.62,
+                "regime_slot": "trend"
+              },
+              {
+                "id": "volume_recency_5",
+                "name_cn": "成交量近期度 (sig_0522 泛化)",
+                "formula": "ts_recency(volume, 5) - 2.0",
+                "weight": 0.453,
+                "sign": 1.0,
+                "psi_median": 0.0389,
+                "half_life_bars": 1.07,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.258
+          },
+          "warm": {
+            "generation": 2,
+            "trials": 9,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.019,
+                "half_life_bars": 1.57,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.311
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 9,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [
+              {
+                "id": "ofi_momentum",
+                "name_cn": "订单流净失衡动量 (OFI Z20)",
+                "formula": "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+                "weight": 0.548,
+                "sign": -1.0,
+                "psi_median": 0.0459,
+                "half_life_bars": 1.62,
+                "regime_slot": "trend"
+              },
+              {
+                "id": "volume_recency_5",
+                "name_cn": "成交量近期度 (sig_0522 泛化)",
+                "formula": "ts_recency(volume, 5) - 2.0",
+                "weight": 0.452,
+                "sign": 1.0,
+                "psi_median": 0.0389,
+                "half_life_bars": 1.07,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.258
+          },
+          "extra_trials": 9
+        },
+        {
+          "end": 504,
+          "last": 1386882000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "amihud_reversal",
+                "name_cn": "低流动性冲击反转",
+                "formula": "-ts_zscore(ret_5 * (1.0 + abs(amihud_illiq)), 20)",
+                "weight": 0.485,
+                "sign": 1.0,
+                "psi_median": 0.0976,
+                "half_life_bars": 1.66,
+                "regime_slot": "defensive"
+              },
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 0.515,
+                "sign": 1.0,
+                "psi_median": 0.0099,
+                "half_life_bars": 1.59,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.312
+          },
+          "warm": {
+            "generation": 3,
+            "trials": 6,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0099,
+                "half_life_bars": 1.59,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.334
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 6,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 6
+        },
+        {
+          "end": 604,
+          "last": 1399579200,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0076,
+                "half_life_bars": 1.62,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.348
+          },
+          "warm": {
+            "generation": 4,
+            "trials": 2,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "autopsy_volume_recency_friction_g1",
+                "name_cn": "法医修复·成交量近期度 (sig_0522 泛",
+                "formula": "cs_zscore(ts_ema(ts_recency(volume, 5) - 2.0, 6))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0076,
+                "half_life_bars": 1.62,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.334
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 2,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 2
+        }
+      ],
+      "audits": {
+        "cold": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 2,
+          "decisions": {
+            "autopsy_volume_recency_friction_g1": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.7324952928576711,
+                "stress_delta_pct": -0.6898857526445812,
+                "drawdown_delta_pct": 0.15820167735635104,
+                "sharpe_delta": -0.45293416224390187,
+                "p_value": 0.83150863,
+                "changed_days": 130
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.7324952928576711,
+                "stress_delta_pct": -0.6898857526445812,
+                "drawdown_delta_pct": 0.15820167735635104,
+                "sharpe_delta": -0.45293416224390187,
+                "p_value": 0.83150863,
+                "changed_days": 130
+              }
+            }
+          },
+          "alpha": 0.01
+        },
+        "warm": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 2,
+          "decisions": {
+            "autopsy_volume_recency_friction_g1": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.7608860730716094,
+                "stress_delta_pct": -0.7152374656411942,
+                "drawdown_delta_pct": 0.16043610915320583,
+                "sharpe_delta": -0.4694618141126549,
+                "p_value": 0.84255065,
+                "changed_days": 130
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.7608860730716094,
+                "stress_delta_pct": -0.7152374656411942,
+                "drawdown_delta_pct": 0.16043610915320583,
+                "sharpe_delta": -0.4694618141126549,
+                "p_value": 0.84255065,
+                "changed_days": 130
+              }
+            }
+          },
+          "alpha": 0.01
+        }
+      },
+      "metrics": {
+        "base": {
+          "sharpe": -0.38672343255104713,
+          "return_pct": -2.9117051039155295,
+          "drawdown_pct": 7.338545195001778
+        },
+        "cold": {
+          "sharpe": -0.39100669152116596,
+          "return_pct": -2.5272661736026936,
+          "drawdown_pct": 4.91756901982815
+        },
+        "filtered_cold": {
+          "sharpe": -0.38672343255104713,
+          "return_pct": -2.9117051039155295,
+          "drawdown_pct": 7.338545195001778
+        },
+        "warm": {
+          "sharpe": -0.38516909734701843,
+          "return_pct": -2.48288290080656,
+          "drawdown_pct": 4.982101836041397
+        },
+        "filtered_warm": {
+          "sharpe": -0.38672343255104713,
+          "return_pct": -2.9117051039155295,
+          "drawdown_pct": 7.338545195001778
+        },
+        "matched": {
+          "sharpe": -0.38672343255104713,
+          "return_pct": -2.9117051039155295,
+          "drawdown_pct": 7.338545195001778
+        },
+        "equal": {
+          "sharpe": 0.5034065769793176,
+          "return_pct": 11.02215561268547,
+          "drawdown_pct": 11.389618166129234
+        },
+        "SPY": {
+          "sharpe": 0.5136408169272876,
+          "return_pct": 13.464376150283396,
+          "drawdown_pct": 13.006096436360837
+        }
+      },
+      "injected": {
+        "base": [],
+        "cold": [
+          "autopsy_volume_recency_friction_g1"
+        ],
+        "filtered_cold": [],
+        "warm": [
+          "autopsy_volume_recency_friction_g1"
+        ],
+        "filtered_warm": [],
+        "matched": []
+      },
+      "paths_sha256": {
+        "base": "7224b292a51dcaa55432dc06fe3ace087a51728b2b93c295e4479ac68c57e32e",
+        "cold": "028032da4b134044db64b6a5c5d8bd5038d84ef0f72172a5f8d2ab6c30126a62",
+        "filtered_cold": "7224b292a51dcaa55432dc06fe3ace087a51728b2b93c295e4479ac68c57e32e",
+        "warm": "ebef2fc7209af479c28044bdb272eb99740d9817300b57c46086afa67dad16f5",
+        "filtered_warm": "7224b292a51dcaa55432dc06fe3ace087a51728b2b93c295e4479ac68c57e32e",
+        "matched": "7224b292a51dcaa55432dc06fe3ace087a51728b2b93c295e4479ac68c57e32e",
+        "equal": "d2317604624e50eced82c08c8a14d277f483f2b116d637202c33cdb2287b0b23",
+        "SPY": "80b39fe8d3ebdaa80f16d99c2d3e5f10ce99d487c419982c7290f35eb20101df"
+      }
+    },
+    {
+      "year": 2017,
+      "train_first": 1386968400,
+      "audit_first": 1464292800,
+      "audit_last": 1481662800,
+      "test_first": 1483477200,
+      "test_last": 1546290000,
+      "n_test": 502,
+      "rounds": [
+        {
+          "end": 252,
+          "last": 1418418000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [
+              {
+                "id": "autopsy_recency_weight_regime_i_g1",
+                "name_cn": "法医修复·近期度加权真趋势动量 (CTA)",
+                "formula": "(1.0 - kaufman_er(close, 16)) * (clip((ts_ret(close, 16) / (rv_14 + 0.0005)) * (0.5 + 0.25 * ts_recency(volume, 8)), -4.0, 4.0))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.1735,
+                "half_life_bars": 5.2,
+                "regime_slot": "trend"
+              }
+            ],
+            "blend": 0.285
+          },
+          "warm": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [
+              {
+                "id": "autopsy_recency_weight_regime_i_g1",
+                "name_cn": "法医修复·近期度加权真趋势动量 (CTA)",
+                "formula": "(1.0 - kaufman_er(close, 16)) * (clip((ts_ret(close, 16) / (rv_14 + 0.0005)) * (0.5 + 0.25 * ts_recency(volume, 8)), -4.0, 4.0))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.1735,
+                "half_life_bars": 5.2,
+                "regime_slot": "trend"
+              }
+            ],
+            "blend": 0.285
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [
+              {
+                "id": "autopsy_recency_weight_regime_i_g1",
+                "name_cn": "法医修复·近期度加权真趋势动量 (CTA)",
+                "formula": "(1.0 - kaufman_er(close, 16)) * (clip((ts_ret(close, 16) / (rv_14 + 0.0005)) * (0.5 + 0.25 * ts_recency(volume, 8)), -4.0, 4.0))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.1735,
+                "half_life_bars": 5.2,
+                "regime_slot": "trend"
+              }
+            ],
+            "blend": 0.285
+          },
+          "extra_trials": 0
+        },
+        {
+          "end": 378,
+          "last": 1434484800,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "volume_recency_5",
+                "name_cn": "成交量近期度 (sig_0522 泛化)",
+                "formula": "ts_recency(volume, 5) - 2.0",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.0275,
+                "half_life_bars": 1.11,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.227
+          },
+          "warm": {
+            "generation": 2,
+            "trials": 9,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 9,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "volume_recency_5",
+                "name_cn": "成交量近期度 (sig_0522 泛化)",
+                "formula": "ts_recency(volume, 5) - 2.0",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.0275,
+                "half_life_bars": 1.11,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.227
+          },
+          "extra_trials": 9
+        },
+        {
+          "end": 504,
+          "last": 1450126800,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "warm": {
+            "generation": 3,
+            "trials": 8,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 8,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 8
+        },
+        {
+          "end": 604,
+          "last": 1462824000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "entropy_compression",
+                "name_cn": "收益香农熵压缩反转",
+                "formula": "-ts_zscore(np_entropy, 20)",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0678,
+                "half_life_bars": 2.71,
+                "regime_slot": "defensive"
+              }
+            ],
+            "blend": 0.287
+          },
+          "warm": {
+            "generation": 4,
+            "trials": 8,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 8,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "entropy_compression",
+                "name_cn": "收益香农熵压缩反转",
+                "formula": "-ts_zscore(np_entropy, 20)",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.0678,
+                "half_life_bars": 2.71,
+                "regime_slot": "defensive"
+              }
+            ],
+            "blend": 0.287
+          },
+          "extra_trials": 8
+        }
+      ],
+      "audits": {
+        "cold": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 2,
+          "decisions": {
+            "entropy_compression": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.17017158181579228,
+                "stress_delta_pct": -0.12191137890791293,
+                "drawdown_delta_pct": -0.4709562296221437,
+                "sharpe_delta": -0.24199136804642674,
+                "p_value": 0.5973821,
+                "changed_days": 112
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.17017158181579228,
+                "stress_delta_pct": -0.12191137890791293,
+                "drawdown_delta_pct": -0.4709562296221437,
+                "sharpe_delta": -0.24199136804642674,
+                "p_value": 0.5973821,
+                "changed_days": 112
+              }
+            }
+          },
+          "alpha": 0.01
+        },
+        "warm": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 0,
+          "decisions": {},
+          "alpha": 0.025
+        }
+      },
+      "metrics": {
+        "base": {
+          "sharpe": 1.231009410073447,
+          "return_pct": 7.494909640142677,
+          "drawdown_pct": 1.8711946042404448
+        },
+        "cold": {
+          "sharpe": 1.1765253278427805,
+          "return_pct": 5.873314999791335,
+          "drawdown_pct": 1.831514439721993
+        },
+        "filtered_cold": {
+          "sharpe": 1.231009410073447,
+          "return_pct": 7.494909640142677,
+          "drawdown_pct": 1.8711946042404448
+        },
+        "warm": {
+          "sharpe": 1.231009410073447,
+          "return_pct": 7.494909640142677,
+          "drawdown_pct": 1.8711946042404448
+        },
+        "filtered_warm": {
+          "sharpe": 1.231009410073447,
+          "return_pct": 7.494909640142677,
+          "drawdown_pct": 1.8711946042404448
+        },
+        "matched": {
+          "sharpe": 1.1765253278427805,
+          "return_pct": 5.873314999791335,
+          "drawdown_pct": 1.831514439721993
+        },
+        "equal": {
+          "sharpe": 0.600254080062736,
+          "return_pct": 12.480585239366725,
+          "drawdown_pct": 16.79485869838856
+        },
+        "SPY": {
+          "sharpe": 0.6157665187325047,
+          "return_pct": 15.27270322417198,
+          "drawdown_pct": 19.338780026848013
+        }
+      },
+      "injected": {
+        "base": [],
+        "cold": [
+          "entropy_compression"
+        ],
+        "filtered_cold": [],
+        "warm": [],
+        "filtered_warm": [],
+        "matched": [
+          "entropy_compression"
+        ]
+      },
+      "paths_sha256": {
+        "base": "2def6f369c0082da9571f97302edf02e75b8420496cebb7c53eefc574a9887a1",
+        "cold": "8537a70da2384200c5fc77ab0f4bf52d1405593c4b21281c92d42626e598b1f2",
+        "filtered_cold": "2def6f369c0082da9571f97302edf02e75b8420496cebb7c53eefc574a9887a1",
+        "warm": "2def6f369c0082da9571f97302edf02e75b8420496cebb7c53eefc574a9887a1",
+        "filtered_warm": "2def6f369c0082da9571f97302edf02e75b8420496cebb7c53eefc574a9887a1",
+        "matched": "8537a70da2384200c5fc77ab0f4bf52d1405593c4b21281c92d42626e598b1f2",
+        "equal": "0ecedaa464082c6833c2ee8c1d2d9fd08de97cf758f686c22f23731646144741",
+        "SPY": "afcf0b9b64ba4d4bdface1607bdf38bd625453dd187d74749dbe2d3d0bc516ea"
+      }
+    },
+    {
+      "year": 2019,
+      "train_first": 1449867600,
+      "audit_first": 1527192000,
+      "audit_last": 1544648400,
+      "test_first": 1546462800,
+      "test_last": 1609448400,
+      "n_test": 505,
+      "rounds": [
+        {
+          "end": 252,
+          "last": 1481317200,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_up",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "warm": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_up",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_up",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 0
+        },
+        {
+          "end": 378,
+          "last": 1497384000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "autopsy_recency_igniti_friction_g1",
+                "name_cn": "法医修复·量价近期度共振启动 (Ignitio",
+                "formula": "cs_zscore(ts_ema(ts_zscore(sign(ret_5) * (ts_recency(volume, 5) - 2.0) * (ts_recency(abs(ret_1), 5) - 1.5), 24), 7))",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.02,
+                "half_life_bars": 2.84,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.312
+          },
+          "warm": {
+            "generation": 2,
+            "trials": 9,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 9,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 9
+        },
+        {
+          "end": 504,
+          "last": 1513026000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "amihud_reversal",
+                "name_cn": "低流动性冲击反转",
+                "formula": "-ts_zscore(ret_5 * (1.0 + abs(amihud_illiq)), 20)",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.0449,
+                "half_life_bars": 1.91,
+                "regime_slot": "defensive"
+              }
+            ],
+            "blend": 0.254
+          },
+          "warm": {
+            "generation": 3,
+            "trials": 6,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 6,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 6
+        },
+        {
+          "end": 604,
+          "last": 1525723200,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [
+              {
+                "id": "amihud_reversal",
+                "name_cn": "低流动性冲击反转",
+                "formula": "-ts_zscore(ret_5 * (1.0 + abs(amihud_illiq)), 20)",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.0309,
+                "half_life_bars": 1.91,
+                "regime_slot": "defensive"
+              }
+            ],
+            "blend": 0.196
+          },
+          "warm": {
+            "generation": 4,
+            "trials": 3,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 3,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 3
+        }
+      ],
+      "audits": {
+        "cold": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 2,
+          "decisions": {
+            "amihud_reversal": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.08623240593994552,
+                "stress_delta_pct": -0.057125316972161944,
+                "drawdown_delta_pct": 0.07399120760048783,
+                "sharpe_delta": -0.043037133418497714,
+                "p_value": 0.54562491,
+                "changed_days": 90
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.08623240593994552,
+                "stress_delta_pct": -0.057125316972161944,
+                "drawdown_delta_pct": 0.07399120760048783,
+                "sharpe_delta": -0.043037133418497714,
+                "p_value": 0.54562491,
+                "changed_days": 90
+              }
+            }
+          },
+          "alpha": 0.01
+        },
+        "warm": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 0,
+          "decisions": {},
+          "alpha": 0.025
+        }
+      },
+      "metrics": {
+        "base": {
+          "sharpe": 0.937366356969342,
+          "return_pct": 8.097389273108412,
+          "drawdown_pct": 3.0847609581513447
+        },
+        "cold": {
+          "sharpe": 0.6077446609008705,
+          "return_pct": 4.406376854516658,
+          "drawdown_pct": 2.882746735500785
+        },
+        "filtered_cold": {
+          "sharpe": 0.937366356969342,
+          "return_pct": 8.097389273108412,
+          "drawdown_pct": 3.0847609581513447
+        },
+        "warm": {
+          "sharpe": 0.937366356969342,
+          "return_pct": 8.097389273108412,
+          "drawdown_pct": 3.0847609581513447
+        },
+        "filtered_warm": {
+          "sharpe": 0.937366356969342,
+          "return_pct": 8.097389273108412,
+          "drawdown_pct": 3.0847609581513447
+        },
+        "matched": {
+          "sharpe": 0.937366356969342,
+          "return_pct": 8.097389273108412,
+          "drawdown_pct": 3.0847609581513447
+        },
+        "equal": {
+          "sharpe": 1.0117157292139467,
+          "return_pct": 47.40658991233282,
+          "drawdown_pct": 30.30694111341322
+        },
+        "SPY": {
+          "sharpe": 0.99694615661169,
+          "return_pct": 55.170368572901474,
+          "drawdown_pct": 33.69981365621448
+        }
+      },
+      "injected": {
+        "base": [],
+        "cold": [
+          "amihud_reversal"
+        ],
+        "filtered_cold": [],
+        "warm": [],
+        "filtered_warm": [],
+        "matched": []
+      },
+      "paths_sha256": {
+        "base": "a602f59378a9d033e673551ae247df979cb133a74f01f50d963b415a825dbd82",
+        "cold": "c930e5ba61ae87c1863d70247733e82ee3f5d44e6a51e42a927dfa245098a69e",
+        "filtered_cold": "a602f59378a9d033e673551ae247df979cb133a74f01f50d963b415a825dbd82",
+        "warm": "a602f59378a9d033e673551ae247df979cb133a74f01f50d963b415a825dbd82",
+        "filtered_warm": "a602f59378a9d033e673551ae247df979cb133a74f01f50d963b415a825dbd82",
+        "matched": "a602f59378a9d033e673551ae247df979cb133a74f01f50d963b415a825dbd82",
+        "equal": "306b62b47fe2bbb02ea3887ce175eb0a9f646931d8d71a9bac78d8f3aabae141",
+        "SPY": "1b9387b9a2e67df702e3b736e207ace7b245b2625afd72c463a72babe7789a2d"
+      }
+    },
+    {
+      "year": 2021,
+      "train_first": 1513198800,
+      "audit_first": 1590696000,
+      "audit_last": 1607979600,
+      "test_first": 1609794000,
+      "test_last": 1672434000,
+      "n_test": 503,
+      "rounds": [
+        {
+          "end": 252,
+          "last": 1544734800,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "warm": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 0
+        },
+        {
+          "end": 378,
+          "last": 1560801600,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_up",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "volume_recency_5",
+                "name_cn": "成交量近期度 (sig_0522 泛化)",
+                "formula": "ts_recency(volume, 5) - 2.0",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.032,
+                "half_life_bars": 1.25,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.249
+          },
+          "warm": {
+            "generation": 2,
+            "trials": 11,
+            "regime": "trend_up",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "volume_recency_5",
+                "name_cn": "成交量近期度 (sig_0522 泛化)",
+                "formula": "ts_recency(volume, 5) - 2.0",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.032,
+                "half_life_bars": 1.25,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.244
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 11,
+            "regime": "trend_up",
+            "scale": 0.45,
+            "factors": [
+              {
+                "id": "volume_recency_5",
+                "name_cn": "成交量近期度 (sig_0522 泛化)",
+                "formula": "ts_recency(volume, 5) - 2.0",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.032,
+                "half_life_bars": 1.25,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.249
+          },
+          "extra_trials": 11
+        },
+        {
+          "end": 504,
+          "last": 1576270800,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "warm": {
+            "generation": 3,
+            "trials": 8,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 8,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 8
+        },
+        {
+          "end": 604,
+          "last": 1588968000,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [
+              {
+                "id": "ofi_momentum",
+                "name_cn": "订单流净失衡动量 (OFI Z20)",
+                "formula": "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+                "weight": 0.474,
+                "sign": -1.0,
+                "psi_median": 0.021,
+                "half_life_bars": 1.68,
+                "regime_slot": "trend"
+              },
+              {
+                "id": "price_recency_5",
+                "name_cn": "价格波动近期度 (sig_0525 泛化)",
+                "formula": "ts_recency(abs(ret_1), 5) - 2.0",
+                "weight": 0.526,
+                "sign": -1.0,
+                "psi_median": 0.0182,
+                "half_life_bars": 0.84,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.179
+          },
+          "warm": {
+            "generation": 4,
+            "trials": 3,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [
+              {
+                "id": "price_recency_5",
+                "name_cn": "价格波动近期度 (sig_0525 泛化)",
+                "formula": "ts_recency(abs(ret_1), 5) - 2.0",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.0182,
+                "half_life_bars": 0.84,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.197
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 3,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [
+              {
+                "id": "ofi_momentum",
+                "name_cn": "订单流净失衡动量 (OFI Z20)",
+                "formula": "ts_zscore(ts_ema(orderflow_imbalance, 6), 20)",
+                "weight": 1.0,
+                "sign": -1.0,
+                "psi_median": 0.021,
+                "half_life_bars": 1.68,
+                "regime_slot": "trend"
+              }
+            ],
+            "blend": 0.166
+          },
+          "extra_trials": 3
+        }
+      ],
+      "audits": {
+        "cold": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 4,
+          "decisions": {
+            "ofi_momentum": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -1.0447372570657754,
+                "stress_delta_pct": -0.9747950688564933,
+                "drawdown_delta_pct": 1.130568963385647,
+                "sharpe_delta": -0.2773607011467225,
+                "p_value": 0.85539862,
+                "changed_days": 136
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -1.1448395697511993,
+                "stress_delta_pct": -1.0193965152885953,
+                "drawdown_delta_pct": 0.7395050830761529,
+                "sharpe_delta": -0.2977370104520694,
+                "p_value": 0.85956745,
+                "changed_days": 135
+              }
+            },
+            "price_recency_5": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "risk",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.2604707636713499,
+                "stress_delta_pct": -0.20993914344140663,
+                "drawdown_delta_pct": 0.1120044748209259,
+                "sharpe_delta": -0.050644452167515785,
+                "p_value": 0.64924868,
+                "changed_days": 136
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "net",
+                  "stress",
+                  "sharpe",
+                  "significance"
+                ],
+                "net_delta_pct": -0.3605730763567738,
+                "stress_delta_pct": -0.2545405898735087,
+                "drawdown_delta_pct": -0.2790594054885682,
+                "sharpe_delta": -0.07102076147286268,
+                "p_value": 0.66032759,
+                "changed_days": 135
+              }
+            }
+          },
+          "alpha": 0.00625
+        },
+        "warm": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 2,
+          "decisions": {
+            "price_recency_5": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "risk",
+                  "significance"
+                ],
+                "net_delta_pct": 1.2556436800489124,
+                "stress_delta_pct": 1.3636009373836133,
+                "drawdown_delta_pct": 0.5277095628123507,
+                "sharpe_delta": 0.32748372816949534,
+                "p_value": 0.30255572,
+                "changed_days": 136
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "risk",
+                  "significance"
+                ],
+                "net_delta_pct": 1.2556436800489124,
+                "stress_delta_pct": 1.3636009373836133,
+                "drawdown_delta_pct": 0.5277095628123507,
+                "sharpe_delta": 0.32748372816949534,
+                "p_value": 0.30255572,
+                "changed_days": 136
+              }
+            }
+          },
+          "alpha": 0.01
+        }
+      },
+      "metrics": {
+        "base": {
+          "sharpe": -0.38618740622513553,
+          "return_pct": -4.620290436380847,
+          "drawdown_pct": 6.051866123291061
+        },
+        "cold": {
+          "sharpe": -0.6550473800823446,
+          "return_pct": -6.343713637705751,
+          "drawdown_pct": 7.187930455415237
+        },
+        "filtered_cold": {
+          "sharpe": -0.38618740622513553,
+          "return_pct": -4.620290436380847,
+          "drawdown_pct": 6.051866123291061
+        },
+        "warm": {
+          "sharpe": -0.9072603037055104,
+          "return_pct": -8.720355086466258,
+          "drawdown_pct": 8.818754314748567
+        },
+        "filtered_warm": {
+          "sharpe": -0.38618740622513553,
+          "return_pct": -4.620290436380847,
+          "drawdown_pct": 6.051866123291061
+        },
+        "matched": {
+          "sharpe": -0.33971029415402637,
+          "return_pct": -3.5564003211604023,
+          "drawdown_pct": 6.6916607144335565
+        },
+        "equal": {
+          "sharpe": 0.47844129718200107,
+          "return_pct": 13.811936467770813,
+          "drawdown_pct": 17.90020733393447
+        },
+        "SPY": {
+          "sharpe": 0.26674123592654875,
+          "return_pct": 6.80301615606127,
+          "drawdown_pct": 24.497244199287938
+        }
+      },
+      "injected": {
+        "base": [],
+        "cold": [
+          "ofi_momentum",
+          "price_recency_5"
+        ],
+        "filtered_cold": [],
+        "warm": [
+          "price_recency_5"
+        ],
+        "filtered_warm": [],
+        "matched": [
+          "ofi_momentum"
+        ]
+      },
+      "paths_sha256": {
+        "base": "9d5f036e24347e35114bb5f4521bb3aab5ba615d837534b9da2c34a9b1726bce",
+        "cold": "a39af16f6f30d08d477881bdc0df0deb6ee2fd0669a3ae59fd995fce1151713e",
+        "filtered_cold": "9d5f036e24347e35114bb5f4521bb3aab5ba615d837534b9da2c34a9b1726bce",
+        "warm": "91c6514f16cb554e993c83d494d1576bab7743683bc63e99bd469437f9bc2b3e",
+        "filtered_warm": "9d5f036e24347e35114bb5f4521bb3aab5ba615d837534b9da2c34a9b1726bce",
+        "matched": "8421cbb5eb275f7bcb8fef1b3dc2bbce4c87f2acb7862cb8cc0506b4379e7a2c",
+        "equal": "d123bfe1407301f24b4da3279dd2afc269949c7d96f8db9b7f19bb76331e11b7",
+        "SPY": "527150576d5135976d3e8887ccdf13ce3451302792037a36c5b623caa3c2b8e2"
+      }
+    },
+    {
+      "year": 2023,
+      "train_first": 1576270800,
+      "audit_first": 1653508800,
+      "audit_last": 1670965200,
+      "test_first": 1672779600,
+      "test_last": 1735678800,
+      "n_test": 502,
+      "rounds": [
+        {
+          "end": 252,
+          "last": 1607720400,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "warm": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 0
+        },
+        {
+          "end": 378,
+          "last": 1623787200,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "warm": {
+            "generation": 2,
+            "trials": 5,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 5,
+            "regime": "range",
+            "scale": 0.45,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 5
+        },
+        {
+          "end": 504,
+          "last": 1639429200,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [],
+            "blend": 0.0
+          },
+          "warm": {
+            "generation": 3,
+            "trials": 5,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 5,
+            "regime": "trend_down",
+            "scale": 0.35,
+            "factors": [],
+            "blend": 0.0
+          },
+          "extra_trials": 5
+        },
+        {
+          "end": 604,
+          "last": 1651867200,
+          "cold": {
+            "generation": 1,
+            "trials": 15,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [
+              {
+                "id": "trade_count_surge",
+                "name_cn": "成交笔数对数脉冲 (Trade Surge)",
+                "formula": "ts_zscore(s_log1p(trade_count), 20)",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.1012,
+                "half_life_bars": 1.29,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.125
+          },
+          "warm": {
+            "generation": 4,
+            "trials": 4,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [],
+            "blend": 0.0
+          },
+          "matched": {
+            "generation": 1,
+            "trials": 4,
+            "regime": "high_vol",
+            "scale": 0.25,
+            "factors": [
+              {
+                "id": "trade_count_surge",
+                "name_cn": "成交笔数对数脉冲 (Trade Surge)",
+                "formula": "ts_zscore(s_log1p(trade_count), 20)",
+                "weight": 1.0,
+                "sign": 1.0,
+                "psi_median": 0.1012,
+                "half_life_bars": 1.29,
+                "regime_slot": "universal"
+              }
+            ],
+            "blend": 0.125
+          },
+          "extra_trials": 4
+        }
+      ],
+      "audits": {
+        "cold": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 2,
+          "decisions": {
+            "trade_count_surge": {
+              "alone": {
+                "passed": false,
+                "failed": [
+                  "significance"
+                ],
+                "net_delta_pct": 0.8447060020476682,
+                "stress_delta_pct": 0.9876357081415765,
+                "drawdown_delta_pct": -1.1248704939022076,
+                "sharpe_delta": 0.15421194288235662,
+                "p_value": 0.20118136,
+                "changed_days": 128
+              },
+              "marginal": {
+                "passed": false,
+                "failed": [
+                  "significance"
+                ],
+                "net_delta_pct": 0.8447060020476682,
+                "stress_delta_pct": 0.9876357081415765,
+                "drawdown_delta_pct": -1.1248704939022076,
+                "sharpe_delta": 0.15421194288235662,
+                "p_value": 0.20118136,
+                "changed_days": 128
+              }
+            }
+          },
+          "alpha": 0.01
+        },
+        "warm": {
+          "status": "baseline",
+          "kept": [],
+          "blend": 0.0,
+          "trials": 0,
+          "decisions": {},
+          "alpha": 0.025
+        }
+      },
+      "metrics": {
+        "base": {
+          "sharpe": 1.2986637342447729,
+          "return_pct": 12.145391035149533,
+          "drawdown_pct": 4.055924622211338
+        },
+        "cold": {
+          "sharpe": 1.0467602702511933,
+          "return_pct": 9.245847933772566,
+          "drawdown_pct": 4.352406410237508
+        },
+        "filtered_cold": {
+          "sharpe": 1.2986637342447729,
+          "return_pct": 12.145391035149533,
+          "drawdown_pct": 4.055924622211338
+        },
+        "warm": {
+          "sharpe": 1.2986637342447729,
+          "return_pct": 12.145391035149533,
+          "drawdown_pct": 4.055924622211338
+        },
+        "filtered_warm": {
+          "sharpe": 1.2986637342447729,
+          "return_pct": 12.145391035149533,
+          "drawdown_pct": 4.055924622211338
+        },
+        "matched": {
+          "sharpe": 1.0467602702511933,
+          "return_pct": 9.245847933772566,
+          "drawdown_pct": 4.352406410237508
+        },
+        "equal": {
+          "sharpe": 1.4870617475185048,
+          "return_pct": 37.20884570538851,
+          "drawdown_pct": 10.139019707903586
+        },
+        "SPY": {
+          "sharpe": 1.8643567119967057,
+          "return_pct": 58.25823020308152,
+          "drawdown_pct": 9.970451690741179
+        }
+      },
+      "injected": {
+        "base": [],
+        "cold": [
+          "trade_count_surge"
+        ],
+        "filtered_cold": [],
+        "warm": [],
+        "filtered_warm": [],
+        "matched": [
+          "trade_count_surge"
+        ]
+      },
+      "paths_sha256": {
+        "base": "bcec38f8925c9f734770ff0e48a5e7f3e96068303a62cb3533156a345e57c8e3",
+        "cold": "b1926f5b046144327282880d67cca49d5f2e686fcb0c22b466d6b8143f70a4a4",
+        "filtered_cold": "bcec38f8925c9f734770ff0e48a5e7f3e96068303a62cb3533156a345e57c8e3",
+        "warm": "bcec38f8925c9f734770ff0e48a5e7f3e96068303a62cb3533156a345e57c8e3",
+        "filtered_warm": "bcec38f8925c9f734770ff0e48a5e7f3e96068303a62cb3533156a345e57c8e3",
+        "matched": "b1926f5b046144327282880d67cca49d5f2e686fcb0c22b466d6b8143f70a4a4",
+        "equal": "f8d1b45bed42b77de451727e45fad5bcf607034f1575153b350fd718dc045c36",
+        "SPY": "547ff6af9c5cd2e1a3d8fa4c8ee95bf2728c183103c0965223f6106eb6537823"
+      }
+    }
+  ],
+  "symbols": [
+    "SPY",
+    "QQQ",
+    "DIA",
+    "IWM",
+    "XLK",
+    "XLE",
+    "XLY",
+    "XLU",
+    "XLI",
+    "XLP",
+    "XLV",
+    "XLF",
+    "XLB",
+    "GLD",
+    "TLT"
+  ],
+  "n_test": 2516,
+  "panel_sha256": "9390252bc7d58dbeb760c59bc9f543f478b22de4b62a39a5afa765cd505756a5",
+  "registry_sha256": "fa10a2a2babd331eab052be66fc422bf25649f76e7acf147c2519f716afa4aa1"
+}

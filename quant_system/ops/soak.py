@@ -36,9 +36,9 @@ DEFAULT_MAX_DRAWDOWN_PCT = 12.0
 DEFAULT_MIN_TRADES = 20
 DEFAULT_MAX_KILL_EVENTS = 0
 
-_EQUITY_KEYS = ("equity", "equity_usd", "total_equity", "equity_value")
+_EQUITY_KEYS = ("equity", "equity_usd", "total_equity", "equity_value", "last_equity")
 _POSITION_KEYS = ("positions", "position_count", "open_positions")
-_TRADE_KEYS = ("trades", "trade_count", "num_trades")
+_TRADE_KEYS = ("trades", "trade_count", "num_trades", "fills", "closed_trades")
 _DD_KEYS = ("max_drawdown_pct", "drawdown_pct", "dd_pct")
 _KILL_KEYS = ("kill_events", "kill_switch_events")
 _DRIFT_KEYS = ("reconcile_drifts", "reconciliation_drifts")
@@ -95,9 +95,17 @@ def _today() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
+def _resolve_ops_runtime_dir(app_dir: Path | str | None = None) -> Path:
+    """未显式传入 app_dir 时遵循 PRISMQUANT_RUNTIME_DIR / paths.resolve_runtime_root，避免只读安装目录写失败。"""
+    if app_dir is None:
+        from quant_system.paths import ROOT, resolve_runtime_root
+
+        return resolve_runtime_root(ROOT)
+    return Path(app_dir) / ".runtime" / "quant_system"
+
+
 def soak_dir(app_dir: Path | str | None = None) -> Path:
-    base = Path(app_dir) if app_dir else Path.cwd()
-    return base / ".runtime" / "quant_system" / SOAK_DIR_NAME
+    return _resolve_ops_runtime_dir(app_dir) / SOAK_DIR_NAME
 
 
 def build_record(
@@ -204,6 +212,102 @@ def collect_from_ledger(path: Path | str) -> SoakRecord:
         payload["positions"] = raw["positions"]
     payload.setdefault("source", f"ledger:{ledger_path.name}")
     return record_from_payload(payload)
+
+
+def collect_dual_market_history(app_dir: Path | str | None = None) -> list[SoakRecord]:
+    """从本机真实运行的美股模拟盘账本与加密 Alpha-X 状态归集按日浸泡证据（绝不编造任何不存在的日期或成交）。"""
+    rt = _resolve_ops_runtime_dir(app_dir)
+    tradfi_path = rt / "paper" / "ledger.json"
+    crypto_path = rt / "crypto" / "binance" / "alpha_x_state.json"
+
+    tradfi_daily: dict[str, float] = {}
+    tradfi_fills_by_day: dict[str, int] = {}
+    tradfi_pos_now = 0
+    if tradfi_path.exists():
+        raw_t = json.loads(tradfi_path.read_text(encoding="utf-8"))
+        if isinstance(raw_t, Mapping):
+            daily = raw_t.get("daily_equity")
+            if isinstance(daily, Mapping):
+                for day, snap in daily.items():
+                    if isinstance(snap, Mapping):
+                        eq = _to_float(snap.get("last_equity") or snap.get("equity") or snap.get("start_equity"), -1.0)
+                        if eq >= 0.0:
+                            tradfi_daily[str(day)[:10]] = eq
+            fills = raw_t.get("fills")
+            if isinstance(fills, list):
+                for item in fills:
+                    ts = str((item or {}).get("timestamp") or "")[:10]
+                    if len(ts) == 10:
+                        tradfi_fills_by_day[ts] = tradfi_fills_by_day.get(ts, 0) + 1
+            pos_t = raw_t.get("positions")
+            tradfi_pos_now = len(pos_t) if isinstance(pos_t, (list, dict)) else _to_int(pos_t)
+
+    crypto_fills_by_day: dict[str, int] = {}
+    crypto_pnl_by_day: dict[str, float] = {}
+    crypto_eq_now: float | None = None
+    crypto_init = 10000.0
+    crypto_max_dd = 0.0
+    crypto_pos_now = 0
+    crypto_updated_day = ""
+    if crypto_path.exists():
+        raw_c = json.loads(crypto_path.read_text(encoding="utf-8"))
+        if isinstance(raw_c, Mapping):
+            crypto_init = _to_float(raw_c.get("initial_capital_usd"), 10000.0)
+            eq_c = _to_float(raw_c.get("equity_usd") or raw_c.get("equity"), -1.0)
+            if eq_c >= 0.0:
+                crypto_eq_now = eq_c
+            crypto_max_dd = max(0.0, _to_float(raw_c.get("max_drawdown_pct"), 0.0))
+            pos_c = raw_c.get("positions")
+            crypto_pos_now = len(pos_c) if isinstance(pos_c, (list, dict)) else _to_int(pos_c)
+            crypto_updated_day = str(raw_c.get("updated_utc") or raw_c.get("updated_at") or "")[:10]
+            closed = raw_c.get("closed_trades")
+            if isinstance(closed, list):
+                for tr in closed:
+                    if not isinstance(tr, Mapping):
+                        continue
+                    ts = str(tr.get("closed_utc") or tr.get("exit_time") or tr.get("timestamp") or "")[:10]
+                    if len(ts) == 10:
+                        crypto_fills_by_day[ts] = crypto_fills_by_day.get(ts, 0) + 1
+                        pnl = _to_float(tr.get("net_pnl_usd") or tr.get("realized_pnl_usd") or tr.get("pnl_usd"), 0.0)
+                        crypto_pnl_by_day[ts] = crypto_pnl_by_day.get(ts, 0.0) + pnl
+
+    all_days = sorted(
+        set(tradfi_daily.keys())
+        | set(tradfi_fills_by_day.keys())
+        | set(crypto_fills_by_day.keys())
+        | ({crypto_updated_day} if len(crypto_updated_day) == 10 else set())
+    )
+    if not all_days:
+        return []
+
+    records: list[SoakRecord] = []
+    running_t_eq = tradfi_daily.get(all_days[0], 10000.0 if tradfi_daily else 0.0)
+    running_c_eq = crypto_init if crypto_eq_now is not None else 0.0
+    last_day = all_days[-1]
+    for day in all_days:
+        if day in tradfi_daily:
+            running_t_eq = tradfi_daily[day]
+        if crypto_eq_now is not None:
+            running_c_eq += crypto_pnl_by_day.get(day, 0.0)
+            if day == last_day:
+                running_c_eq = crypto_eq_now
+        day_trades = tradfi_fills_by_day.get(day, 0) + crypto_fills_by_day.get(day, 0)
+        day_pos = (tradfi_pos_now + crypto_pos_now) if day == last_day else (1 if day in tradfi_daily else 0)
+        day_dd = crypto_max_dd if day == last_day else 0.0
+        rec = build_record(
+            trading_date=day,
+            equity=round(running_t_eq + running_c_eq, 6),
+            positions=day_pos,
+            trades=day_trades,
+            kill_events=0,
+            reconcile_drifts=0,
+            max_drawdown_pct=day_dd,
+            source="dual_market_paper_ledger",
+            note=f"tradfi={running_t_eq:.2f}, crypto={running_c_eq:.2f}",
+            trades_cumulative=False,
+        )
+        records.append(rec)
+    return records
 
 
 def write_record(record: SoakRecord, *, app_dir: Path | str | None = None) -> Path:

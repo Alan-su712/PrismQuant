@@ -1,6 +1,30 @@
 # Contributing to PrismQuant / 贡献指南
 
-感谢你关注并参与 PrismQuant 的开发与研究！PrismQuant 是一个**本地优先、科研纪律严明、双域隔离**的开源量化终端，所有代码变更都必须守住 **零未来函数、8 语种零泄漏、风控默认 Fail-Closed** 三大底线。
+感谢你关注并参与 PrismQuant 的开发与研究！PrismQuant 是一个**本地优先、科研纪律严明、双制品同源**的开源量化终端，所有代码变更都必须守住 **零未来函数、8 语种零泄漏、风控默认 Fail-Closed** 三大底线。
+
+---
+
+## 0. 产品聚焦宪章：「二留、二冻、三砍」与双制品分发
+
+为避免项目沦为战线过长、质量失控的“全市场缝合怪”，PrismQuant 执行严格的范围聚焦纪律：
+
+### 「二留、二冻、三砍」反缝合怪宪章 (Product Focus Charter)
+- **二留（唯一深耕核心）**：
+  1. **预测市场 × Deribit 期权曲面定价猎手**（`quant_system/prediction/`）：基于 Polymarket CLOB L2 真实可执行盘口与 Deribit 隐含分布 / 去偏首达障碍定价，配合 V2 独立结算账本；
+  2. **AlphaForge (CADS) 跨模态因子进化与平行影子竞技场**（`quant_system/research_os/`）：因果面板横截面张量 AST、逐截面正交残差门、四维数学死因解剖修复、多折 Purged WF + CPCV PBO 反退化裁判。
+- **二冻（稳定冻结态，0 新特性扩张）**：
+  1. **美股 / 加密左轨 90 天冻结模拟盘**（`allweather_hrp_dual_mom` × `meta_carry_4h`）：仅做稳定性维护，严禁修改冻结策略逻辑；
+  2. **Web 看板（`:8770`）与 CLI（`pquant`）**：仅保持核心引擎 API 同步与缺陷修复，不再堆砌新前端花活。
+- **三砍（永久停止扩张，不接受此类功能 PR）**：
+  1. **不再扩充第 13 家券商或交易所适配器**；
+  2. **不再向手动交易台添加散户炒股软件式的画线、社区、资讯流或伪高级订单 UI**；
+  3. **严禁将观察态支线（离线无 LLM 事件、5m/15m 极短周期、观察态多腿套利/做市）放开自动动用资金**。
+
+### 「同源一核，双制品分发」跨平台架构
+- **Windows 主力一体机**（`desktop-win/`）：`.NET 10 + Avalonia 11 + Skia` 原生工作站 + 内嵌独立 Python 3.12 引擎（`engine\`），数据落用户可写 `%LocalAppData%\PrismQuant\runtime`，零前置开箱即跑；
+- **macOS / Linux / VPS 轻量极客包**：PyPI `pip install prismquant-os`（完整量化内核 + CLI + `:8770` 本地 Web 工作台）。
+
+> 涉及实盘执行、风控硬门、金库加密、`holdout/` 守卫、预测账本及发布签名的路径已通过 `.github/CODEOWNERS` 强制绑定 `@Alan-su712` 审阅。
 
 ---
 
@@ -74,23 +98,21 @@ pytest tests -m slow -q
 
 ---
 
-## 4. 扩展指南 (How to Extend PrismQuant)
+## 4. 欢迎社区参与的三大方向 (Welcome Contributions)
 
-### A. 新增交易渠道 / 券商适配器
-1. **加密货币多交易所接口（Alpha-X / Omni）**:
-   - 实现 `quant_system/venues/perps/base.py` 中的 `OmniExchangeAdapter` 协议（含 `exchange_info`, `premium_index`, `orderbook_imbalance`, `klines`, `place_maker_protected_entry`, `flatten_position` 等）。
-   - 在 `quant_system/venues/perps/registry.py` 注册 `ExchangeProfile` 与适配器工厂。
-2. **通用券商/现货渠道**:
-   - 对齐 `quant_system/venues/base.py` 接口规范，并在 `quant_system/venues/factory.py` 与 `quant_system/runtime_config.py`（`VENUE_PRESETS`）完成注册。
-   - 若支持实时行情流，在 `quant_system/prism_core/realtime/ws_stream.py` 补充对应的 WebSocket 帧订阅与 `ingest_exchange_message()` 解析逻辑。
+本仓库已冻结新增券商/交易所适配器与散户看盘花活。为保证每一份 PR 都精准投入高价值核心，我们优先欢迎以下三类贡献：
 
-### B. 新增策略或微结构/研究算子
-1. **标准策略**:
-   - 在 `quant_system/strategy/` 新增策略模块，并注册到 `quant_system/strategy/registry.py`（`STRATEGY_REGISTRY`；未经过充分样本外与模拟盘验证的策略必须标记 `paper_only=True`）。
-   - 保持严格零前视因果性，避免未声明的跨周期泄露。
-2. **核心数学与微结构仿真**:
-   - **纯数学研究算子**：在 `quant_system/research_os/` 扩展因子、体制识别与过拟合审计工具，配合 `overfit_metrics.py` 中的 `DSR` 与参数高原得分门禁。
-   - **Crypto 微结构与队列仿真**：在 `quant_system/prism_core/alpha_x/`（含 `queue_sim.py`、`execution_fsm.py`、`regime_router.py`）保持事件驱动因果性与真实队列排位/逆向选择惩罚约束。
+### A. 桌面端跨平台适配与原生体验打磨
+- 利用 `desktop-win/` 的 **Avalonia 11 + Skia** 跨平台底座，通过 `#if WINDOWS` 条件编译解耦少量 Win32 专属毛玻璃/托盘调用，逐步为 macOS / Linux 原生桌面端铺路；
+- 优化 Skia 图表渲染性能、高 DPI 适配与无障碍体验（需通过 `tests/quant_system/test_desktop_win_native.py`）。
+
+### B. 纯只读科研算子与证伪回归测试
+- 在 `quant_system/research_os/` 补充严格因果的横截面/跨模态算子、前缀不变性对抗测试、四维死因解剖与反过拟合校验（依托 `purged_validation.py`、`overfit_metrics.py` 中的 DSR / PBO 门禁）；
+- 所有新增算子必须保持零前视因果性，并通过 `scripts/check_module_contracts.py` 与 `tests/quant_system/test_alphaforge_scientific_rigor.py`。
+
+### C. 多语种本地化与文档完善
+- 校对 8 语种词条（`quant_system/dashboard/locales/`、`desktop-win/PrismQuantDesktop/Services/LocaleDictionary.cs`）以及新手指南、科研预登记模板与用户手册；
+- 必须通过 `tests/quant_system/test_dev_cli_and_tuning.py::test_full_trilingual_i18n_zero_leakage` 与 `tests/quant_system/test_locale_pack_parity.py`。
 
 ---
 

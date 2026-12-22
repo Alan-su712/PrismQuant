@@ -1,0 +1,2650 @@
+{
+ "市场": [
+  "Markets",
+  "マーケット",
+  "마켓",
+  "Märkte",
+  "Marchés",
+  "Mercados"
+ ],
+ "图表": [
+  "Charts",
+  "チャート",
+  "차트",
+  "Charts",
+  "Graphiques",
+  "Gráficos"
+ ],
+ "确认": [
+  "Confirm",
+  "確認",
+  "확인",
+  "Bestätigen",
+  "Confirmer",
+  "Confirmar"
+ ],
+ "删除": [
+  "Delete",
+  "削除",
+  "삭제",
+  "Löschen",
+  "Supprimer",
+  "Eliminar"
+ ],
+ "发送": [
+  "Send",
+  "送信",
+  "전송",
+  "Senden",
+  "Envoyer",
+  "Enviar"
+ ],
+ "当前": [
+  "Now",
+  "現在",
+  "현재",
+  "Aktuell",
+  "Actuel",
+  "Actual"
+ ],
+ "未知": [
+  "Unknown",
+  "不明",
+  "알 수 없음",
+  "Unbekannt",
+  "Inconnu",
+  "Desconocido"
+ ],
+ "说明": [
+  "Description",
+  "説明",
+  "설명",
+  "Beschreibung",
+  "Description",
+  "Descripción"
+ ],
+ "指令": [
+  "CMD",
+  "コマンド",
+  "명령",
+  "Befehl",
+  "Commande",
+  "Comando"
+ ],
+ "排名": [
+  "Rank",
+  "順位",
+  "순위",
+  "Rang",
+  "Rang",
+  "Posición"
+ ],
+ "账户": [
+  "Account",
+  "口座",
+  "계좌",
+  "Konto",
+  "Compte",
+  "Cuenta"
+ ],
+ "标的": [
+  "Symbol",
+  "銘柄",
+  "종목",
+  "Symbol",
+  "Symbole",
+  "Símbolo"
+ ],
+ "方向": [
+  "Side",
+  "方向",
+  "방향",
+  "Richtung",
+  "Sens",
+  "Dirección"
+ ],
+ "权重": [
+  "Weight",
+  "ウェイト",
+  "가중치",
+  "Gewicht",
+  "Poids",
+  "Peso"
+ ],
+ "成本": [
+  "Cost",
+  "コスト",
+  "원가",
+  "Kosten",
+  "Coût",
+  "Coste"
+ ],
+ "现价": [
+  "Last",
+  "現在値",
+  "현재가",
+  "Kurs",
+  "Dernier",
+  "Precio"
+ ],
+ "最新价": [
+  "Last",
+  "最新値",
+  "최신가",
+  "Letzter Kurs",
+  "Dernier",
+  "Último"
+ ],
+ "标记价": [
+  "Mark",
+  "マーク価格",
+  "마크가",
+  "Markpreis",
+  "Prix de marque",
+  "Precio marca"
+ ],
+ "开盘": [
+  "Open",
+  "始値",
+  "시가",
+  "Eröffnung",
+  "Ouverture",
+  "Apertura"
+ ],
+ "收盘": [
+  "Close",
+  "終値",
+  "종가",
+  "Schluss",
+  "Clôture",
+  "Cierre"
+ ],
+ "最高": [
+  "High",
+  "高値",
+  "고가",
+  "Hoch",
+  "Haut",
+  "Máximo"
+ ],
+ "最低": [
+  "Low",
+  "安値",
+  "저가",
+  "Tief",
+  "Bas",
+  "Mínimo"
+ ],
+ "现金": [
+  "Cash",
+  "現金",
+  "현금",
+  "Bargeld",
+  "Liquidités",
+  "Efectivo"
+ ],
+ "做多": [
+  "Long",
+  "ロング",
+  "매수",
+  "Long",
+  "Achat",
+  "Largo"
+ ],
+ "做空": [
+  "Short",
+  "ショート",
+  "공매도",
+  "Short",
+  "Vente",
+  "Corto"
+ ],
+ "多": [
+  "Long",
+  "ロング",
+  "매수",
+  "Long",
+  "Achat",
+  "Largo"
+ ],
+ "空": [
+  "Short",
+  "ショート",
+  "공매도",
+  "Short",
+  "Vente",
+  "Corto"
+ ],
+ "买": [
+  "Bid",
+  "買い",
+  "매수",
+  "Kauf",
+  "Achat",
+  "Compra"
+ ],
+ "卖": [
+  "Ask",
+  "売り",
+  "매도",
+  "Verkauf",
+  "Vente",
+  "Venta"
+ ],
+ "限价": [
+  "Limit",
+  "指値",
+  "지정가",
+  "Limit",
+  "Limite",
+  "Límite"
+ ],
+ "市价": [
+  "Market",
+  "成行",
+  "시장가",
+  "Markt",
+  "Marché",
+  "Mercado"
+ ],
+ "逐笔": [
+  "Trades",
+  "約定",
+  "체결",
+  "Trades",
+  "Transactions",
+  "Operaciones"
+ ],
+ "运行中": [
+  "Running",
+  "稼働中",
+  "실행 중",
+  "Läuft",
+  "En cours",
+  "En ejecución"
+ ],
+ "待命": [
+  "Standby",
+  "待機中",
+  "대기 중",
+  "Bereitschaft",
+  "Veille",
+  "En espera"
+ ],
+ "在线": [
+  "Online",
+  "オンライン",
+  "온라인",
+  "Online",
+  "En ligne",
+  "En línea"
+ ],
+ "告警": [
+  "Alert",
+  "アラート",
+  "경고",
+  "Warnung",
+  "Alerte",
+  "Alerta"
+ ],
+ "已启用": [
+  "Enabled",
+  "有効",
+  "활성화됨",
+  "Aktiviert",
+  "Activé",
+  "Activado"
+ ],
+ "已停用": [
+  "Disabled",
+  "無効",
+  "비활성화됨",
+  "Deaktiviert",
+  "Désactivé",
+  "Desactivado"
+ ],
+ "已锁定": [
+  "Sealed",
+  "ロック済み",
+  "잠김",
+  "Versiegelt",
+  "Verrouillé",
+  "Bloqueado"
+ ],
+ "已取消": [
+  "Cancelled",
+  "キャンセル済み",
+  "취소됨",
+  "Storniert",
+  "Annulé",
+  "Cancelado"
+ ],
+ "已撤单": [
+  "Order cancelled",
+  "注文取消済み",
+  "주문 취소됨",
+  "Order storniert",
+  "Ordre annulé",
+  "Orden cancelada"
+ ],
+ "已成交": [
+  "Filled",
+  "約定済み",
+  "체결됨",
+  "Ausgeführt",
+  "Exécuté",
+  "Ejecutado"
+ ],
+ "已批准": [
+  "Approved",
+  "承認済み",
+  "승인됨",
+  "Genehmigt",
+  "Approuvé",
+  "Aprobado"
+ ],
+ "已评测": [
+  "Evaluated",
+  "評価済み",
+  "평가됨",
+  "Bewertet",
+  "Évalué",
+  "Evaluado"
+ ],
+ "已部署": [
+  "Deployed",
+  "展開済み",
+  "배포됨",
+  "Bereitgestellt",
+  "Déployé",
+  "Desplegado"
+ ],
+ "已隐匿": [
+  "Masked",
+  "マスク済み",
+  "마스킹됨",
+  "Maskiert",
+  "Masqué",
+  "Oculto"
+ ],
+ "已保护": [
+  "Protected",
+  "保護済み",
+  "보호됨",
+  "Geschützt",
+  "Protégé",
+  "Protegido"
+ ],
+ "已解封": [
+  "Unsealed",
+  "解除済み",
+  "잠금 해제됨",
+  "Entsiegelt",
+  "Déverrouillé",
+  "Desbloqueado"
+ ],
+ "手动": [
+  "Manual",
+  "手動",
+  "수동",
+  "Manuell",
+  "Manuel",
+  "Manual"
+ ],
+ "自动": [
+  "Auto",
+  "自動",
+  "자동",
+  "Automatisch",
+  "Automatique",
+  "Automático"
+ ],
+ "启动": [
+  "Start",
+  "起動",
+  "시작",
+  "Starten",
+  "Démarrer",
+  "Iniciar"
+ ],
+ "暂停": [
+  "Pause",
+  "一時停止",
+  "일시정지",
+  "Pause",
+  "Pause",
+  "Pausa"
+ ],
+ "运行一轮": [
+  "Run Once",
+  "1回実行",
+  "1회 실행",
+  "Einmal ausführen",
+  "Exécuter une fois",
+  "Ejecutar una vez"
+ ],
+ "刷新行情": [
+  "Refresh Quotes",
+  "相場更新",
+  "시세 새로고침",
+  "Kurse aktualisieren",
+  "Actualiser les cours",
+  "Actualizar cotizaciones"
+ ],
+ "重新计算": [
+  "Recompute",
+  "再計算",
+  "다시 계산",
+  "Neu berechnen",
+  "Recalculer",
+  "Recalcular"
+ ],
+ "评估因子": [
+  "Evaluate",
+  "ファクター評価",
+  "팩터 평가",
+  "Faktor bewerten",
+  "Évaluer le facteur",
+  "Evaluar factor"
+ ],
+ "评测因子": [
+  "Evaluate Factor",
+  "ファクター評価",
+  "팩터 평가",
+  "Faktor prüfen",
+  "Tester le facteur",
+  "Probar factor"
+ ],
+ "模型诊断": [
+  "Diagnostics",
+  "モデル診断",
+  "모델 진단",
+  "Modell-Diagnose",
+  "Diagnostic modèle",
+  "Diagnóstico del modelo"
+ ],
+ "推演一步": [
+  "Step Shadow",
+  "シャドウを1歩進める",
+  "섀도우 한 단계",
+  "Shadow einen Schritt",
+  "Avancer shadow",
+  "Avanzar shadow"
+ ],
+ "显示": [
+  "Show",
+  "表示",
+  "표시",
+  "Anzeigen",
+  "Afficher",
+  "Mostrar"
+ ],
+ "保存配置": [
+  "Save",
+  "設定を保存",
+  "설정 저장",
+  "Konfiguration speichern",
+  "Enregistrer",
+  "Guardar configuración"
+ ],
+ "确认重置": [
+  "Confirm Reset",
+  "リセット確認",
+  "초기화 확인",
+  "Zurücksetzen bestätigen",
+  "Confirmer la réinitialisation",
+  "Confirmar reinicio"
+ ],
+ "确认平仓": [
+  "Confirm Flatten",
+  "決済確認",
+  "청산 확인",
+  "Glattstellen bestätigen",
+  "Confirmer la clôture",
+  "Confirmar cierre"
+ ],
+ "解封金库": [
+  "Unseal Vault",
+  "金庫のロック解除",
+  "금고 잠금 해제",
+  "Tresor entsiegeln",
+  "Déverrouiller le coffre",
+  "Desbloquear bóveda"
+ ],
+ "立即密封": [
+  "Seal Now",
+  "今すぐ封印",
+  "즉시 봉인",
+  "Jetzt versiegeln",
+  "Sceller maintenant",
+  "Sellar ahora"
+ ],
+ "金库已解封": [
+  "Vault unsealed",
+  "金庫解除済み",
+  "금고 잠금 해제됨",
+  "Tresor entsiegelt",
+  "Coffre déverrouillé",
+  "Bóveda desbloqueada"
+ ],
+ "需解封金库": [
+  "Vault Sealed",
+  "金庫の解除が必要",
+  "금고 잠금 해제 필요",
+  "Tresor versiegelt",
+  "Coffre verrouillé",
+  "Bóveda bloqueada"
+ ],
+ "登录": [
+  "Sign In",
+  "ログイン",
+  "로그인",
+  "Anmelden",
+  "Connexion",
+  "Iniciar sesión"
+ ],
+ "登  录": [
+  "Sign In",
+  "ログイン",
+  "로그인",
+  "Anmelden",
+  "Connexion",
+  "Iniciar sesión"
+ ],
+ "验证中…": [
+  "Signing in...",
+  "検証中…",
+  "확인 중…",
+  "Anmeldung läuft…",
+  "Vérification…",
+  "Iniciando sesión…"
+ ],
+ "操作失败": [
+  "Operation failed",
+  "操作失敗",
+  "작업 실패",
+  "Vorgang fehlgeschlagen",
+  "Échec de l'opération",
+  "Operación fallida"
+ ],
+ "同步中…": [
+  "Syncing...",
+  "同期中…",
+  "동기화 중…",
+  "Synchronisiere…",
+  "Synchronisation…",
+  "Sincronizando…"
+ ],
+ "市场分析": [
+  "Market Analysis",
+  "マーケット分析",
+  "마켓 분석",
+  "Marktanalyse",
+  "Analyse des marchés",
+  "Análisis de mercado"
+ ],
+ "图表交易": [
+  "Chart & Trade",
+  "チャート取引",
+  "차트 매매",
+  "Chart & Handel",
+  "Graphiques & ordres",
+  "Gráficos y operación"
+ ],
+ "组合风控": [
+  "Risk & Vault",
+  "リスク・金庫",
+  "리스크·금고",
+  "Risiko & Tresor",
+  "Risque & coffre",
+  "Riesgo y bóveda"
+ ],
+ "系统日志": [
+  "System Logs",
+  "システムログ",
+  "시스템 로그",
+  "Systemprotokolle",
+  "Journaux système",
+  "Registros del sistema"
+ ],
+ "量化研究": [
+  "Quant Research",
+  "クオンツ研究",
+  "퀀트 리서치",
+  "Quant-Forschung",
+  "Recherche quant",
+  "Investigación quant"
+ ],
+ "量化研究台": [
+  "Quant Research OS",
+  "クオンツ研究OS",
+  "퀀트 리서치 OS",
+  "Quant Research OS",
+  "Recherche Quant OS",
+  "Quant Research OS"
+ ],
+ "模型网关": [
+  "LLM Gateway",
+  "LLMゲートウェイ",
+  "LLM 게이트웨이",
+  "LLM-Gateway",
+  "Passerelle LLM",
+  "Pasarela LLM"
+ ],
+ "策略与进化": [
+  "Strategy & Evolution",
+  "戦略と進化",
+  "전략 및 진화",
+  "Strategie & Evolution",
+  "Stratégie & évolution",
+  "Estrategia y evolución"
+ ],
+ "通知推送": [
+  "Notifications",
+  "通知",
+  "알림",
+  "Benachrichtigungen",
+  "Notifications",
+  "Notificaciones"
+ ],
+ "金库与密码": [
+  "Vault & Passwords",
+  "金庫とパスワード",
+  "금고 및 비밀번호",
+  "Tresor & Passwörter",
+  "Coffre & mots de passe",
+  "Bóveda y contraseñas"
+ ],
+ "用户使用手册": [
+  "User Manual",
+  "ユーザーマニュアル",
+  "사용자 매뉴얼",
+  "Benutzerhandbuch",
+  "Manuel utilisateur",
+  "Manual de usuario"
+ ],
+ "新手引导": [
+  "Guide",
+  "ガイド",
+  "가이드",
+  "Anleitung",
+  "Guide",
+  "Guía"
+ ],
+ "新手快速入门": [
+  "Quickstart",
+  "クイックスタート",
+  "빠른 시작",
+  "Schnellstart",
+  "Démarrage rapide",
+  "Inicio rápido"
+ ],
+ "更新日志": [
+  "Changelog",
+  "更新履歴",
+  "변경 로그",
+  "Änderungsprotokoll",
+  "Journal des modifications",
+  "Registro de cambios"
+ ],
+ "软件版本": [
+  "Software Version",
+  "ソフトウェア版",
+  "소프트웨어 버전",
+  "Softwareversion",
+  "Version logicielle",
+  "Versión del software"
+ ],
+ "检查更新": [
+  "Check Updates",
+  "更新を確認",
+  "업데이트 확인",
+  "Updates prüfen",
+  "Vérifier les mises à jour",
+  "Buscar actualizaciones"
+ ],
+ "直接退出": [
+  "Exit App",
+  "そのまま終了",
+  "즉시 종료",
+  "Sofort beenden",
+  "Quitter",
+  "Salir"
+ ],
+ "留存后台": [
+  "Keep in Tray",
+  "トレイに常駐",
+  "트레이 유지",
+  "Im Tray behalten",
+  "Rester dans le tray",
+  "Mantener en bandeja"
+ ],
+ "置顶": [
+  "Pin",
+  "最前面に固定",
+  "고정",
+  "Anheften",
+  "Épingler",
+  "Fijar"
+ ],
+ "布局定制": [
+  "Customize Layout",
+  "レイアウト設定",
+  "레이아웃 설정",
+  "Layout anpassen",
+  "Personnaliser la mise en page",
+  "Personalizar diseño"
+ ],
+ "多屏": [
+  "Multi-Desk",
+  "マルチ画面",
+  "멀티 데스크",
+  "Multi-Desk",
+  "Multi-écrans",
+  "Multipantalla"
+ ],
+ "单图": [
+  "Single",
+  "単一画面",
+  "단일 화면",
+  "Einzelansicht",
+  "Vue unique",
+  "Vista única"
+ ],
+ "四屏同列": [
+  "Quad Grid",
+  "4分割",
+  "4분할",
+  "Vierfach-Raster",
+  "Grille 4 écrans",
+  "Cuadrícula 4"
+ ],
+ "美股": [
+  "US Equities",
+  "米国株",
+  "미국 주식",
+  "US-Aktien",
+  "Actions US",
+  "Acciones EE. UU."
+ ],
+ "加密": [
+  "Crypto",
+  "暗号資産",
+  "암호화폐",
+  "Krypto",
+  "Crypto",
+  "Cripto"
+ ],
+ "加密货币": [
+  "Crypto",
+  "暗号資産",
+  "암호화폐",
+  "Kryptowährungen",
+  "Cryptomonnaies",
+  "Criptomonedas"
+ ],
+ "纳指": [
+  "NDX",
+  "ナスダック100",
+  "나스닥",
+  "NDX",
+  "NDX",
+  "NDX"
+ ],
+ "道指": [
+  "DJI",
+  "ダウ",
+  "다우",
+  "DJI",
+  "DJI",
+  "DJI"
+ ],
+ "标普": [
+  "SPX",
+  "S&P 500",
+  "S&P 500",
+  "SPX",
+  "SPX",
+  "SPX"
+ ],
+ "标普 500": [
+  "S&P 500",
+  "S&P 500",
+  "S&P 500",
+  "S&P 500",
+  "S&P 500",
+  "S&P 500"
+ ],
+ "黄金 ETF": [
+  "Gold ETF",
+  "金ETF",
+  "금 ETF",
+  "Gold-ETF",
+  "ETF or",
+  "ETF de oro"
+ ],
+ "比特币": [
+  "Bitcoin",
+  "ビットコイン",
+  "비트코인",
+  "Bitcoin",
+  "Bitcoin",
+  "Bitcoin"
+ ],
+ "以太坊": [
+  "Ethereum",
+  "イーサリアム",
+  "이더리움",
+  "Ethereum",
+  "Ethereum",
+  "Ethereum"
+ ],
+ "永续": [
+  "Perp",
+  "無期限",
+  "무기한",
+  "Perp",
+  "Perp",
+  "Perp"
+ ],
+ "加密永续": [
+  "Crypto Perp",
+  "暗号無期限",
+  "암호화폐 무기한",
+  "Krypto-Perp",
+  "Perp crypto",
+  "Perp cripto"
+ ],
+ "传统": [
+  "TradFi",
+  "伝統金融",
+  "전통 금융",
+  "TradFi",
+  "TradFi",
+  "TradFi"
+ ],
+ "期权链": [
+  "Options",
+  "オプションチェーン",
+  "옵션 체인",
+  "Optionskette",
+  "Chaîne d'options",
+  "Cadena de opciones"
+ ],
+ "资金费率": [
+  "Funding",
+  "資金調達率",
+  "펀딩비",
+  "Funding-Satz",
+  "Taux de financement",
+  "Tasa de financiación"
+ ],
+ "费率": [
+  "Funding",
+  "手数料",
+  "수수료",
+  "Gebühr",
+  "Frais",
+  "Comisión"
+ ],
+ "年化收益": [
+  "Ann. Ret",
+  "年率リターン",
+  "연환산 수익률",
+  "Jahresrendite",
+  "Rendement ann.",
+  "Rent. anual"
+ ],
+ "年化波动": [
+  "Ann. Vol",
+  "年率ボラティリティ",
+  "연환산 변동성",
+  "Jahresvolatilität",
+  "Volatilité ann.",
+  "Vol. anual"
+ ],
+ "最大回撤": [
+  "Max Drawdown",
+  "最大ドローダウン",
+  "최대 낙폭",
+  "Max Drawdown",
+  "Drawdown max",
+  "Máx. drawdown"
+ ],
+ "夏普": [
+  "Sharpe",
+  "シャープ比",
+  "샤프",
+  "Sharpe",
+  "Sharpe",
+  "Sharpe"
+ ],
+ "胜率": [
+  "Win%",
+  "勝率",
+  "승률",
+  "Trefferquote",
+  "Taux de réussite",
+  "% acierto"
+ ],
+ "当前持仓": [
+  "Positions",
+  "現在のポジション",
+  "현재 포지션",
+  "Positionen",
+  "Positions",
+  "Posiciones"
+ ],
+ "活动挂单": [
+  "Open Orders",
+  "未約定注文",
+  "미체결 주문",
+  "Offene Ordern",
+  "Ordres ouverts",
+  "Órdenes abiertas"
+ ],
+ "活跃挂单": [
+  "Open Orders",
+  "未約定注文",
+  "미체결 주문",
+  "Offene Ordern",
+  "Ordres ouverts",
+  "Órdenes abiertas"
+ ],
+ "成交历史": [
+  "Fills",
+  "約定履歴",
+  "체결 내역",
+  "Ausführungen",
+  "Exécutions",
+  "Ejecuciones"
+ ],
+ "最近成交": [
+  "Recent Fills",
+  "最近の約定",
+  "최근 체결",
+  "Letzte Ausführungen",
+  "Dernières exécutions",
+  "Últimas ejecuciones"
+ ],
+ "成交额": [
+  "Notional",
+  "約定代金",
+  "거래대금",
+  "Nominal",
+  "Notionnel",
+  "Nominal"
+ ],
+ "当前市值": [
+  "Mkt Value",
+  "時価総額",
+  "현재 시가총액",
+  "Marktwert",
+  "Valeur de marché",
+  "Valor de mercado"
+ ],
+ "当前敞口": [
+  "Gross Exposure",
+  "総エクスポージャー",
+  "총 익스포저",
+  "Bruttoexposure",
+  "Exposition brute",
+  "Exposición bruta"
+ ],
+ "总净值": [
+  "Net Equity",
+  "純資産",
+  "순자산",
+  "Nettovermögen",
+  "Actif net",
+  "Patrimonio neto"
+ ],
+ "累计收益": [
+  "Total Return",
+  "累計リターン",
+  "누적 수익률",
+  "Gesamtrendite",
+  "Rendement total",
+  "Rentabilidad total"
+ ],
+ "订单类型": [
+  "Order Type",
+  "注文種別",
+  "주문 유형",
+  "Ordertyp",
+  "Type d'ordre",
+  "Tipo de orden"
+ ],
+ "开仓价": [
+  "Entry",
+  "建値",
+  "진입가",
+  "Einstieg",
+  "Entrée",
+  "Entrada"
+ ],
+ "强平价": [
+  "Liq. Price",
+  "清算価格",
+  "청산가",
+  "Liquidation",
+  "Prix de liq.",
+  "Precio liq."
+ ],
+ "风险审计": [
+  "Risk Audit",
+  "リスク監査",
+  "리스크 감사",
+  "Risiko-Audit",
+  "Audit des risques",
+  "Auditoría de riesgo"
+ ],
+ "风控矩阵": [
+  "Risk Matrix",
+  "リスクマトリックス",
+  "리스크 매트릭스",
+  "Risikomatrix",
+  "Matrice de risque",
+  "Matriz de riesgo"
+ ],
+ "风险状态": [
+  "Risk State",
+  "リスク状態",
+  "리스크 상태",
+  "Risikostatus",
+  "État du risque",
+  "Estado de riesgo"
+ ],
+ "风控健康度": [
+  "Risk Health",
+  "リスク健全度",
+  "리스크 건전성",
+  "Risiko-Gesundheit",
+  "Santé du risque",
+  "Salud del riesgo"
+ ],
+ "安全余量": [
+  "Safety Margin",
+  "安全余裕",
+  "안전 여유",
+  "Sicherheitsmarge",
+  "Marge de sécurité",
+  "Margen de seguridad"
+ ],
+ "杠杆": [
+  "Lev",
+  "レバレッジ",
+  "레버리지",
+  "Hebel",
+  "Levier",
+  "Apalancamiento"
+ ],
+ "因子名称": [
+  "Factor Name",
+  "ファクター名",
+  "팩터 이름",
+  "Faktorname",
+  "Nom du facteur",
+  "Nombre del factor"
+ ],
+ "因子实验室": [
+  "Factor Lab",
+  "ファクターラボ",
+  "팩터 랩",
+  "Faktor-Labor",
+  "Labo facteurs",
+  "Laboratorio de factores"
+ ],
+ "截面研究": [
+  "Cross-Sectional",
+  "クロスセクション分析",
+  "횡단면 연구",
+  "Querschnittsanalyse",
+  "Analyse transversale",
+  "Análisis transversal"
+ ],
+ "高保真回测": [
+  "Hi-Fi Backtest",
+  "高精度バックテスト",
+  "고정밀 백테스트",
+  "Hi-Fi-Backtest",
+  "Backtest haute fidélité",
+  "Backtest de alta fidelidad"
+ ],
+ "策略名称": [
+  "Strategy Name",
+  "戦略名",
+  "전략 이름",
+  "Strategiename",
+  "Nom de stratégie",
+  "Nombre de estrategia"
+ ],
+ "综合评分": [
+  "Health Score",
+  "総合ヘルススコア",
+  "종합 점수",
+  "Gesamtwert",
+  "Score global",
+  "Puntuación global"
+ ],
+ "综合得分": [
+  "Score",
+  "総合スコア",
+  "종합 점수",
+  "Gesamtpunktzahl",
+  "Score total",
+  "Puntuación total"
+ ],
+ "评级": [
+  "Severity",
+  "評価",
+  "등급",
+  "Einstufung",
+  "Notation",
+  "Clasificación"
+ ],
+ "精英": [
+  "Elite",
+  "エリート",
+  "엘리트",
+  "Elite",
+  "Élite",
+  "Élite"
+ ],
+ "挑战": [
+  "Challenger",
+  "チャレンジャー",
+  "도전자",
+  "Herausforderer",
+  "Challenger",
+  "Retador"
+ ],
+ "孵化": [
+  "Incubate",
+  "インキュベーション",
+  "인큐베이션",
+  "Inkubieren",
+  "Incubation",
+  "Incubar"
+ ],
+ "淘汰": [
+  "Pruned",
+  "淘汰",
+  "제거",
+  "Ausgemustert",
+  "Éliminé",
+  "Descartado"
+ ],
+ "冷宫": [
+  "Pruned",
+  "淘汰",
+  "제거",
+  "Ausgemustert",
+  "Éliminé",
+  "Descartado"
+ ],
+ "梯队": [
+  "Tier",
+  "ティア",
+  "등급",
+  "Tier",
+  "Palier",
+  "Nivel"
+ ],
+ "数学假设": [
+  "Math Hypotheses",
+  "数学仮説",
+  "수학적 가설",
+  "Mathematische Hypothesen",
+  "Hypothèses math.",
+  "Hipótesis matemáticas"
+ ],
+ "红队质询": [
+  "Red-Team Audit",
+  "レッドチーム監査",
+  "레드팀 감사",
+  "Red-Team-Audit",
+  "Audit Red-Team",
+  "Auditoría Red-Team"
+ ],
+ "盲测夏普": [
+  "Blind Sharpe",
+  "ブラインドSharpe",
+  "블라인드 샤프",
+  "Blind-Sharpe",
+  "Sharpe à l'aveugle",
+  "Sharpe ciego"
+ ],
+ "盲测胜率": [
+  "Blind Win%",
+  "ブラインド勝率",
+  "블라인드 승률",
+  "Blind-Trefferquote",
+  "Taux à l'aveugle",
+  "Acierto ciego"
+ ],
+ "盲测回撤": [
+  "Blind MaxDD",
+  "ブラインドDD",
+  "블라인드 DD",
+  "Blind-MaxDD",
+  "DD à l'aveugle",
+  "DD ciego"
+ ],
+ "通用": [
+  "General",
+  "一般",
+  "일반",
+  "Allgemein",
+  "Général",
+  "General"
+ ],
+ "美股券商设置": [
+  "US Brokers",
+  "米国ブローカー設定",
+  "미국 증권사 설정",
+  "US-Broker",
+  "Courtiers US",
+  "Brókers EE. UU."
+ ],
+ "交易风控": [
+  "Trading Risk",
+  "取引リスク",
+  "거래 리스크",
+  "Handelsrisiko",
+  "Risque de trading",
+  "Riesgo de trading"
+ ],
+ "云端节点": [
+  "Cloud Node",
+  "クラウドノード",
+  "클라우드 노드",
+  "Cloud-Knoten",
+  "Nœud cloud",
+  "Nodo cloud"
+ ],
+ "开发者": [
+  "Developer",
+  "開発者",
+  "개발자",
+  "Entwickler",
+  "Développeur",
+  "Desarrollador"
+ ],
+ "关于与更新": [
+  "About & Updates",
+  "情報と更新",
+  "정보 및 업데이트",
+  "Über & Updates",
+  "À propos & mises à jour",
+  "Acerca de y actualizaciones"
+ ],
+ "深色模式": [
+  "Dark Mode",
+  "ダークモード",
+  "다크 모드",
+  "Dunkelmodus",
+  "Mode sombre",
+  "Modo oscuro"
+ ],
+ "浅色模式": [
+  "Light Mode",
+  "ライトモード",
+  "라이트 모드",
+  "Hellmodus",
+  "Mode clair",
+  "Modo claro"
+ ],
+ "紧凑": [
+  "Compact",
+  "コンパクト",
+  "컴팩트",
+  "Kompakt",
+  "Compact",
+  "Compacto"
+ ],
+ "标准": [
+  "Standard",
+  "標準",
+  "표준",
+  "Standard",
+  "Standard",
+  "Estándar"
+ ],
+ "静默": [
+  "Silent",
+  "サイレント",
+  "조용히",
+  "Still",
+  "Silencieux",
+  "Silencioso"
+ ],
+ "弹窗通知": [
+  "Notify",
+  "ポップアップ通知",
+  "팝업 알림",
+  "Popup-Benachrichtigung",
+  "Notification popup",
+  "Notificación emergente"
+ ],
+ "免打扰": [
+  "DND",
+  "通知オフ",
+  "방해 금지",
+  "Nicht stören",
+  "Ne pas déranger",
+  "No molestar"
+ ],
+ "允许": [
+  "Allowed",
+  "許可",
+  "허용",
+  "Erlaubt",
+  "Autorisé",
+  "Permitido"
+ ],
+ "仅本地": [
+  "Local Only",
+  "ローカルのみ",
+  "로컬만",
+  "Nur lokal",
+  "Local uniquement",
+  "Solo local"
+ ],
+ "仅只读": [
+  "Read-Only",
+  "読み取り専用",
+  "읽기 전용",
+  "Nur Lesen",
+  "Lecture seule",
+  "Solo lectura"
+ ],
+ "强制校验": [
+  "Strict CLOB",
+  "厳格CLOB",
+  "엄격 CLOB",
+  "Strict CLOB",
+  "CLOB strict",
+  "CLOB estricto"
+ ],
+ "跳过自签": [
+  "Skip Self-Signed",
+  "自己署名をスキップ",
+  "자체 서명 건너뛰기",
+  "Selbstsignatur überspringen",
+  "Ignorer auto-signé",
+  "Omitir autofirmado"
+ ],
+ "轮询": [
+  "Polling",
+  "ポーリング",
+  "폴링",
+  "Polling",
+  "Interrogation",
+  "Sondeo"
+ ],
+ "超时(秒)": [
+  "Timeout (s)",
+  "タイムアウト(秒)",
+  "시간 초과(초)",
+  "Timeout (s)",
+  "Délai (s)",
+  "Tiempo de espera (s)"
+ ],
+ "重试次数": [
+  "Retries",
+  "再試行回数",
+  "재시도 횟수",
+  "Wiederholungen",
+  "Tentatives",
+  "Reintentos"
+ ],
+ "开启音效": [
+  "Audio On",
+  "効果音オン",
+  "효과음 켜기",
+  "Ton an",
+  "Sons activés",
+  "Sonido activado"
+ ],
+ "试听提示音": [
+  "Test Chime",
+  "通知音テスト",
+  "알림음 테스트",
+  "Hinweis-Ton testen",
+  "Tester le son",
+  "Probar sonido"
+ ],
+ "清理本地缓存": [
+  "Clear Local Cache",
+  "ローカルキャッシュ削除",
+  "로컬 캐시 정리",
+  "Lokalen Cache leeren",
+  "Vider le cache local",
+  "Limpiar caché local"
+ ],
+ "刷新当前面板": [
+  "Refresh Panel",
+  "現在のパネルを更新",
+  "현재 패널 새로고침",
+  "Aktuelles Panel aktualisieren",
+  "Actualiser le panneau",
+  "Actualizar panel"
+ ],
+ "上一步": [
+  "Back",
+  "戻る",
+  "이전",
+  "Zurück",
+  "Retour",
+  "Atrás"
+ ],
+ "知道了": [
+  "Got It",
+  "了解",
+  "확인",
+  "Verstanden",
+  "Compris",
+  "Entendido"
+ ],
+ "复制全文": [
+  "Copy All",
+  "全文コピー",
+  "전체 복사",
+  "Alles kopieren",
+  "Tout copier",
+  "Copiar todo"
+ ],
+ "复制全部": [
+  "Copy All",
+  "全文コピー",
+  "전체 복사",
+  "Alles kopieren",
+  "Tout copier",
+  "Copiar todo"
+ ],
+ "复制命令": [
+  "Copy Cmd",
+  "コマンドをコピー",
+  "명령 복사",
+  "Befehl kopieren",
+  "Copier la commande",
+  "Copiar comando"
+ ],
+ "清空对话": [
+  "Clear Chat",
+  "会話をクリア",
+  "대화 지우기",
+  "Chat leeren",
+  "Effacer la discussion",
+  "Borrar conversación"
+ ],
+ "查看配方": [
+  "Inspect",
+  "レシピを確認",
+  "레시피 보기",
+  "Rezept prüfen",
+  "Voir la recette",
+  "Ver receta"
+ ],
+ "查看源码": [
+  "View Source",
+  "ソースを表示",
+  "소스 보기",
+  "Quellcode",
+  "Voir le code",
+  "Ver código"
+ ],
+ "全部已读": [
+  "Mark Read",
+  "すべて既読",
+  "모두 읽음",
+  "Alle gelesen",
+  "Tout marquer lu",
+  "Marcar todo leído"
+ ],
+ "待人工审批": [
+  "Pending Approval",
+  "承認待ち",
+  "승인 대기",
+  "Genehmigung ausstehend",
+  "En attente d'approbation",
+  "Pendiente de aprobación"
+ ],
+ "实时盘口": [
+  "Live Book",
+  "リアルタイム板",
+  "실시간 호가",
+  "Live-Orderbuch",
+  "Carnet en direct",
+  "Libro en vivo"
+ ],
+ "实时盈亏": [
+  "Live PnL",
+  "リアルタイム損益",
+  "실시간 손익",
+  "Live-PnL",
+  "PnL en direct",
+  "PnL en vivo"
+ ],
+ "刷新当前视图 (Ctrl+R)": [
+  "Refresh Current View (Ctrl+R)",
+  "現在のビューを更新 (Ctrl+R)",
+  "현재 보기 새로고침 (Ctrl+R)",
+  "Aktuelle Ansicht aktualisieren (Ctrl+R)",
+  "Actualiser la vue (Ctrl+R)",
+  "Actualizar vista (Ctrl+R)"
+ ],
+ "展开 / 收起左侧导航": [
+  "Expand / Collapse Navigation",
+  "左ナビを開閉",
+  "왼쪽 내비 열기/닫기",
+  "Navigation ein-/ausblenden",
+  "Afficher/masquer la navigation",
+  "Mostrar/ocultar navegación"
+ ],
+ "切换深色 / 浅色外观": [
+  "Toggle Dark / Light Theme",
+  "ダーク/ライト切替",
+  "다크/라이트 전환",
+  "Hell/Dunkel wechseln",
+  "Basculer thème clair/sombre",
+  "Cambiar tema claro/oscuro"
+ ],
+ "紧急停止": [
+  "E-Stop",
+  "緊急停止",
+  "긴급 정지",
+  "Not-Aus",
+  "Arrêt d'urgence",
+  "Parada de emergencia"
+ ],
+ "紧急停止全部交易": [
+  "Emergency Stop All Trading",
+  "全取引を緊急停止",
+  "전체 거래 긴급 정지",
+  "Alle Trades stoppen",
+  "Arrêter tout le trading",
+  "Detener todo el trading"
+ ],
+ "解除急停": [
+  "Resume Trading",
+  "取引再開",
+  "거래 재개",
+  "Handel fortsetzen",
+  "Reprendre le trading",
+  "Reanudar trading"
+ ],
+ "风控与金库": [
+  "Risk & Vault",
+  "リスクと金庫",
+  "리스크 및 금고",
+  "Risiko & Tresor",
+  "Risque & coffre",
+  "Riesgo y bóveda"
+ ],
+ "系统设置": [
+  "System Settings",
+  "システム設定",
+  "시스템 설정",
+  "Systemeinstellungen",
+  "Paramètres système",
+  "Configuración del sistema"
+ ],
+ "工作台总览": [
+  "Workstation Overview",
+  "ワークステーション概要",
+  "워크스테이션 개요",
+  "Workstation-Übersicht",
+  "Vue d'ensemble",
+  "Resumen del puesto"
+ ],
+ "图表与下单": [
+  "Chart & Trade",
+  "チャートと注文",
+  "차트 및 주문",
+  "Chart & Order",
+  "Graphiques & ordres",
+  "Gráficos y órdenes"
+ ],
+ "加密永续合约": [
+  "Crypto Perpetuals",
+  "暗号無期限先物",
+  "암호화폐 무기한 선물",
+  "Krypto-Perps",
+  "Perps crypto",
+  "Perps cripto"
+ ],
+ "预测市场": [
+  "Prediction Markets",
+  "予測市場",
+  "예측 시장",
+  "Prognosemärkte",
+  "Marchés prédictifs",
+  "Mercados predictivos"
+ ],
+ "预测市场设置": [
+  "Prediction Venue Settings",
+  "予測市場設定",
+  "예측 시장 설정",
+  "Prognosemärkte-Einst.",
+  "Paramètres prédiction",
+  "Ajustes de predicción"
+ ],
+ "复盘与日志": [
+  "Journal & Logs",
+  "レビューとログ",
+  "복기 및 로그",
+  "Journal & Logs",
+  "Journal & journaux",
+  "Diario y registros"
+ ],
+ "锁屏": [
+  "Lock",
+  "ロック",
+  "잠금",
+  "Sperren",
+  "Verrouiller",
+  "Bloquear"
+ ],
+ "盯盘条": [
+  "Ticker",
+  "ティッカー",
+  "티커",
+  "Ticker",
+  "Bandeau",
+  "Ticker"
+ ],
+ "搜索代码 / 页面 / 设置": [
+  "Search symbol / page / settings",
+  "銘柄・画面・設定を検索",
+  "종목·화면·설정 검색",
+  "Symbol/Seite/Einstellung suchen",
+  "Rechercher symbole/page/paramètre",
+  "Buscar símbolo/página/ajuste"
+ ],
+ "建仓成本": [
+  "Cost Basis",
+  "取得原価",
+  "취득 원가",
+  "Einstandskosten",
+  "Coût de revient",
+  "Coste base"
+ ],
+ "购买力": [
+  "Buying Power",
+  "購買力",
+  "구매력",
+  "Kaufkraft",
+  "Pouvoir d'achat",
+  "Poder de compra"
+ ],
+ "融资": [
+  "Margin",
+  "信用",
+  "신용",
+  "Margin",
+  "Marge",
+  "Margen"
+ ],
+ "前三合计": [
+  "Top 3 Total",
+  "上位3合計",
+  "상위 3 합계",
+  "Top-3 gesamt",
+  "Total top 3",
+  "Total top 3"
+ ],
+ "第一大仓": [
+  "Top Holding",
+  "最大保有",
+  "최대 보유",
+  "Größte Position",
+  "1re position",
+  "Mayor posición"
+ ],
+ "无持仓": [
+  "Flat",
+  "ポジションなし",
+  "포지션 없음",
+  "Keine Positionen",
+  "Aucune position",
+  "Sin posiciones"
+ ],
+ "全平台实盘资产": [
+  "All-Venue Live Assets",
+  "全プラットフォーム実口座資産",
+  "전체 거래소 실계좌 자산",
+  "Live-Vermögen aller Plattformen",
+  "Actifs réels toutes plateformes",
+  "Activos reales de todas las plataformas"
+ ],
+ "当前显示": [
+  "Showing",
+  "表示",
+  "표시",
+  "Anzeige",
+  "Affichage",
+  "Mostrando"
+ ],
+ "正在加载": [
+  "Loading",
+  "読み込み中",
+  "로딩 중",
+  "Laden",
+  "Chargement",
+  "Cargando"
+ ],
+ "等待盘口扫描…": [
+  "Waiting for book scan...",
+  "板スキャン待機中…",
+  "호가 스캔 대기 중…",
+  "Warte auf Orderbuch-Scan...",
+  "En attente du scan du carnet...",
+  "Esperando escaneo del libro..."
+ ],
+ "引擎监控台就绪": [
+  "Engine console ready",
+  "エンジン監視コンソール準備完了",
+  "엔진 모니터 콘솔 준비 완료",
+  "Engine-Konsole bereit",
+  "Console moteur prête",
+  "Consola del motor lista"
+ ],
+ "实盘账户总览": [
+  "Live Account Overview",
+  "実口座サマリー",
+  "실계좌 개요",
+  "Live-Kontoübersicht",
+  "Vue des comptes réels",
+  "Resumen de cuentas reales"
+ ],
+ "正在自动探测已配置券商与交易所通道…": [
+  "Auto-detecting configured brokers & exchanges...",
+  "設定済み証券・取引所を自動検出中…",
+  "설정된 증권사·거래소 자동 감지 중…",
+  "Erkannte Broker & Börsen werden automatisch geprüft...",
+  "Détection des courtiers et bourses configurés...",
+  "Detectando brókers y bolsas configurados..."
+ ],
+ "等待同步实盘明细…": [
+  "Waiting for live position sync...",
+  "実口座明細の同期待ち…",
+  "실계좌 내역 동기화 대기 중…",
+  "Warte auf Live-Positions-Sync...",
+  "En attente de synchronisation...",
+  "Esperando sincronización..."
+ ],
+ "加载账户风控明细…": [
+  "Loading account risk details...",
+  "口座リスク明細を読み込み中…",
+  "계좌 리스크 내역 불러오는 중…",
+  "Konto-Risikodetails laden...",
+  "Chargement des risques...",
+  "Cargando riesgos de cuenta..."
+ ],
+ "等待策略运行数据…": [
+  "Waiting for strategy data...",
+  "戦略データ待機中…",
+  "전략 데이터 대기 중…",
+  "Warte auf Strategiedaten...",
+  "En attente des données de stratégie...",
+  "Esperando datos de estrategia..."
+ ],
+ "当前工作区布局已重置为默认模板": [
+  "Workspace layout reset to default",
+  "レイアウトを既定にリセットしました",
+  "작업공간 레이아웃을 기본값으로 초기화했습니다",
+  "Layout auf Standard zurückgesetzt",
+  "Mise en page réinitialisée",
+  "Diseño restablecido"
+ ],
+ "输入代码回车广播 (TSLA/BTC)": [
+  "Type symbol + Enter to link (TSLA/BTC)",
+  "銘柄を入力し Enter で連携 (TSLA/BTC)",
+  "종목 입력 후 Enter 로 연동 (TSLA/BTC)",
+  "Symbol eingeben + Enter zum Koppeln (TSLA/BTC)",
+  "Saisir un symbole + Entrée pour lier (TSLA/BTC)",
+  "Ingresa símbolo + Enter para vincular (TSLA/BTC)"
+ ],
+ "重置布局": [
+  "Reset Layout",
+  "レイアウトをリセット",
+  "레이아웃 초기화",
+  "Layout zurücksetzen",
+  "Réinitialiser",
+  "Restablecer diseño"
+ ],
+ "完整下单 →": [
+  "Full Order Ticket →",
+  "注文画面へ →",
+  "전체 주문 →",
+  "Zum Order-Ticket →",
+  "Ticket d'ordre →",
+  "Orden completa →"
+ ],
+ "至": [
+  "to",
+  "まで",
+  "까지",
+  "bis",
+  "à",
+  "a"
+ ],
+ "今天": [
+  "Today",
+  "今日",
+  "오늘",
+  "Heute",
+  "Aujourd'hui",
+  "Hoy"
+ ],
+ "解封": [
+  "Unseal",
+  "解除",
+  "잠금 해제",
+  "Entsiegeln",
+  "Déverrouiller",
+  "Desbloquear"
+ ],
+ "隐匿": [
+  "Privacy",
+  "プライバシー",
+  "프라이버시",
+  "Datenschutz",
+  "Confidentialité",
+  "Privacidad"
+ ],
+ "开启": [
+  "On",
+  "オン",
+  "켜기",
+  "Ein",
+  "Activé",
+  "Activado"
+ ],
+ "巡航中": [
+  "Cruising",
+  "巡航中",
+  "순항 중",
+  "Cruising",
+  "En croisière",
+  "En crucero"
+ ],
+ "待识别": [
+  "Unclassified",
+  "未分類",
+  "미분류",
+  "Unklassifiziert",
+  "Non classé",
+  "Sin clasificar"
+ ],
+ "主轨道": [
+  "Primary",
+  "メイン",
+  "주 트랙",
+  "Primär",
+  "Principal",
+  "Principal"
+ ],
+ "持仓中": [
+  "In Position",
+  "保有中",
+  "보유 중",
+  "In Position",
+  "En position",
+  "En posición"
+ ],
+ "主券商": [
+  "Primary",
+  "メイン",
+  "주 브로커",
+  "Primär",
+  "Principal",
+  "Principal"
+ ],
+ "英伟达": [
+  "NVIDIA",
+  "NVIDIA",
+  "NVIDIA",
+  "NVIDIA",
+  "NVIDIA",
+  "NVIDIA"
+ ],
+ "守护日志": [
+  "Guardian Log",
+  "ガーディアンログ",
+  "가디언 로그",
+  "Guardian-Protokoll",
+  "Journal guardian",
+  "Registro guardián"
+ ],
+ "▶ 播放": [
+  "▶ Play",
+  "▶ 再生",
+  "▶ 재생",
+  "▶ Wiedergabe",
+  "▶ Lecture",
+  "▶ Reproducir"
+ ],
+ "杠杆审计": [
+  "Leverage Audit",
+  "レバレッジ監査",
+  "레버리지 감사",
+  "Hebel-Audit",
+  "Audit levier",
+  "Auditoría apalancamiento"
+ ],
+ "立即探活": [
+  "Probe Now",
+  "今すぐ疎通確認",
+  "즉시 상태 확인",
+  "Jetzt prüfen",
+  "Tester maintenant",
+  "Comprobar ahora"
+ ],
+ "算力压测": [
+  "Compute Stress Test",
+  "計算負荷テスト",
+  "연산 부하 테스트",
+  "Lasttest",
+  "Test de charge",
+  "Prueba de carga"
+ ],
+ "保存入库": [
+  "Save Factor",
+  "保存",
+  "팩터 저장",
+  "Faktor speichern",
+  "Enregistrer le facteur",
+  "Guardar factor"
+ ],
+ "⏸ 暂停": [
+  "⏸ Pause",
+  "⏸ 一時停止",
+  "⏸ 일시정지",
+  "⏸ Pause",
+  "⏸ Pause",
+  "⏸ Pausa"
+ ],
+ "刷新态势": [
+  "Refresh Status",
+  "状態更新",
+  "상태 새로고침",
+  "Status aktualisieren",
+  "Actualiser le statut",
+  "Actualizar estado"
+ ],
+ "暂无记录": [
+  "No records",
+  "記録なし",
+  "기록 없음",
+  "Keine Einträge",
+  "Aucun enregistrement",
+  "Sin registros"
+ ],
+ "-- 股": [
+  "-- shs",
+  "-- 株",
+  "-- 주",
+  "-- Aktien",
+  "-- actions",
+  "-- acc."
+ ],
+ "快速下单": [
+  "Quick Order",
+  "クイック注文",
+  "빠른 주문",
+  "Schnellorder",
+  "Ordre rapide",
+  "Orden rápida"
+ ],
+ "标准模板": [
+  "Std Template",
+  "標準テンプレート",
+  "표준 템플릿",
+  "Standardvorlage",
+  "Modèle standard",
+  "Plantilla estándar"
+ ],
+ "永续合约": [
+  "Crypto Perp",
+  "無期限先物",
+  "무기한 선물",
+  "Krypto-Perps",
+  "Perps crypto",
+  "Perps cripto"
+ ],
+ "回测区间": [
+  "Date Range",
+  "バックテスト期間",
+  "백테스트 기간",
+  "Backtest-Zeitraum",
+  "Période de backtest",
+  "Periodo de backtest"
+ ],
+ "密封锁定": [
+  "Seal Vault",
+  "金庫封印",
+  "금고 봉인",
+  "Tresor versiegeln",
+  "Sceller le coffre",
+  "Sellar bóveda"
+ ],
+ "智能混合": [
+  "Smart Hybrid",
+  "スマートハイブリッド",
+  "스마트 하이브리드",
+  "Smart-Hybrid",
+  "Hybride intelligent",
+  "Híbrido inteligente"
+ ],
+ "不限日期": [
+  "Any Date",
+  "日付不限",
+  "날짜 무관",
+  "Beliebiges Datum",
+  "Toute date",
+  "Cualquier fecha"
+ ],
+ "模拟撮合": [
+  "Paper Sim",
+  "ペーパー約定",
+  "모의 체결",
+  "Paper-Matching",
+  "Exécution simulée",
+  "Ejecución simulada"
+ ],
+ "滑点预检": [
+  "Pre-Trade",
+  "スリッページ事前確認",
+  "슬리피지 사전 점검",
+  "Slippage-Vorprüfung",
+  "Contrôle glissement",
+  "Comprobación desliz."
+ ],
+ "切换端点": [
+  "Switch Endpoint",
+  "エンドポイント切替",
+  "엔드포인트 전환",
+  "Endpunkt wechseln",
+  "Changer d'endpoint",
+  "Cambiar extremo"
+ ],
+ "审计校验": [
+  "Verify Chain",
+  "監査チェーン検証",
+  "감사 체인 검증",
+  "Audit prüfen",
+  "Vérifier l'audit",
+  "Verificar auditoría"
+ ],
+ "切换模型": [
+  "Switch Model",
+  "モデル切替",
+  "모델 전환",
+  "Modell wechseln",
+  "Changer de modèle",
+  "Cambiar modelo"
+ ],
+ "载入历史": [
+  "Load History",
+  "履歴を読込",
+  "기록 불러오기",
+  "Verlauf laden",
+  "Charger l'historique",
+  "Cargar historial"
+ ],
+ "方向动能": [
+  "Momentum",
+  "方向モメンタム",
+  "방향 모멘텀",
+  "Richtungsmomentum",
+  "Momentum directionnel",
+  "Momentum direccional"
+ ],
+ "衰减告警": [
+  "Decay Alert",
+  "減衰アラート",
+  "감쇠 경고",
+  "Verfallswarnung",
+  "Alerte de dégradation",
+  "Alerta de degradación"
+ ],
+ "刷新文档": [
+  "Reload Docs",
+  "ドキュメント更新",
+  "문서 새로고침",
+  "Dokumente neu laden",
+  "Recharger les docs",
+  "Recargar documentos"
+ ],
+ "纳入观察": [
+  "Watchlist",
+  "ウォッチ追加",
+  "관찰 등록",
+  "Beobachten",
+  "Surveiller",
+  "Vigilar"
+ ],
+ "内置数学": [
+  "Built-in Math",
+  "内蔵数式",
+  "내장 수학",
+  "Eingebaute Mathematik",
+  "Maths intégrées",
+  "Matemáticas integradas"
+ ],
+ "实盘就绪": [
+  "Live Ready",
+  "実取引可能",
+  "실거래 준비",
+  "Live bereit",
+  "Prêt pour le réel",
+  "Listo para real"
+ ],
+ "显示心跳": [
+  "Show Heartbeat",
+  "ハートビート表示",
+  "하트비트 표시",
+  "Heartbeat anzeigen",
+  "Afficher heartbeat",
+  "Mostrar latido"
+ ],
+ "L2 盘口": [
+  "L2 Book",
+  "L2 板",
+  "L2 호가",
+  "L2-Orderbuch",
+  "Carnet L2",
+  "Libro L2"
+ ],
+ "L1 报价": [
+  "L1 Quote",
+  "L1 気配",
+  "L1 호가",
+  "L1-Kurs",
+  "Cotation L1",
+  "Cotización L1"
+ ],
+ "仓位权重%": [
+  "Weight %",
+  "ポジション比率%",
+  "포지션 비중%",
+  "Positionsgewicht %",
+  "Poids position %",
+  "Peso posición %"
+ ],
+ "风险贡献%": [
+  "Risk Contrib %",
+  "リスク寄与%",
+  "리스크 기여%",
+  "Risikobeitrag %",
+  "Contribution risque %",
+  "Contrib. riesgo %"
+ ],
+ "免二次确认": [
+  "No confirm",
+  "再確認なし",
+  "재확인 없음",
+  "Ohne Bestätigung",
+  "Sans confirmation",
+  "Sin confirmación"
+ ],
+ "未部署配方": [
+  "No deployed recipe",
+  "未配備レシピ",
+  "미배포 레시피",
+  "Kein aktives Rezept",
+  "Aucune recette déployée",
+  "Sin receta desplegada"
+ ],
+ "按默认板块": [
+  "Default Order",
+  "既定順",
+  "기본 섹터",
+  "Standardreihenfolge",
+  "Ordre par défaut",
+  "Orden predeterminado"
+ ],
+ "相关性检验": [
+  "Correlation Test",
+  "相関検定",
+  "상관성 검정",
+  "Korrelationstest",
+  "Test de corrélation",
+  "Prueba de correlación"
+ ],
+ "离线可复现": [
+  "Offline Reproducible",
+  "オフライン再現可能",
+  "오프라인 재현 가능",
+  "Offline reproduzierbar",
+  "Reproductible hors ligne",
+  "Reproducible sin conexión"
+ ],
+ "私有仓数据": [
+  "Private Warehouse Data",
+  "Private Daten",
+  "프라이빗 데이터",
+  "Private Daten",
+  "Données privées",
+  "Datos privados"
+ ],
+ "再平衡机制": [
+  "Rebalance Mode",
+  "リバランス方式",
+  "리밸런싱 방식",
+  "Rebalancing-Modus",
+  "Mode de rééquilibrage",
+  "Modo de reequilibrio"
+ ],
+ "一键预设：": [
+  "Presets:",
+  "プリセット：",
+  "프리셋:",
+  "Vorlagen:",
+  "Préréglages :",
+  "Ajustes:"
+ ],
+ "删除自定义": [
+  "Delete Custom",
+  "カスタム削除",
+  "사용자 정의 삭제",
+  "Benutzerdefiniert löschen",
+  "Supprimer personnalisé",
+  "Eliminar personalizado"
+ ],
+ "热插拔插件": [
+  "Hot-Plug Plugins",
+  "ホットプラグ",
+  "핫플러그 플러그인",
+  "Hot-Plug-Plugins",
+  "Plugins à chaud",
+  "Plugins en caliente"
+ ],
+ "等待同步…": [
+  "Syncing...",
+  "同期待ち…",
+  "동기화 대기…",
+  "Synchronisiere…",
+  "Synchronisation…",
+  "Sincronizando…"
+ ],
+ "算力占比%": [
+  "Compute Share %",
+  "演算シェア%",
+  "연산 비중%",
+  "Rechenanteil %",
+  "Part de calcul %",
+  "Cuota cómputo %"
+ ],
+ "L1 实时": [
+  "L1 Live",
+  "L1 ライブ",
+  "L1 실시간",
+  "L1 Live",
+  "L1 en direct",
+  "L1 en vivo"
+ ],
+ "取消自选置顶": [
+  "Unpin from Top",
+  "ピン留め解除",
+  "고정 해제",
+  "Anheftung lösen",
+  "Désépingler",
+  "Desfijar"
+ ],
+ "AI 指挥官": [
+  "AI Copilot",
+  "AIコパイロット",
+  "AI 코파일럿",
+  "AI-Copilot",
+  "Copilote IA",
+  "Copiloto IA"
+ ],
+ "引擎计算中…": [
+  "Engine computing...",
+  "エンジン計算中…",
+  "엔진 계산 중…",
+  "Engine berechnet…",
+  "Calcul moteur…",
+  "Motor calculando…"
+ ],
+ "趋势响应函数": [
+  "Trend Response",
+  "トレンド応答関数",
+  "추세 반응 함수",
+  "Trendreaktionsfunktion",
+  "Fonction réponse tendance",
+  "Función respuesta tendencia"
+ ],
+ "按涨跌幅排序": [
+  "Sort by %Chg",
+  "騰落率順",
+  "등락률 정렬",
+  "Nach % sortieren",
+  "Trier par %",
+  "Ordenar por %"
+ ],
+ "★ 已在自选": [
+  "★ Watchlisted",
+  "★ ウォッチ済み",
+  "★ 관심종목",
+  "★ Beobachtet",
+  "★ Suivi",
+  "★ En seguimiento"
+ ],
+ "载入官方模板": [
+  "Load Official Template",
+  "公式テンプレート読込",
+  "공식 템플릿 불러오기",
+  "Offizielle Vorlage laden",
+  "Charger modèle officiel",
+  "Cargar plantilla oficial"
+ ],
+ "一键导出全端": [
+  "Export All Clients",
+  "全端末エクスポート",
+  "전체 클라이언트 내보내기",
+  "Alle Clients exportieren",
+  "Exporter tous les clients",
+  "Exportar todos los clientes"
+ ],
+ "图表交易 →": [
+  "Trade →",
+  "取引 →",
+  "거래 →",
+  "Handel →",
+  "Trade →",
+  "Operar →"
+ ],
+ "扫描跨盘套利": [
+  "Scan Arbitrage",
+  "クロス取引所裁定スキャン",
+  "교차 거래소 차익 스캔",
+  "Arbitrage-Scan",
+  "Scanner l'arbitrage",
+  "Escanear arbitraje"
+ ],
+ "运行截面分析": [
+  "Run Cross-Section",
+  "クロスセクション実行",
+  "횡단면 분석 실행",
+  "Querschnitt ausführen",
+  "Lancer analyse transversale",
+  "Ejecutar análisis transversal"
+ ],
+ "模拟执行套利": [
+  "Sim Execute Arb",
+  "ペーパー裁定実行",
+  "모의 차익 실행",
+  "Paper-Arbitrage",
+  "Arbitrage simulé",
+  "Arbitraje simulado"
+ ],
+ "硬件算力守护": [
+  "Compute Guard",
+  "演算ガード",
+  "컴퓨트 가드",
+  "Rechenleistungs-Wächter",
+  "Garde de calcul",
+  "Guarda de cómputo"
+ ],
+ "金额 USD": [
+  "Amount USD",
+  "金額 USD",
+  "금액 USD",
+  "Betrag USD",
+  "Montant USD",
+  "Importe USD"
+ ],
+ "立即拉起全栈": [
+  "Launch Stack Now",
+  "即時起動",
+  "즉시 전체 시작",
+  "Stack jetzt starten",
+  "Démarrer la stack",
+  "Iniciar stack ahora"
+ ],
+ "部署至影子盘": [
+  "Deploy Shadow",
+  "シャドウ展開",
+  "섀도우 배포",
+  "Shadow bereitstellen",
+  "Déployer shadow",
+  "Desplegar shadow"
+ ],
+ "市场分析 →": [
+  "Markets →",
+  "マーケット →",
+  "마켓 →",
+  "Märkte →",
+  "Marchés →",
+  "Mercados →"
+ ],
+ "重启托管引擎": [
+  "Restart Engine",
+  "エンジン再起動",
+  "엔진 재시작",
+  "Engine neu starten",
+  "Redémarrer moteur",
+  "Reiniciar motor"
+ ],
+ "提交实盘订单": [
+  "Submit Live Order",
+  "実注文送信",
+  "실주문 제출",
+  "Live-Order senden",
+  "Envoyer ordre réel",
+  "Enviar orden real"
+ ],
+ "风控红线余量": [
+  "Risk Limit Headroom",
+  "リスク余裕",
+  "리스크 한도 여유",
+  "Risikopuffer",
+  "Marge de risque",
+  "Margen de riesgo"
+ ],
+ "暂无雷达数据": [
+  "No radar data",
+  "レーダーデータなし",
+  "레이더 데이터 없음",
+  "Keine Radardaten",
+  "Aucune donnée radar",
+  "Sin datos de radar"
+ ],
+ "☆ 加入自选": [
+  "☆ Watchlist",
+  "☆ ウォッチ追加",
+  "☆ 관심종목 추가",
+  "☆ Beobachten",
+  "☆ Suivre",
+  "☆ Seguir"
+ ],
+ "重抽随机种子": [
+  "Reseed Paths",
+  "シード再抽選",
+  "시드 재추첨",
+  "Seed neu ziehen",
+  "Nouvelle graine",
+  "Nueva semilla"
+ ],
+ "涨跌贡献瀑布": [
+  "Move Contribution Waterfall",
+  "騰落寄与ウォーターフォール",
+  "등락 기여 워터폴",
+  "Beitrags-Wasserfall",
+  "Cascade de contribution",
+  "Cascada de contribución"
+ ],
+ "平掉当前标的": [
+  "Flatten Symbol",
+  "現銘柄を決済",
+  "현재 종목 청산",
+  "Symbol glattstellen",
+  "Clôturer le symbole",
+  "Cerrar símbolo"
+ ],
+ "一键安全拉取": [
+  "Safe Pull Update",
+  "安全取得",
+  "안전 가져오기",
+  "Sicher aktualisieren",
+  "Récupération sûre",
+  "Actualización segura"
+ ],
+ "量化研究模块": [
+  "Quant Research",
+  "クオンツ研究",
+  "퀀트 리서치",
+  "Quant-Forschung",
+  "Recherche quant",
+  "Investigación quant"
+ ],
+ "峰值 PSI": [
+  "Peak PSI",
+  "ピークPSI",
+  "최대 PSI",
+  "Spitzen-PSI",
+  "PSI maximal",
+  "PSI máximo"
+ ],
+ "撤销选中挂单": [
+  "Cancel Selected",
+  "選択注文取消",
+  "선택 주문 취소",
+  "Ausgewählte Order stornieren",
+  "Annuler l'ordre",
+  "Cancelar orden"
+ ],
+ "暂无逐笔成交": [
+  "No recent trades",
+  "約定なし",
+  "최근 체결 없음",
+  "Keine Ausführungen",
+  "Aucune exécution",
+  "Sin operaciones"
+ ],
+ "重扫策略目录": [
+  "Rescan Catalog",
+  "戦略カタログ再走査",
+  "전략 목록 재스캔",
+  "Katalog neu scannen",
+  "Rescanner le catalogue",
+  "Reescanear catálogo"
+ ],
+ "自定义 .py": [
+  "Custom .py",
+  "カスタム .py",
+  "사용자 .py",
+  "Benutzerdef. .py",
+  ".py personnalisé",
+  ".py personalizado"
+ ],
+ "运行两阶段回测": [
+  "Run Backtest",
+  "2段階BT実行",
+  "2단계 백테스트",
+  "Backtest starten",
+  "Lancer backtest",
+  "Ejecutar backtest"
+ ],
+ "买入 / 做多": [
+  "Buy / Long",
+  "買い / ロング",
+  "매수 / 롱",
+  "Kauf / Long",
+  "Achat / Long",
+  "Compra / Largo"
+ ],
+ "暂无实盘候选包": [
+  "No live candidate bundles",
+  "実取引候補なし",
+  "실거래 후보 없음",
+  "Kein Kandidatenpaket",
+  "Aucun bundle candidat",
+  "Sin paquete candidato"
+ ],
+ "盲测夏普 --": [
+  "Blind Sharpe --",
+  "ブラインドSharpe --",
+  "블라인드 샤프 --",
+  "Blind-Sharpe --",
+  "Sharpe aveugle --",
+  "Sharpe ciego --"
+ ],
+ "浏览器打开看板": [
+  "Open Web Dashboard",
+  "ブラウザで開く",
+  "브라우저 열기",
+  "Im Browser öffnen",
+  "Ouvrir le dashboard",
+  "Abrir en navegador"
+ ],
+ "卖出 / 做空": [
+  "Sell / Short",
+  "売り / ショート",
+  "매도 / 숏",
+  "Verkauf / Short",
+  "Vente / Short",
+  "Venta / Corto"
+ ],
+ "检测金库状态…": [
+  "Checking vault status...",
+  "金庫状態を確認中…",
+  "금고 상태 확인 중…",
+  "Tresorstatus prüfen…",
+  "Vérification du coffre…",
+  "Comprobando bóveda…"
+ ],
+ "近对称健康分布": [
+  "Near-Symmetric Healthy Dist",
+  "対称健全分布",
+  "대칭 건강 분포",
+  "Symmetrische Verteilung",
+  "Distribution saine",
+  "Distribución sana"
+ ],
+ "真实大模型直连": [
+  "Live LLM Connected",
+  "実LLM接続",
+  "실제 LLM 연결",
+  "Live-LLM verbunden",
+  "LLM réel connecté",
+  "LLM real conectado"
+ ],
+ "等待数据同步…": [
+  "Waiting for data sync...",
+  "データ同期待ち…",
+  "데이터 동기화 대기…",
+  "Warte auf Daten…",
+  "Attente des données…",
+  "Esperando datos…"
+ ],
+ "K 线": [
+  "K-Line",
+  "Kライン",
+  "K라인",
+  "K-Linie",
+  "K-Ligne",
+  "K-Línea"
+ ],
+ "K 线…": [
+  "K-Line...",
+  "Kライン…",
+  "K라인…",
+  "K-Linie...",
+  "K-Ligne...",
+  "K-Línea..."
+ ],
+ "最近成交记录": [
+  "Recent Fills",
+  "最近の約定履歴",
+  "최근 체결 내역",
+  "Letzte Ausführungen",
+  "Dernières exécutions",
+  "Últimas operaciones"
+ ]
+}

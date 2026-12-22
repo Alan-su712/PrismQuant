@@ -1282,7 +1282,7 @@ class SovereignVault:
             if not self.vault_path.is_file():
                 raise VaultSecurityError("尚未初始化四要素安全金库与身份验证器（Authenticator），无法通过验证器重置密码")
             payload = self._read_vault_unlocked()
-            if not payload.get("enrolled") or not payload.get("totp_secret_b32"):
+            if not payload.get("slots") or not payload.get("totp_secret_b32"):
                 raise VaultSecurityError("尚未绑定 Authenticator 身份验证器，仅可通过恢复出厂设置重置系统")
             lockout_until = float(payload.get("lockout_until", 0.0))
             if cur < lockout_until:

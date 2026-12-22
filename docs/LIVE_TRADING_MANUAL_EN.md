@@ -1,10 +1,10 @@
-# PrismQuant · Lumen OS 1.5 Live Trading Manual & Risk Disclosure
+# PrismQuant · Lumen OS 2.0 Live Trading Manual & Risk Disclosure
 
-> **Open-Source Disclaimer & Risk Notice**: PrismQuant (powered by **Lumen OS 1.5**) is a local-first, self-hosted open-source quantitative research and trading operating system. All capital caps, leverage ceilings, and position sizing parameters are configured and owned solely by the operator. The engine strictly executes deterministic mathematical models (Pure-Math CTA × Alpha-X FSM) according to your settings and **cannot eliminate the risk of capital loss caused by price gaps, flash wicks, liquidity vacuums, exchange outages, API throttling, or out-of-sample model decay**. Only risk capital you can afford to lose, and always progress from sustained paper soaking to small live pilots.
+> **Open-Source Disclaimer & Risk Notice**: PrismQuant (powered by **Lumen OS 2.0**) is a local-first, self-hosted open-source quantitative research and trading operating system. All capital caps, leverage ceilings, and position sizing parameters are configured and owned solely by the operator. The engine strictly executes deterministic mathematical models (Pure-Math CTA × Alpha-X FSM) according to your settings and **cannot eliminate the risk of capital loss caused by price gaps, flash wicks, liquidity vacuums, exchange outages, API throttling, or out-of-sample model decay**. Only risk capital you can afford to lose, and always progress from sustained paper soaking to small live pilots.
 
 ---
 
-## 1. Core Pre-Live Principles & Hard Safety Gates (v0.35.0)
+## 1. Core Pre-Live Principles & Hard Safety Gates (v0.40.0)
 
 1. **Soak First, Pass Gates, Then Scale Gradually (M3 Go-Live Gate)**:
    - Every venue and strategy defaults to **Paper Mode**—the system never silently routes live orders.

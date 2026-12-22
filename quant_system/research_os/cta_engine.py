@@ -68,7 +68,7 @@ def _segment_metrics(
             "turnover": 0.0,
             "dsr_prob": 0.0,
         }
-    eq = np.cumprod(1.0 + np.clip(r, -0.9, 5.0))
+    eq = np.cumprod(1.0 + np.clip(r, -1.0, 5.0))
     tot = float((eq[-1] - 1.0) * 100.0)
     peak = np.maximum.accumulate(np.concatenate([[1.0], eq]))[1:]
     dd = (eq / np.maximum(peak, 1e-12)) - 1.0
@@ -276,14 +276,14 @@ def _precompute_alphax_tactical_overlays(
     T, N = close.shape
     mult = np.ones((T, N), dtype=np.float64)
     maker_flag = np.zeros((T, N), dtype=bool)
-    if T < 24 or N == 0:
+    if T <= 20 or N == 0:
         return mult, maker_flag
 
     # 对含未上市 NaN 或非正价格的面板按列切片独立因果计算，上市后缺口严格因果前向填充（ffill），绝不回填首日价格
     if not np.all(np.isfinite(close) & (close > 0.0)):
         for j in range(N):
             fin_idx = np.where(np.isfinite(close[:, j]) & (close[:, j] > 0.0))[0]
-            if fin_idx.size < 24:
+            if fin_idx.size == 0:
                 continue
             s0 = int(fin_idx[0])
             c_col = np.array(close[s0:, j], dtype=np.float64, copy=True)
@@ -742,7 +742,7 @@ def _run_subset_cta_eval(
         "full": _segment_metrics(rets[26:], turns[26:], interval, market=canon_mkt, timestamps=ts_full),
         "in_sample_80": _segment_metrics(rets[26:oos_split], turns[26:oos_split], interval, market=canon_mkt, timestamps=ts_is),
         "oos_20": _segment_metrics(rets[oos_split:], turns[oos_split:], interval, market=canon_mkt, timestamps=ts_oos),
-        "equity": np.cumprod(1.0 + np.clip(rets, -0.9, 5.0)),
+        "equity": np.cumprod(1.0 + np.clip(rets, -1.0, 5.0)),
     }
 
 
@@ -821,8 +821,12 @@ def run_pure_math_cta_pipeline(
     rebalance_mode: str = "qp_static",
     trend_response_mode: str = "tanh",
     live_prev_weights: Mapping[str, float] | Sequence[float] | None = None,
+    validation_window: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    """运行纯数学多资产 CTA（含三级数学风险桥对比 + 截面选强×微观CTA择时联合 + BTC vs 非BTC对照组 + 80/20盲测）。"""
+    """运行多资产回测。validation_window 为训练结束和测试开始的左闭右开边界。
+
+    指定边界时仅返回独立空仓高保真执行路径，供逐折重训与配对消融使用。
+    """
     panel = _align_universe_panel(panel_by_sym)
     if not panel.get("ok"):
         return panel
@@ -881,6 +885,10 @@ def run_pure_math_cta_pipeline(
         return {"ok": False, "error": f"纯数学 CTA 策略回测至少需要 140 根对齐 K 线，当前仅 {T} 根"}
 
     oos_split = int(T * (1.0 - max(0.10, min(0.35, float(oos_ratio)))))
+    if validation_window is not None:
+        oos_split, test_start = validation_window
+        if not (80 <= oos_split <= test_start - 12 and test_start < T):
+            raise ValueError("训练边界、隔离带或测试窗口无效")
     factors = compute_cs_momentum_factors(panel, oos_split=oos_split)
 
     # 归一化四因子纯数学合成信号（美股/TradFi 屏蔽伪 OI-FR 合成字段，避免常数 VIX 代理污染横截面排序）
@@ -901,65 +909,41 @@ def run_pure_math_cta_pipeline(
     elite_injected_ids: list[str] = []
     eff_elite_blend = max(0.0, min(0.35, float(elite_blend_weight)))
     if elite_factor_formulas and eff_elite_blend > 1e-6:
-        from quant_system.research_os.factor_lab import compile_and_eval_factor
-        from quant_system.research_os.orderflow_features import extract_microstructure_features
+        from quant_system.research_os.factor_lab import compile_and_eval_panel_factor
+        from quant_system.research_os.panel_alpha_algebra import build_aligned_feature_panel
 
+        # 保留发现阶段的二维语义，截面排名不能退化为单标的时间序列排名。
+        bundle = build_aligned_feature_panel(panel_by_sym, market=canon_mkt, interval=interval,
+                                             pit_active_windows=pit_active_windows)
+        row = np.searchsorted(bundle.timestamps, ts)
+        col = [bundle.symbols.index(sym) for sym in syms if sym in bundle.symbols]
+        dest = [j for j, sym in enumerate(syms) if sym in bundle.symbols]
         elite_mat = np.zeros((T, N), dtype=np.float64)
-        valid_elites = [
-            e for e in elite_factor_formulas
-            if isinstance(e, Mapping) and str(e.get("formula") or "").strip() and float(e.get("weight", 0.0)) > 0.0
-        ]
-        if valid_elites:
-            w_e_sum = sum(float(e.get("weight", 0.0)) for e in valid_elites) or 1.0
-            for j, sym in enumerate(syms):
-                sym_bars = panel["aligned_bars"].get(sym) or []
-                if len(sym_bars) != T:
-                    continue
-                # 严格过滤未上市 _unlisted (c=0.0) 占位行，避免 extract_microstructure_features 制造首根上市 log(price/1.0) 尖峰，
-                # 且不在未上市前计入 cumsum 标准化分母
-                listed_idx = [
-                    i_t
-                    for i_t, b in enumerate(sym_bars)
-                    if bool(listed_mask[i_t, j])
-                    and not bool(b.get("_unlisted"))
-                    and float(b.get("c") or 0.0) > 0.0
-                ]
-                if len(listed_idx) < 2:
-                    continue
-                listed_bars = [sym_bars[i_t] for i_t in listed_idx]
-                try:
-                    sym_fields = extract_microstructure_features(listed_bars)["fields"]
-                except Exception:
-                    continue
-                idx_arr_j = np.asarray(listed_idx, dtype=np.int64)
-                acc_j = np.zeros(T, dtype=np.float64)
-                for ef in valid_elites:
-                    try:
-                        raw_ef = compile_and_eval_factor(str(ef["formula"]), sym_fields)
-                        sign_ef = 1.0 if float(ef.get("sign", 1.0)) >= 0.0 else -1.0
-                        w_ef = float(ef.get("weight", 0.0)) / w_e_sum
-                        # 严格因果滚动均值/标准差标准化（仅在已上市有效观测点 [:k+1] 累加，绝不计入未上市占位行）
-                        fin_ef = np.isfinite(raw_ef)
-                        safe_ef = np.where(fin_ef, raw_ef, 0.0)
-                        cnt_ef = np.cumsum(fin_ef.astype(np.float64))
-                        csum = np.cumsum(safe_ef)
-                        csum2 = np.cumsum(safe_ef * safe_ef)
-                        rmean = np.divide(csum, np.maximum(cnt_ef, 1.0))
-                        rvar = np.maximum(np.divide(csum2, np.maximum(cnt_ef, 1.0)) - rmean * rmean, 1e-8)
-                        z_sub = np.where(
-                            fin_ef & (cnt_ef >= 2.0),
-                            np.clip((safe_ef - rmean) / np.sqrt(rvar), -3.0, 3.0),
-                            0.0,
-                        )
-                        acc_j[idx_arr_j] += sign_ef * w_ef * z_sub
-                        eid = str(ef.get("id") or ef["formula"][:24])
-                        if eid not in elite_injected_ids:
-                            elite_injected_ids.append(eid)
-                    except Exception:
-                        continue
-                elite_mat[:, j] = acc_j
-            if elite_injected_ids:
-                composite = (1.0 - eff_elite_blend) * composite + eff_elite_blend * elite_mat
+        used_weight = 0.0
+        present = np.isin(ts, bundle.timestamps)
+        for ef in elite_factor_formulas:
+            weight = float(ef.get("weight", 0.0))
+            if weight <= 0 or not ef.get("formula"):
+                continue
+            try:
+                values = compile_and_eval_panel_factor(str(ef["formula"]), bundle)
+            except ValueError:
+                if validation_window is not None:
+                    raise
+                continue
+            valid = bundle.tradable_mask & np.isfinite(values)
+            safe = np.where(valid, values, 0.0)
+            count = np.cumsum(valid, axis=0)
+            mean = np.cumsum(safe, axis=0) / np.maximum(count, 1)
+            var = np.cumsum(safe * safe, axis=0) / np.maximum(count, 1) - mean * mean
+            z = np.clip((safe - mean) / np.sqrt(np.maximum(var, 1e-8)), -3.0, 3.0)
+            z = np.where(valid & (count >= 2), z, 0.0)
+            sign = 1.0 if float(ef.get("sign", 1.0)) >= 0 else -1.0
+            elite_mat[np.ix_(present, dest)] += sign * weight * z[np.ix_(row[present], col)]
+            used_weight += weight
+            elite_injected_ids.append(str(ef.get("id") or ef["formula"][:24]))
+        if used_weight:
+            composite = (1.0 - eff_elite_blend) * composite + eff_elite_blend * elite_mat / used_weight
 
     # 可选：时空成交量近期度真趋势门控（对应 sig_0522 泛化；仅在已上市区间计算避免未上市零成交污染）
     if recency_gate:
@@ -1117,6 +1101,7 @@ def run_pure_math_cta_pipeline(
     halt_bars = 0
     eq_h = 1.0
     peak_h = 1.0
+    ruined_h = False
     halted = False
     halt_cooldown_base = 10 if str(interval).lower() in {"4h", "1d"} else 24
     halt_cooldown_rem = 0
@@ -1135,7 +1120,13 @@ def run_pure_math_cta_pipeline(
     peak_pnl_acc = np.zeros(N, dtype=np.float64)
     pyramided_flags = np.zeros(N, dtype=bool)
 
-    for t in range(26, T):
+    # 分折只执行下方独立空仓模拟，不继承训练段持仓和熔断状态。
+    for t in range(26, T) if validation_window is None else ():
+        if ruined_h:
+            ret_hifi[t] = 0.0
+            turn_hifi[t] = 0.0
+            cur_w_hifi[:] = 0.0
+            continue
         if halted and halt_cooldown_rem > 0:
             halt_cooldown_rem -= 1
         # 归因统计：跟踪独立正交 Carry 腿损益（严格仅使用截至 t-1 已知的因果资金费开关与结算周期）
@@ -1496,23 +1487,22 @@ def run_pure_math_cta_pipeline(
         turn_bridge[t] = t_brg
         turn_hifi[t] = t_hifi
 
-        eq_h *= max(0.05, 1.0 + ret_hifi[t])
-        if eq_h > peak_h:
-            peak_h = eq_h
+        if 1.0 + ret_hifi[t] <= 0.0:
+            ret_hifi[t] = -1.0
+            eq_h = 0.0
+            ruined_h = True
+            halted = True
+            cur_w_hifi[:] = 0.0
+        else:
+            eq_h *= 1.0 + ret_hifi[t]
+            if eq_h > peak_h:
+                peak_h = eq_h
 
-    # 全段 & 80/20 评估（统一使用日频重采样 + Lo(2002) 自相关修正夏普）
-    ts_full = ts[26:]
-    ts_is = ts[26:oos_split]
-    ts_oos = ts[oos_split:]
-    m_raw_full = _segment_metrics(ret_raw[26:], turn_raw[26:], interval, market=canon_mkt, timestamps=ts_full)
-    m_raw_oos = _segment_metrics(ret_raw[oos_split:], turn_raw[oos_split:], interval, market=canon_mkt, timestamps=ts_oos)
-    m_brg_full = _segment_metrics(ret_bridge[26:], turn_bridge[26:], interval, market=canon_mkt, timestamps=ts_full)
-    m_brg_oos = _segment_metrics(ret_bridge[oos_split:], turn_bridge[oos_split:], interval, market=canon_mkt, timestamps=ts_oos)
-    m_hifi_full = _segment_metrics(ret_hifi[26:], turn_hifi[26:], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_full)
-    m_hifi_is = _segment_metrics(ret_hifi[26:oos_split], turn_hifi[26:oos_split], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_is)
-    m_hifi_oos = _segment_metrics(ret_hifi[oos_split:], turn_hifi[oos_split:], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_oos)
+    # 复用同一高保真模拟器，独立重置每折的持仓、高水位、回撤和熔断状态。
+    if validation_window is not None:
+        weights = np.zeros((T - test_start, N))
+        slippage = np.zeros(T - test_start)
 
-    # 4 折滚动前进验证（Walk-Forward 多折独立盲测：仅用纯 OOS 区间，每折独立重置高水位/回撤/熔断状态，不足样本绝不拿全样本冒充）
     def _simulate_hifi_fold(fold_start: int, fold_end: int) -> tuple[np.ndarray, np.ndarray]:
         f_len = max(0, int(fold_end) - int(fold_start))
         f_rets = np.zeros(f_len, dtype=np.float64)
@@ -1522,6 +1512,7 @@ def run_pure_math_cta_pipeline(
         f_w = np.zeros(N, dtype=np.float64)
         f_eq = 1.0
         f_peak = 1.0
+        f_ruined = False
         f_halted = False
         f_halt_cd = 0
         f_in_rec = False
@@ -1531,7 +1522,7 @@ def run_pure_math_cta_pipeline(
         f_peak_pnl = np.zeros(N, dtype=np.float64)
         f_pyr = np.zeros(N, dtype=bool)
         for fi_off, t_f in enumerate(range(fold_start, fold_end)):
-            if t_f < 26:
+            if t_f < 26 or f_ruined:
                 continue
             if f_halted and f_halt_cd > 0:
                 f_halt_cd -= 1
@@ -1778,12 +1769,47 @@ def run_pure_math_cta_pipeline(
             else:
                 fee_f = t_f_turn * (fee_rate * f_maker_disc)
                 slip_f = t_f_turn * slip_unit_f
+            if validation_window is not None:
+                if t_f == fold_end - 1:
+                    exit_turn = float(np.sum(np.abs(f_w)))
+                    t_f_turn += exit_turn
+                    fee_f += exit_turn * fee_rate
+                    slip_f += exit_turn * slip_unit_f
+                    f_w[:] = 0.0
+                weights[fi_off] = f_w
+                slippage[fi_off] = slip_f
             f_rets[fi_off] = g_f - hold_f - fee_f - slip_f
             f_turns[fi_off] = t_f_turn
-            f_eq *= max(0.05, 1.0 + f_rets[fi_off])
-            if f_eq > f_peak:
-                f_peak = f_eq
+            if 1.0 + f_rets[fi_off] <= 0.0:
+                f_rets[fi_off] = -1.0
+                f_eq = 0.0
+                f_ruined = True
+                f_halted = True
+                f_w[:] = 0.0
+            else:
+                f_eq *= 1.0 + f_rets[fi_off]
+                if f_eq > f_peak:
+                    f_peak = f_eq
         return f_rets, f_turns
+
+    if validation_window is not None:
+        if not hmm_res.get("ok") or hmm_res.get("train_end_idx") != oos_split:
+            raise ValueError("分折模型未在指定训练区间完成拟合")
+        returns, turnover = _simulate_hifi_fold(test_start, T)
+        return {"ok": True, "returns": returns, "turnover": turnover, "weights": weights,
+                "slippage": slippage, "injected": elite_injected_ids, "timestamps": ts[test_start:]}
+
+    # 全段 & 80/20 评估（统一使用日频重采样 + Lo(2002) 自相关修正夏普）
+    ts_full = ts[26:]
+    ts_is = ts[26:oos_split]
+    ts_oos = ts[oos_split:]
+    m_raw_full = _segment_metrics(ret_raw[26:], turn_raw[26:], interval, market=canon_mkt, timestamps=ts_full)
+    m_raw_oos = _segment_metrics(ret_raw[oos_split:], turn_raw[oos_split:], interval, market=canon_mkt, timestamps=ts_oos)
+    m_brg_full = _segment_metrics(ret_bridge[26:], turn_bridge[26:], interval, market=canon_mkt, timestamps=ts_full)
+    m_brg_oos = _segment_metrics(ret_bridge[oos_split:], turn_bridge[oos_split:], interval, market=canon_mkt, timestamps=ts_oos)
+    m_hifi_full = _segment_metrics(ret_hifi[26:], turn_hifi[26:], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_full)
+    m_hifi_is = _segment_metrics(ret_hifi[26:oos_split], turn_hifi[26:oos_split], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_is)
+    m_hifi_oos = _segment_metrics(ret_hifi[oos_split:], turn_hifi[oos_split:], interval, n_trials=eff_trials_dsr, market=canon_mkt, timestamps=ts_oos)
 
     wf_folds: list[dict[str, Any]] = []
     n_wf = 4
@@ -1874,15 +1900,21 @@ def run_pure_math_cta_pipeline(
         and bool(walk_forward["wf_passed"])
     )
 
-    eq_raw = np.cumprod(1.0 + np.clip(ret_raw, -0.9, 5.0))
-    eq_brg = np.cumprod(1.0 + np.clip(ret_bridge, -0.9, 5.0))
-    eq_hifi = np.cumprod(1.0 + np.clip(ret_hifi, -0.9, 5.0))
+    eq_raw = np.cumprod(1.0 + np.clip(ret_raw, -1.0, 5.0))
+    eq_brg = np.cumprod(1.0 + np.clip(ret_bridge, -1.0, 5.0))
+    eq_hifi = np.cumprod(1.0 + np.clip(ret_hifi, -1.0, 5.0))
     stride = max(1, int(math.ceil((T - 26) / 280)))
     sample_indices = list(range(26, T, stride))
     if T > 26 and (not sample_indices or sample_indices[-1] != T - 1):
         sample_indices.append(T - 1)
     curves = []
+    prev_sample_i: int | None = None
     for i in sample_indices:
+        if prev_sample_i is None:
+            interval_turn = float(turn_hifi[i])
+        else:
+            interval_turn = float(np.sum(turn_hifi[prev_sample_i + 1 : i + 1]))
+        prev_sample_i = i
         curves.append({
             "t": int(ts[i]),
             "is_oos": i >= oos_split,
@@ -1890,7 +1922,7 @@ def run_pure_math_cta_pipeline(
             "bridge_eq": round(float(eq_brg[i]), 5),
             "hifi_eq": round(float(eq_hifi[i]), 5),
             "hifi_ret": float(ret_hifi[i]),
-            "hifi_turn": float(turn_hifi[i]),
+            "hifi_turn": interval_turn,
             "derivatives_active": bool(deriv_active_causal[i]),
             "carry_source": carry_source_series[i],
             "regime": regimes[i],
@@ -2090,6 +2122,7 @@ def run_pure_math_cta_pipeline(
         "fast_mode": bool(fast_mode),
         "skipped": (["btc_vs_universe_benchmark"] if fast_mode else []),
         "causal_hmm": bool(hmm_res.get("causal_mode", True)),
+        "elite_injected_ids": elite_injected_ids,
         "full_cov_vol_targeting": True,
         "alphax_tactical_enabled": bool(enable_alphax_tactical),
         "alphax_stops_triggered": int(ax_stops_triggered),
@@ -2109,6 +2142,7 @@ def run_pure_math_cta_pipeline(
         "interval": interval,
         "bars_per_year": float(bpy),
         "oos_bar_returns": [float(x) for x in ret_hifi[oos_split:]],
+        "oos_bar_turnover": [float(x) for x in turn_hifi[oos_split:]],
         "anchor_symbol": anchor_sym,
         "universe_size": N,
         "symbols": syms,
@@ -2284,6 +2318,13 @@ def run_cross_market_blind_validation(
         "target_vol_ann": float(rcp.get("target_vol_ann", 0.25)),
         "high_vol_scale": float(rcp.get("high_vol_scale", 0.35)),
         "corr_cluster_threshold": float(rcp.get("corr_cluster_threshold", 0.70)),
+        "rebalance_mode": str(rcp.get("rebalance_mode", "qp_static")),
+        "trend_response_mode": str(rcp.get("trend_response_mode", "tanh")),
+        "recency_gate": bool(rcp.get("recency_gate", False)),
+        "elite_blend_weight": float(rcp.get("elite_blend_weight", 0.28)),
+        "elite_factor_formulas": [
+            dict(f) for f in (rcp.get("elite_factor_formulas") or []) if isinstance(f, Mapping)
+        ],
     }
     fp_sha256 = hashlib.sha256(
         json.dumps(frozen_params, sort_keys=True, ensure_ascii=False).encode("utf-8")

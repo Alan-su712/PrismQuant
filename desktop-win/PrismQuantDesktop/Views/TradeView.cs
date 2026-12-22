@@ -18,7 +18,7 @@ namespace PrismQuantDesktop.Views;
 /// <summary>
 /// 专业图表交易终端（Avalonia 11 + Skia 零拷贝盘口 + TradingView v5 K 线 + 分段周期槽 + 指标色点胶囊 + 嘉信 L1 / 加密 100ms WS L2 一屏全显）。
 /// </summary>
-public sealed class TradeView : UserControl, IWorkstationView
+public sealed class TradeView : UserControl, IWorkstationView, IDisposable
 {
     private const string DesktopPrefRegPath = @"Software\PrismQuant\Desktop";
 
@@ -71,6 +71,13 @@ public sealed class TradeView : UserControl, IWorkstationView
         ["PAXGUSDT"] = "黄金代币 PAXG", ["XAUTUSDT"] = "泰达黄金 XAUT",
     };
 
+    /// <summary>供 OPRA 期权链等子模块复用的美股 / ETF 标的目录（自动剔除加密 USDT 交易对）。</summary>
+    internal static IEnumerable<KeyValuePair<string, string>> GetTradfiSymbolCatalog()
+        => SymbolNames.Where(kv => !kv.Key.EndsWith("USDT", StringComparison.OrdinalIgnoreCase));
+
+    internal static string LookupTradfiName(string symbol)
+        => (!string.IsNullOrWhiteSpace(symbol) && SymbolNames.TryGetValue(symbol.Trim().ToUpperInvariant(), out var n)) ? n : string.Empty;
+
     /// <summary>智能解析标的中文注释：支持全量美股/ETF/加密，且对加密美股衍生品（如 QQQUSDT / NVDAUSDT / SPCXUSDT）自动剥离后缀回查美股注释。</summary>
     private static string ResolveSymbolName(string symbol, bool isCrypto, string fallback = "")
     {
@@ -116,7 +123,16 @@ public sealed class TradeView : UserControl, IWorkstationView
     private double _lastL1Ask, _lastL1Bid, _lastL1Mid;
     private LiveBookSnapshot? _pendingWsBook;
     private CandleBar? _pendingWsBar;
+    private DateTime _lastKlineSyncUtc = DateTime.UtcNow;
+    private DateTime _lastLivePriceApplyUtc = DateTime.MinValue;
+    private bool _klineSyncInFlight;
     private bool _wsUiFlushScheduled;
+    private readonly List<Button> _quickAmtBtns = [];
+    private double _lastAcctCash;
+    private double _lastAcctEquity;
+    private double _lastOrderRefPx;
+    private string _lastSizingMarket = "";
+    private string _lastSizingBase = "";
 
     private readonly Button _btnTradfi;
     private readonly Button _btnCrypto;
@@ -565,7 +581,7 @@ public sealed class TradeView : UserControl, IWorkstationView
 
     private ScrollViewer BuildUsL1Card()
     {
-        var sp = new StackPanel { Spacing = 5 };
+        var sp = new StackPanel { Spacing = 4 };
         var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         var hl = new StackPanel();
         hl.Children.Add(new TextBlock { Text = "嘉信 L1 最优盘口 (NBBO)", FontSize = 12.5, FontWeight = FontWeight.SemiBold });
@@ -591,9 +607,10 @@ public sealed class TradeView : UserControl, IWorkstationView
         midBox.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
         var mg = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         Grid.SetColumn(_l1LastPx, 0);
-        var ml = new TextBlock { Text = "L1 最新报价", FontSize = 10.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(ml, 1);
-        mg.Children.Add(_l1LastPx); mg.Children.Add(ml);
+        _l1Time.FontSize = 10.5;
+        _l1Time.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(_l1Time, 1);
+        mg.Children.Add(_l1LastPx); mg.Children.Add(_l1Time);
         midBox.Child = mg;
         midBox.PointerPressed += (_, _) => FillLimitPrice(_lastL1Mid);
         sp.Children.Add(midBox);
@@ -610,21 +627,16 @@ public sealed class TradeView : UserControl, IWorkstationView
         }
         AddStat("今开", _l1Open, 0, 0); AddStat("最高", _l1High, 0, 2);
         AddStat("最低", _l1Low, 1, 0); AddStat("日量", _l1Vol, 1, 2);
-        var statsCard = new Border { CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1), Padding = new Thickness(8, 5), Child = statsGrid };
+        var statsCard = new Border { CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1), Padding = new Thickness(8, 4), Child = statsGrid };
         statsCard.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
         statsCard.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
         sp.Children.Add(statsCard);
 
-        var foot = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var rNote = new TextBlock { Text = "真实一档 · 零伪造深度", FontSize = 10, Classes = { "caption" } };
-        Grid.SetColumn(_l1Time, 0); Grid.SetColumn(rNote, 1);
-        foot.Children.Add(_l1Time); foot.Children.Add(rNote);
-        sp.Children.Add(foot);
-
-        var card = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), Padding = new Thickness(10, 8), Child = sp };
+        // 去掉单独的页脚行（报价时间已并入最新价条），整卡高度收紧，常规高度下无需滚动即可完整显示
+        var card = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), Padding = new Thickness(9, 6), Child = sp };
         card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
         card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-        return new ScrollViewer { Padding = new Thickness(8, 2, 8, 6), Content = card };
+        return new ScrollViewer { Padding = new Thickness(6, 2, 6, 4), Content = card, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden };
     }
 
     private static Border MakeMiniBox(string lbl, TextBlock px, TextBlock sz, Action onClick)
@@ -633,7 +645,7 @@ public sealed class TradeView : UserControl, IWorkstationView
         sp.Children.Add(new TextBlock { Text = lbl, FontSize = 10, Classes = { "muted" } });
         sp.Children.Add(px);
         sp.Children.Add(sz);
-        var b = new Border { CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1), Padding = new Thickness(8, 5), Child = sp, Cursor = new Cursor(StandardCursorType.Hand) };
+        var b = new Border { CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1), Padding = new Thickness(8, 3), Child = sp, Cursor = new Cursor(StandardCursorType.Hand) };
         b.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
         b.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
         b.PointerPressed += (_, _) => onClick();
@@ -729,6 +741,19 @@ public sealed class TradeView : UserControl, IWorkstationView
         var txtUsd = UiFactory.MakeInput("500", mono: true);
         txtUsd.Text = "500";
         txtUsd.MinHeight = 28;
+        cmbSizeMode.SelectionChanged += (_, _) =>
+        {
+            string tag = UiFactory.GetComboTag(cmbSizeMode, _market == "crypto" ? "usdt" : "usd");
+            if (_market == "crypto")
+            {
+                string b = ExtractCryptoBaseAsset();
+                txtUsd.Watermark = tag switch { "asset" => $"输入 {b}", "nav_pct" => "输入 %NAV", "risk_r" => "输入 风险%", _ => "输入 USDT" };
+            }
+            else
+            {
+                txtUsd.Watermark = tag switch { "asset" => "输入 股/张数", "nav_pct" => "输入 %NAV", "risk_r" => "输入 风险%", _ => "输入 USD" };
+            }
+        };
         sp.Children.Add(InlineField("委托量", txtUsd));
 
         var txtSl = UiFactory.MakeInput("SL 止损(选)", mono: true);
@@ -739,7 +764,13 @@ public sealed class TradeView : UserControl, IWorkstationView
         brGrid.Children.Add(txtSl); brGrid.Children.Add(txtTp);
         sp.Children.Add(InlineField("Bracket", brGrid));
 
-        var chkReduce = new CheckBox { Content = "只减仓 Reduce-Only", FontSize = 10.5, IsChecked = false };
+        var chkReduce = new CheckBox
+        {
+            Content = new TextBlock { Text = "只减仓 Reduce-Only", FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1.5, 0, 0) },
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            IsChecked = false,
+        };
         var bPreview = new Button { Content = "滑点预检", Classes = { "ghost" }, Padding = new Thickness(8, 2), FontSize = 10.5 };
         bPreview.Click += async (_, _) => await PreviewOrderAsync();
         var auxRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -748,12 +779,35 @@ public sealed class TradeView : UserControl, IWorkstationView
         sp.Children.Add(auxRow);
 
         var qGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,4,*,4,*,4,*") };
+        double[] pcts = [0.25, 0.50, 0.75, 1.00];
         var amts = new[] { ("$200", "200"), ("$500", "500"), ("$1k", "1000"), ("$2.5k", "2500") };
         for (int i = 0; i < amts.Length; i++)
         {
+            int idx = i;
             var qb = new Button { Content = amts[i].Item1, Classes = { "ghost" }, Padding = new Thickness(3, 2.5), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Stretch };
-            string v = amts[i].Item2;
-            qb.Click += (_, _) => txtUsd.Text = v;
+            string usdVal = amts[i].Item2;
+            double pct = pcts[idx];
+            qb.Click += (_, _) =>
+            {
+                if (_market == "crypto")
+                {
+                    string sm = UiFactory.GetComboTag(cmbSizeMode, "usdt");
+                    double avail = _lastAcctCash > 0 ? _lastAcctCash : 0;
+                    if (sm == "nav_pct") txtUsd.Text = $"{pct * 100:0}";
+                    else if (sm == "risk_r") txtUsd.Text = $"{pct * 2.0:0.##}";
+                    else if (sm == "asset" && avail > 0 && _lastOrderRefPx > 0)
+                        txtUsd.Text = (avail * pct / _lastOrderRefPx).ToString("0.#####");
+                    else if (avail > 0)
+                        txtUsd.Text = Math.Floor(avail * pct).ToString("0");
+                    else
+                        txtUsd.Text = idx switch { 0 => "100", 1 => "250", 2 => "500", _ => "1000" };
+                }
+                else
+                {
+                    txtUsd.Text = usdVal;
+                }
+            };
+            _quickAmtBtns.Add(qb);
             Grid.SetColumn(qb, i * 2);
             qGrid.Children.Add(qb);
         }
@@ -813,9 +867,14 @@ public sealed class TradeView : UserControl, IWorkstationView
         SyncBookPaneVisibility();
         RestartLiveFeeds();
 
-        // 优先从两级持久化缓存 0ms 秒开新标的 K 线，杜绝切换时残留旧标的头价与漫长等待
+        // 优先从整包快照缓存 0ms 秒开新标的 K 线 + 盘口 + 账户 + 委托，其次回退单 K 线缓存
+        string snapKey = $"term_snap_{_market}_{_symbol}_{_interval}_{_mode}";
         string ck = BackgroundWarmupService.KlineCacheKey(_market, _symbol, _interval);
-        if (DesktopCacheService.TryGet(ck, out var cachedKo, out var savedUtc))
+        if (DesktopCacheService.TryGet(snapKey, out var cachedSnap, out var snapSavedUtc))
+        {
+            ApplyTerminalSnapshot(cachedSnap, resetViewport: true, ageBadge: DesktopCacheService.FormatAgeBadge(snapSavedUtc));
+        }
+        else if (DesktopCacheService.TryGet(ck, out var cachedKo, out var savedUtc))
         {
             var ko = cachedKo.GetObj("klines");
             if (ko.ValueKind != JsonValueKind.Object) ko = cachedKo;
@@ -826,6 +885,7 @@ public sealed class TradeView : UserControl, IWorkstationView
                 _klineChart.SetCandles(bars, resetViewport: true);
                 _txtKlineSrc.Text = $"{ko.GetStrOr("source", "cache")} · {bars.Count} 根 · {DesktopCacheService.FormatAgeBadge(savedUtc)}";
                 _txtLastPx.Text = JsonExt.FmtPx(bars[^1].Close);
+                _l1Time.Text = "--";
                 double? chg = ko.GetDouble("change_pct") ?? (bars.Count >= 2 && bars[0].Open > 0 ? (bars[^1].Close - bars[0].Open) / bars[0].Open * 100 : null);
                 if (chg.HasValue)
                 {
@@ -884,6 +944,7 @@ public sealed class TradeView : UserControl, IWorkstationView
         UiFactory.SetExclusiveClass(_btnSingleMode, "seg-active", "seg", mode == "single");
         UiFactory.SetExclusiveClass(_btnQuadMode, "seg-active", "seg", _quadMatrixMode);
         UiFactory.SetExclusiveClass(_btnOptMode, "seg-active", "seg", _optionsMode);
+        if (!_optionsMode) _optionsPanel.DismissTransientOverlays();
         _centerSinglePane.IsVisible = mode == "single";
         _multiMatrix.IsVisible = _quadMatrixMode;
         _optionsPanel.IsVisible = _optionsMode;
@@ -985,7 +1046,57 @@ public sealed class TradeView : UserControl, IWorkstationView
         _mktBadgeTxt.Text = cr ? "加密 · 永续" : "美股 · USD";
         _txtSymTitle.Text = cr && _symbol.EndsWith("USDT") && _symbol.Length > 4 ? $"{_symbol[..^4]}/USDT" : _symbol;
         _txtSymName.Text = ResolveSymbolName(_symbol, cr, cr ? "永续合约" : "");
+        SyncOrderPanelForMarket();
         SyncStarWatchButton();
+    }
+
+    private string ExtractCryptoBaseAsset()
+    {
+        string s = (_symbol ?? "BTCUSDT").Trim().ToUpperInvariant();
+        foreach (string q in new[] { "USDT", "USDC", "FDUSD", "BUSD", "USD" })
+        {
+            if (s.EndsWith(q, StringComparison.Ordinal) && s.Length > q.Length)
+                return s[..^q.Length];
+        }
+        return s;
+    }
+
+    private void SyncOrderPanelForMarket()
+    {
+        if (_cmbSizeMode == null || _quickAmtBtns.Count < 4) return;
+        bool cr = _market == "crypto";
+        string baseAsset = cr ? ExtractCryptoBaseAsset() : "";
+        if (_lastSizingMarket == _market && _lastSizingBase == baseAsset) return;
+        _lastSizingMarket = _market;
+        _lastSizingBase = baseAsset;
+
+        string prevTag = UiFactory.GetComboTag(_cmbSizeMode, cr ? "usdt" : "usd");
+        _cmbSizeMode.Items.Clear();
+        if (cr)
+        {
+            // 加密市场原生计价方式：USDT 金额 / 币量(BTC/ETH/BNB...) / 净值 %NAV / 1R 风险%
+            string[] labels = ["USDT 金额", $"数量 {baseAsset}", "净值 %NAV", "1R 风险%"];
+            string[] tags = ["usdt", "asset", "nav_pct", "risk_r"];
+            for (int i = 0; i < tags.Length; i++)
+                _cmbSizeMode.Items.Add(new ComboBoxItem { Content = labels[i], Tag = tags[i] });
+            string wantTag = prevTag is "asset" or "nav_pct" or "risk_r" ? prevTag : "usdt";
+            UiFactory.SelectComboTag(_cmbSizeMode, wantTag);
+            string[] qLabels = ["25%", "50%", "75%", "100%"];
+            for (int i = 0; i < 4; i++) _quickAmtBtns[i].Content = qLabels[i];
+            _txtUsd.Watermark = wantTag == "asset" ? $"输入 {baseAsset}" : "输入 USDT";
+        }
+        else
+        {
+            string[] labels = ["金额 USD", "股 / 张数", "净值 %NAV", "1R 风险%"];
+            string[] tags = ["usd", "asset", "nav_pct", "risk_r"];
+            for (int i = 0; i < tags.Length; i++)
+                _cmbSizeMode.Items.Add(new ComboBoxItem { Content = labels[i], Tag = tags[i] });
+            string wantTag = prevTag is "asset" or "nav_pct" or "risk_r" ? prevTag : "usd";
+            UiFactory.SelectComboTag(_cmbSizeMode, wantTag);
+            string[] qLabels = ["$200", "$500", "$1k", "$2.5k"];
+            for (int i = 0; i < 4; i++) _quickAmtBtns[i].Content = qLabels[i];
+            _txtUsd.Watermark = "500";
+        }
     }
 
     private void SyncStarWatchButton()
@@ -1429,9 +1540,74 @@ public sealed class TradeView : UserControl, IWorkstationView
 
     private int ComputeOptimalBookSideLevels()
     {
+        // 按盘口区实际高度计算每侧档数，并把行高拉伸到刚好填满，底部不再留白
+        const double header = 22.0;
+        const double minRow = 21.0;
         double h = _gridBook.Bounds.Height;
-        if (h <= 40) return 5;
-        return Math.Clamp((int)Math.Floor((h - 26.0) / 42.0), 4, 8);
+        if (h <= 60) return 5;
+        double avail = h - header - 1.0;
+        int perSide = Math.Clamp((int)Math.Floor(avail / minRow / 2.0), 3, 10);
+        float fitRow = (float)Math.Clamp(Math.Floor(avail / (perSide * 2.0) * 10) / 10, minRow, 34.0);
+        if (Math.Abs(_gridBook.RowHeight - fitRow) > 0.05f) _gridBook.RowHeight = fitRow;
+        return perSide;
+    }
+
+    private static long IntervalToSeconds(string iv) => (iv ?? "").Trim().ToLowerInvariant() switch
+    {
+        "1m" => 60, "3m" => 180, "5m" => 300, "15m" => 900, "30m" => 1800,
+        "1h" => 3600, "2h" => 7200, "4h" => 14400, "6h" => 21600, "12h" => 43200,
+        "1d" => 86400, "1w" => 604800,
+        _ => 0,
+    };
+
+    /// <summary>
+    /// 用实时价推进 K 线（节流 250ms）。加密 7×24 可自动开新柱；
+    /// 美股有效实时盘口（含 23H 夜盘 / 盘前盘后）在分钟/小时周期按 quote_time_ms 独立开柱，杜绝篡改已收盘历史柱或与定时同步来回跳变。
+    /// </summary>
+    private void ApplyLivePriceToChart(double px, long quoteTsSec = 0, string feedSource = "", string marketSession = "")
+    {
+        if (px <= 0) return;
+        if ((DateTime.UtcNow - _lastLivePriceApplyUtc).TotalMilliseconds < 250) return;
+        string feed = feedSource.Trim().ToLowerInvariant();
+        if (feed.Contains("offline") || feed.Contains("fallback")) return;
+
+        _lastLivePriceApplyUtc = DateTime.UtcNow;
+        bool crypto = _market == "crypto";
+        long sec = IntervalToSeconds(_interval);
+        bool allowNewBar = sec > 0 && sec < (crypto ? 604800 : 86400);
+        if (!crypto)
+        {
+            string sess = marketSession.Trim().ToLowerInvariant();
+            if (sess == "offline") return;
+            // 美股有效报价且非日线/周线：若跨越多根周期（如隔夜跳空），用真实最新价跳空开新柱
+            bool isExtended = sess is "pre_market" or "after_hours" or "overnight" or "maintenance";
+            _klineChart.ApplyLivePrice(px, sec, allowNewBar: allowNewBar && (quoteTsSec > 0 || isExtended || sess == "open"), quoteTsSec: quoteTsSec, gapOpen: isExtended);
+            return;
+        }
+        _klineChart.ApplyLivePrice(px, sec, allowNewBar: allowNewBar, quoteTsSec: quoteTsSec, gapOpen: false);
+    }
+
+    /// <summary>定时静默校准 K 线（保留本地实时柱、保持当前缩放视口，绝不把实时价打回历史旧柱）。</summary>
+    private async Task SyncKlinesSilentAsync()
+    {
+        if (_klineSyncInFlight) return;
+        _klineSyncInFlight = true;
+        _lastKlineSyncUtc = DateTime.UtcNow;
+        try
+        {
+            int seq = _klineSeq;
+            string m = _market, s = _symbol, iv = _interval;
+            var res = await _host.Api.GetAsync($"/api/terminal/klines?market={Uri.EscapeDataString(m)}&symbol={Uri.EscapeDataString(s)}&interval={Uri.EscapeDataString(iv)}&limit=1000", suppressAuthEvent: true, timeoutSec: 20);
+            if (!res.Ok || seq != _klineSeq || m != _market || s != _symbol || iv != _interval) return;
+            var ko = res.Data.GetObj("klines");
+            if (ko.ValueKind != JsonValueKind.Object) ko = res.Data;
+            var bars = ParseCandles(ko.GetArr("candles"));
+            if (bars.Count == 0) return;
+            DesktopCacheService.Set(BackgroundWarmupService.KlineCacheKey(m, s, iv), res.Data);
+            _klineChart.MergeSyncedCandles(bars);
+        }
+        catch { }
+        finally { _klineSyncInFlight = false; }
     }
 
     private void ScheduleWsFlush()
@@ -1454,7 +1630,9 @@ public sealed class TradeView : UserControl, IWorkstationView
                 foreach (var b in bids) rows.Add(new("买", JsonExt.FmtPx(b.Price), JsonExt.FmtNum(b.Qty, 5), b.Price, Math.Clamp(b.Qty / maxSz * 100, 5, 100), 1));
                 _gridBook.SetRows(rows, r => [r.Side, r.Price, r.Size], r => (r.DepthPct, r.Dir));
                 _txtSpread.Text = $"WS · {snap.SpreadBps:F2} bps";
+                if (snap.MidPrice > 0) _lastOrderRefPx = snap.MidPrice;
                 _txtLastPx.Text = JsonExt.FmtPx(snap.MidPrice);
+                ApplyLivePriceToChart(snap.MidPrice);
                 if (snap.MidPrice > 0 && _watchQuoteBoxes.TryGetValue(_symbol, out var wsBox))
                 {
                     double prevP = _watchQuotes.TryGetValue(_symbol, out var curQ) ? curQ.Px : 0;
@@ -1470,13 +1648,17 @@ public sealed class TradeView : UserControl, IWorkstationView
 
     private async Task FastPollBookAsync()
     {
-        if (!IsVisible) return;
+        if (!UiActivityGate.IsHostShown(this)) return;
         // 左侧自选列表每 2.5s 自动实时刷新全部标的报价与涨跌幅
         if ((DateTime.UtcNow - _lastWatchQuotePollUtc).TotalSeconds >= 2.5 && !_watchQuotePollInFlight)
         {
             _lastWatchQuotePollUtc = DateTime.UtcNow;
             _ = RefreshWatchQuotesAsync(_market);
         }
+        // K 线定时校准：WS 在线 60s 一次，轮询模式 15s 一次
+        double syncEvery = _market == "crypto" && _cryptoWs.IsConnected ? 60 : 15;
+        if ((DateTime.UtcNow - _lastKlineSyncUtc).TotalSeconds >= syncEvery)
+            _ = SyncKlinesSilentAsync();
         if (_pollInFlight) return;
         if (_market == "crypto" && _cryptoWs.IsConnected) return;
         _pollInFlight = true;
@@ -1492,7 +1674,13 @@ public sealed class TradeView : UserControl, IWorkstationView
                 double livePx = book.GetDouble("last_price", "mid_price") ?? 0;
                 if (livePx > 0)
                 {
+                    _lastOrderRefPx = livePx;
                     _txtLastPx.Text = JsonExt.FmtPx(livePx);
+                    long qMs = (long)(book.GetNum("quote_time_ms", 0));
+                    long qSec = qMs > 10_000_000_000L ? qMs / 1000L : (qMs > 0 ? qMs : 0);
+                    string feedSrc = book.GetStr("feed_source");
+                    string sess = book.GetStr("market_session");
+                    ApplyLivePriceToChart(livePx, qSec, feedSrc, sess);
                     if (_watchQuoteBoxes.TryGetValue(s, out var wBox))
                     {
                         double prevP = _watchQuotes.TryGetValue(s, out var oldQ) ? oldQ.Px : 0;
@@ -1537,31 +1725,56 @@ public sealed class TradeView : UserControl, IWorkstationView
         _klineChart.IntervalLabel = iv;
         _klineChart.SetCandles(bars, resetViewport: !showedCache);
         _txtKlineSrc.Text = $"{ko.GetStr("source")} · {bars.Count} 根";
-        if (LocaleService.IsEnglish) LocaleService.ApplyToTree(this);
+        if (!LocaleService.IsDefaultChinese) LocaleService.ApplyToTree(this);
     }
 
     public async Task RefreshAsync(bool silent = false)
     {
         int seq = ++_snapSeq;
-        string m = _market, s = _symbol, iv = _interval;
-        var res = await _host.Api.GetAsync($"/api/terminal/snapshot?market={Uri.EscapeDataString(m)}&symbol={Uri.EscapeDataString(s)}&interval={Uri.EscapeDataString(iv)}&mode={_mode}&limit=800");
+        string m = _market, s = _symbol, iv = _interval, md = _mode;
+        string snapKey = $"term_snap_{m}_{s}_{iv}_{md}";
+        bool showedCache = false;
+        if (_lastSnapshot.ValueKind != JsonValueKind.Object && DesktopCacheService.TryGet(snapKey, out var cSnap, out var cUtc))
+        {
+            ApplyTerminalSnapshot(cSnap, resetViewport: true, ageBadge: DesktopCacheService.FormatAgeBadge(cUtc));
+            showedCache = true;
+        }
+
+        var res = await _host.Api.GetSwrAsync(
+            $"/api/terminal/snapshot?market={Uri.EscapeDataString(m)}&symbol={Uri.EscapeDataString(s)}&interval={Uri.EscapeDataString(iv)}&mode={md}&limit=800",
+            TimeSpan.FromSeconds(8),
+            forceNetwork: !silent,
+            suppressAuthEvent: silent);
         if (seq != _snapSeq || m != _market || s != _symbol || !res.Ok) { _klineChart.SetLoading(false); return; }
 
-        _lastSnapshot = res.Data;
-        ApplyModeVisuals(res.Data.GetObj("live_safety"));
+        DesktopCacheService.Set(snapKey, res.Data);
         _ = RefreshWatchQuotesAsync(m);
+        ApplyTerminalSnapshot(res.Data, resetViewport: !silent && !showedCache);
+        if (!LocaleService.IsDefaultChinese) LocaleService.ApplyToTree(this);
+    }
 
-        var ko = res.Data.GetObj("klines");
+    private void ApplyTerminalSnapshot(JsonElement snapData, bool resetViewport, string? ageBadge = null)
+    {
+        _lastSnapshot = snapData;
+        ApplyModeVisuals(snapData.GetObj("live_safety"));
+
+        var ko = snapData.GetObj("klines");
         var rawC = ko.GetArr("candles");
-        if (rawC.Count == 0) rawC = res.Data.GetArr("candles");
+        if (rawC.Count == 0) rawC = snapData.GetArr("candles");
         var bars = ParseCandles(rawC);
         if (bars.Count > 0)
         {
-            if (ko.ValueKind == JsonValueKind.Object)
-                DesktopCacheService.Set(BackgroundWarmupService.KlineCacheKey(m, s, iv), res.Data);
-            _klineChart.IntervalLabel = iv;
-            _klineChart.SetCandles(bars, resetViewport: !silent);
-            _txtKlineSrc.Text = $"{ko.GetStr("source")} · {bars.Count} 根";
+            if (string.IsNullOrEmpty(ageBadge) && ko.ValueKind == JsonValueKind.Object)
+                DesktopCacheService.Set(BackgroundWarmupService.KlineCacheKey(_market, _symbol, _interval), snapData);
+            _klineChart.IntervalLabel = _interval;
+            if (resetViewport)
+                _klineChart.SetCandles(bars, resetViewport: true);
+            else
+                _klineChart.MergeSyncedCandles(bars);
+            string src = ko.GetStrOr("source", "cache");
+            _txtKlineSrc.Text = string.IsNullOrEmpty(ageBadge)
+                ? $"{src} · {bars.Count} 根"
+                : $"{src} · {bars.Count} 根 · {ageBadge}";
             double? chg = ko.GetDouble("change_pct") ?? (bars.Count >= 2 && bars[0].Open > 0 ? (bars[^1].Close - bars[0].Open) / bars[0].Open * 100 : null);
             if (chg.HasValue)
             {
@@ -1573,16 +1786,33 @@ public sealed class TradeView : UserControl, IWorkstationView
         }
         else _klineChart.SetLoading(false);
 
-        var book = res.Data.GetObj("book");
+        var book = snapData.GetObj("book");
         double? lastPx = book.GetDouble("last_price", "mid_price", "mid") ?? (bars.Count > 0 ? bars[^1].Close : null);
+        if (lastPx.HasValue && lastPx.Value > 0)
+        {
+            _lastOrderRefPx = lastPx.Value;
+            if (string.IsNullOrEmpty(ageBadge) && book.ValueKind == JsonValueKind.Object)
+            {
+                long qMs = (long)(book.GetNum("quote_time_ms", 0));
+                long qSec = qMs > 10_000_000_000L ? qMs / 1000L : (qMs > 0 ? qMs : 0);
+                _lastLivePriceApplyUtc = DateTime.MinValue;
+                ApplyLivePriceToChart(lastPx.Value, qSec, book.GetStr("feed_source"), book.GetStr("market_session"));
+            }
+        }
         _txtLastPx.Text = JsonExt.FmtPx(lastPx);
 
-        var acct = res.Data.GetObj("account");
-        _txtAcctSum.Text = $"{(_mode == "live" ? "实盘" : "模拟")} · 现金 {JsonExt.FmtUsd(acct.GetDouble("cash_available", "cash_total", "cash"))} · 净值 {JsonExt.FmtUsd(acct.GetDouble("equity"))}";
+        var acct = snapData.GetObj("account");
+        double cashVal = acct.GetDouble("cash_available", "cash_total", "cash") ?? 0;
+        double eqVal = acct.GetDouble("equity") ?? 0;
+        if (cashVal > 0) _lastAcctCash = cashVal;
+        if (eqVal > 0) _lastAcctEquity = eqVal;
+        if (_market == "crypto")
+            _txtAcctSum.Text = $"{(_mode == "live" ? "实盘" : "模拟")} · 可用 {cashVal:N2} USDT · 净值 {eqVal:N2} USDT";
+        else
+            _txtAcctSum.Text = $"{(_mode == "live" ? "实盘" : "模拟")} · 现金 {JsonExt.FmtUsd(cashVal)} · 净值 {JsonExt.FmtUsd(eqVal)}";
 
-        RenderBookAndTicks(book, res.Data);
+        RenderBookAndTicks(book, snapData);
         RenderBlotter();
-        if (LocaleService.IsEnglish) LocaleService.ApplyToTree(this);
     }
 
     private static List<CandleBar> ParseCandles(List<JsonElement> raw) =>
@@ -1630,7 +1860,7 @@ public sealed class TradeView : UserControl, IWorkstationView
             _l1Low.Text = JsonExt.FmtPx(ds.GetDouble("low"));
             double vol = ds.GetNum("volume", 0);
             _l1Vol.Text = vol >= 1e6 ? $"{vol / 1e6:F2}M" : (vol >= 1e3 ? $"{vol / 1e3:F1}K" : $"{vol:N0}");
-            _l1Time.Text = $"报价时间 {DateTime.Now:HH:mm:ss}";
+            _l1Time.Text = $"L1 最新 · {DateTime.Now:HH:mm:ss}";
         }
         else if (!_cryptoWs.IsConnected)
         {
@@ -1683,7 +1913,16 @@ public sealed class TradeView : UserControl, IWorkstationView
             }
             else if ((acct.GetDouble("position_qty") ?? 0) != 0)
             {
-                rows.Add(new(_symbol, JsonExt.FmtNum(acct.GetDouble("position_qty"), 5), JsonExt.FmtPx(acct.GetDouble("position_avg_price")), JsonExt.FmtUsd(acct.GetDouble("position_value")), JsonExt.FmtUsd(acct.GetDouble("total_pnl"))));
+                if (_market == "crypto")
+                {
+                    double pVal = acct.GetDouble("position_value") ?? 0;
+                    double pPnl = acct.GetDouble("total_pnl") ?? 0;
+                    rows.Add(new(_symbol, JsonExt.FmtNum(acct.GetDouble("position_qty"), 5), JsonExt.FmtPx(acct.GetDouble("position_avg_price")), $"{pVal:N2} USDT", $"{(pPnl >= 0 ? "+" : "")}{pPnl:N2} USDT"));
+                }
+                else
+                {
+                    rows.Add(new(_symbol, JsonExt.FmtNum(acct.GetDouble("position_qty"), 5), JsonExt.FmtPx(acct.GetDouble("position_avg_price")), JsonExt.FmtUsd(acct.GetDouble("position_value")), JsonExt.FmtUsd(acct.GetDouble("total_pnl"))));
+                }
             }
         }
         else if (_blotterTab == "ord")
@@ -1724,7 +1963,8 @@ public sealed class TradeView : UserControl, IWorkstationView
         var d = res.Data;
         var warns = d.GetArr("warnings").Select(x => x.GetStr()).Where(x => !string.IsNullOrWhiteSpace(x)).ToList();
         string warnLine = warns.Count > 0 ? $"\n风控提示：{string.Join("；", warns)}" : "";
-        ShowOrderMsg($"预估成交 {d.GetNum("qty"):0.####} · 冲击 {d.GetNum("est_impact_bps"):F2}bp · 费 ${d.GetNum("est_fee_usd"):F3} · 集中度 {d.GetNum("post_trade_concentration_pct"):F1}%{warnLine}");
+        string feeUnit = _market == "crypto" ? $"{d.GetNum("est_fee_usd"):F3} USDT" : $"${d.GetNum("est_fee_usd"):F3}";
+        ShowOrderMsg($"预估成交 {d.GetNum("qty"):0.####} · 冲击 {d.GetNum("est_impact_bps"):F2}bp · 费 {feeUnit} · 集中度 {d.GetNum("post_trade_concentration_pct"):F1}%{warnLine}");
     }
 
     private async Task SubmitOrderAsync()
@@ -1930,4 +2170,11 @@ public sealed class TradeView : UserControl, IWorkstationView
     {
         DesktopPaths.WriteJsonAtomic(TradePrefsFile, new { fast_order_enabled = on }, indented: false);
     }
+
+    public void Dispose()
+    {
+        _fastPollTimer.Stop();
+        try { _cryptoWs.Dispose(); } catch { }
+    }
 }
+

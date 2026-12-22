@@ -632,9 +632,14 @@ def _simulate_stage_a_next_open(
 
     eq = 1.0
     cur_pos = 0.0
+    ruined = False
     trades = 0
     turnover = 0.0
     for i in range(lo, hi):
+        if ruined:
+            pos_out[i] = 0.0
+            ret_out[i] = 0.0
+            continue
         c_prev = max(float(closes[i - 1]), 1e-12)
         o_i = float(opens[i]) if (math.isfinite(float(opens[i])) and float(opens[i]) > 1e-12) else c_prev
         c_i = max(float(closes[i]), 1e-12)
@@ -642,9 +647,16 @@ def _simulate_stage_a_next_open(
         intraday_ret = (c_i - o_i) / o_i
 
         eq_prev = eq
-        denom_gap = max(0.05, 1.0 + cur_pos * gap_ret)
-        eq_open = eq_prev * denom_gap
-        w_open_pre = (cur_pos * (1.0 + gap_ret)) / denom_gap
+        raw_denom_gap = 1.0 + cur_pos * gap_ret
+        if raw_denom_gap <= 0.0:
+            ruined = True
+            cur_pos = 0.0
+            eq = 0.0
+            pos_out[i] = 0.0
+            ret_out[i] = -1.0
+            continue
+        eq_open = eq_prev * raw_denom_gap
+        w_open_pre = (cur_pos * (1.0 + gap_ret)) / raw_denom_gap
         if abs(w_open_pre) < 1e-12:
             w_open_pre = 0.0
 
@@ -654,10 +666,25 @@ def _simulate_stage_a_next_open(
             trades += 1
             turnover += delta
         fee_cost = delta * fast_fee
-        eq_after_cost = eq_open * max(0.05, 1.0 - fee_cost)
-        denom_close = max(0.05, 1.0 + new_pos * intraday_ret)
-        eq_close = eq_after_cost * denom_close
-        w_close = (new_pos * (1.0 + intraday_ret)) / denom_close
+        net_fee_mult = 1.0 - fee_cost
+        if net_fee_mult <= 0.0:
+            ruined = True
+            cur_pos = 0.0
+            eq = 0.0
+            pos_out[i] = 0.0
+            ret_out[i] = -1.0
+            continue
+        eq_after_cost = eq_open * net_fee_mult
+        raw_denom_close = 1.0 + new_pos * intraday_ret
+        if raw_denom_close <= 0.0:
+            ruined = True
+            cur_pos = 0.0
+            eq = 0.0
+            pos_out[i] = 0.0
+            ret_out[i] = -1.0
+            continue
+        eq_close = eq_after_cost * raw_denom_close
+        w_close = (new_pos * (1.0 + intraday_ret)) / raw_denom_close
         if abs(w_close) < 1e-12:
             w_close = 0.0
         cur_pos = w_close
@@ -666,12 +693,20 @@ def _simulate_stage_a_next_open(
             liq_d = abs(cur_pos)
             trades += 1
             turnover += liq_d
-            eq_close *= max(0.05, 1.0 - liq_d * fast_fee)
+            liq_mult = 1.0 - liq_d * fast_fee
+            if liq_mult <= 0.0:
+                ruined = True
+                eq_close = 0.0
+            else:
+                eq_close *= liq_mult
             cur_pos = 0.0
 
         pos_out[i] = cur_pos
-        ret_out[i] = (eq_close / max(eq_prev, 1e-12)) - 1.0
-        eq = eq_close
+        ret_out[i] = -1.0 if eq_close <= 0.0 else (eq_close / max(eq_prev, 1e-12)) - 1.0
+        eq = max(0.0, eq_close)
+        if eq <= 0.0:
+            ruined = True
+            cur_pos = 0.0
 
     return pos_out, ret_out, trades, turnover
 
@@ -818,6 +853,7 @@ def _run_stage_b_sim_core(
 
     eq_sim = 1.0
     peak_sim = 1.0
+    ruined_sim = False
     cur_sim = float(initial_position)
     if lo > 0 and lo - 1 < n:
         pos_sim_list[lo - 1] = cur_sim
@@ -829,6 +865,10 @@ def _run_stage_b_sim_core(
     min_hold_suppressed = 0
 
     for i in range(lo, hi):
+        if ruined_sim:
+            pos_sim_list[i] = 0.0
+            ret_sim_list[i] = 0.0
+            continue
         c_prev = closes_l[i - 1] if closes_l[i - 1] > 1e-12 else 1e-12
         o_raw = opens_l[i]
         o_i = o_raw if (math.isfinite(o_raw) and o_raw > 1e-12) else c_prev
@@ -838,10 +878,17 @@ def _run_stage_b_sim_core(
 
         eq_prev = eq_sim
         prev_sim = cur_sim
-        # 1) 跨 bar 跳空收益严格归属开盘前既有仓位 prev_sim，并将实际权重盯市到 open[i]
-        denom_gap = max(0.05, 1.0 + prev_sim * gap_ret)
-        eq_open = eq_prev * denom_gap
-        w_open_pre = (prev_sim * (1.0 + gap_ret)) / denom_gap
+        # 1) 跨 bar 跳空收益严格归属开盘前既有仓位 prev_sim，并将实际权重盯市到 open[i]；穿仓即永久归零破产
+        raw_denom_gap = 1.0 + prev_sim * gap_ret
+        if raw_denom_gap <= 0.0:
+            ruined_sim = True
+            eq_sim = 0.0
+            cur_sim = 0.0
+            pos_sim_list[i] = 0.0
+            ret_sim_list[i] = -1.0
+            continue
+        eq_open = eq_prev * raw_denom_gap
+        w_open_pre = (prev_sim * (1.0 + gap_ret)) / raw_denom_gap
         if abs(w_open_pre) < 1e-12:
             w_open_pre = 0.0
         if eq_open > peak_sim:
@@ -955,9 +1002,16 @@ def _run_stage_b_sim_core(
             else:
                 hold_cost = (-w_open_pre * funding_per_bar) if w_open_pre < 0.0 else 0.0
             cost_funding_acc += hold_cost
-            denom_chase = max(0.05, 1.0 + w_open_pre * intraday_ret - hold_cost)
-            eq_before_chase = eq_open * denom_chase
-            w_ret = (w_open_pre * (1.0 + intraday_ret)) / denom_chase
+            raw_denom_chase = 1.0 + w_open_pre * intraday_ret - hold_cost
+            if raw_denom_chase <= 0.0:
+                ruined_sim = True
+                eq_sim = 0.0
+                cur_sim = 0.0
+                pos_sim_list[i] = 0.0
+                ret_sim_list[i] = -1.0
+                continue
+            eq_before_chase = eq_open * raw_denom_chase
+            w_ret = (w_open_pre * (1.0 + intraday_ret)) / raw_denom_chase
             delta_close = target_pending - w_ret
             abs_d_close = delta_close if delta_close >= 0.0 else -delta_close
             abs_w_ret = w_ret if w_ret >= 0.0 else -w_ret
@@ -978,29 +1032,50 @@ def _run_stage_b_sim_core(
             if abs_fd > 1e-12:
                 executed_trades += 1
                 total_turnover += abs_fd
-            eq_close = eq_before_chase * max(0.05, 1.0 - trade_fee - trade_slip)
-            cur_sim = w_ret + filled_delta
-            if abs(cur_sim) < 1e-12:
+            net_chase_mult = 1.0 - trade_fee - trade_slip
+            if net_chase_mult <= 0.0:
+                ruined_sim = True
+                eq_close = 0.0
                 cur_sim = 0.0
+            else:
+                eq_close = eq_before_chase * net_chase_mult
+                # 全量市价追单减险/清零时直接收敛到目标权重；部分追价时扣费后旧仓按新净值重新归一化
+                if is_risk_reducing_close and abs_d_close <= 0.04 + 1e-12:
+                    cur_sim = target_pending
+                else:
+                    cur_sim = (w_ret / net_chase_mult) + filled_delta
+                if abs(cur_sim) < 1e-12:
+                    cur_sim = 0.0
         else:
             w_open_post = w_open_pre + filled_delta
             if abs(w_open_post) < 1e-12:
                 w_open_post = 0.0
-            eq_after_cost = eq_open * max(0.05, 1.0 - trade_fee - trade_slip)
-            if is_crypto:
-                bar_fr = (fr_arr_l[i - 1] * bar_fr_scale) if fr_arr_l is not None else funding_per_bar
-                hold_cost = w_open_post * bar_fr
-            else:
-                hold_cost = (-w_open_post * funding_per_bar) if w_open_post < 0.0 else 0.0
-            cost_funding_acc += hold_cost
-            denom_close = max(0.05, 1.0 + w_open_post * intraday_ret - hold_cost)
-            eq_close = eq_after_cost * denom_close
-            cur_sim = (w_open_post * (1.0 + intraday_ret)) / denom_close
-            if abs(cur_sim) < 1e-12:
+            net_open_mult = 1.0 - trade_fee - trade_slip
+            if net_open_mult <= 0.0:
+                ruined_sim = True
+                eq_close = 0.0
                 cur_sim = 0.0
+            else:
+                eq_after_cost = eq_open * net_open_mult
+                if is_crypto:
+                    bar_fr = (fr_arr_l[i - 1] * bar_fr_scale) if fr_arr_l is not None else funding_per_bar
+                    hold_cost = w_open_post * bar_fr
+                else:
+                    hold_cost = (-w_open_post * funding_per_bar) if w_open_post < 0.0 else 0.0
+                cost_funding_acc += hold_cost
+                raw_denom_close = 1.0 + w_open_post * intraday_ret - hold_cost
+                if raw_denom_close <= 0.0:
+                    ruined_sim = True
+                    eq_close = 0.0
+                    cur_sim = 0.0
+                else:
+                    eq_close = eq_after_cost * raw_denom_close
+                    cur_sim = (w_open_post * (1.0 + intraday_ret)) / raw_denom_close
+                    if abs(cur_sim) < 1e-12:
+                        cur_sim = 0.0
 
         # 6) 样本末强制清仓（P1-9 & Round-3 P1-1）：Step 5 结束后 cur_sim 已严格是收盘盯市后的实际权重
-        if liquidate_end and i == hi - 1 and abs(cur_sim) > 1e-12:
+        if (not ruined_sim) and liquidate_end and i == hi - 1 and abs(cur_sim) > 1e-12:
             liq_d = abs(cur_sim)
             terminal_liq_delta = liq_d
             sigma_bps_end = sigma_bps_l[i - 1]
@@ -1010,13 +1085,25 @@ def _run_stage_b_sim_core(
             liq_slip = liq_d * impact_end_bps * 1e-4
             cost_fee_acc += liq_fee
             cost_slip_acc += liq_slip
-            eq_close *= max(0.05, 1.0 - liq_fee - liq_slip)
+            net_liq_mult = 1.0 - liq_fee - liq_slip
+            if net_liq_mult <= 0.0:
+                ruined_sim = True
+                eq_close = 0.0
+            else:
+                eq_close *= net_liq_mult
             cur_sim = 0.0
             executed_trades += 1
             total_turnover += liq_d
 
         pos_sim_list[i] = cur_sim
-        ret_sim_list[i] = (eq_close / max(eq_prev, 1e-12)) - 1.0
+        if ruined_sim or eq_close <= 0.0:
+            ruined_sim = True
+            eq_close = 0.0
+            cur_sim = 0.0
+            pos_sim_list[i] = 0.0
+            ret_sim_list[i] = -1.0
+        else:
+            ret_sim_list[i] = (eq_close / max(eq_prev, 1e-12)) - 1.0
         eq_sim = eq_close
         if eq_sim > peak_sim:
             peak_sim = eq_sim

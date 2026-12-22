@@ -99,8 +99,8 @@ from quant_system.paths import (
     RUNTIME,
     STATUS_PATH,
 )
-from quant_system.runtime_config import load_runtime_config
-from quant_system.secrets_store import default_vault_path, get_vault_for_path
+from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config
+from quant_system.secrets_store import default_secrets_path, default_vault_path, get_vault_for_path
 from quant_system.security import HostSecuritySentinel, TamperEvidentAuditChain
 
 DEFAULT_HOST = "127.0.0.1"
@@ -445,7 +445,7 @@ class DashboardServer(ThreadingHTTPServer):
         auth_base_dir = (
             self.security_audit_path.parent
             if (security_audit_path is not None or logs_dir is not None)
-            else (self.runtime_config_path.parent if runtime_config_path is not None else self.security_audit_path.parent)
+            else (self.runtime_config_path.parent if self.runtime_config_path is not None else self.security_audit_path.parent)
         )
         self.auth_manager = DashboardAuthManager(auth_base_dir / "dashboard_auth.json")
         self.host_sentinel = HostSecuritySentinel(pin_store_path=self.security_audit_path.parent / "tls_cert_pins.json")
@@ -864,9 +864,11 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "ts_ms": int(time.time() * 1000), "tcp_nodelay": True}, 200)
             return
         if path == "/api/auth/status":
+            eff_rt_cfg = srv.runtime_config_path if srv.runtime_config_path is not None else DEFAULT_RUNTIME_CONFIG_PATH
+            eff_sec = srv.secrets_path if srv.secrets_path is not None else default_secrets_path()
             is_fresh = not (
-                (srv.runtime_config_path is not None and srv.runtime_config_path.is_file())
-                or (srv.secrets_path is not None and srv.secrets_path.is_file())
+                eff_rt_cfg.is_file()
+                or eff_sec.is_file()
                 or (srv.vault_path is not None and srv.vault_path.is_file())
             )
             totp_on = False
@@ -1147,6 +1149,36 @@ class _Handler(BaseHTTPRequestHandler):
                     return False
                 return bool(srv.security_vault.verify_wipe_credentials(recovery_key=rk))
 
+            # 金库已注册：无论是否开启管理员登录，必须先通过金库 TOTP 或离线恢复密钥校验，否则硬拒（Fail-Closed）
+            vault_enrolled = srv.vault_path is not None and srv.vault_path.is_file()
+            if vault_enrolled:
+                vault_verified = False
+                if totp_code:
+                    try:
+                        vault_verified = bool(srv.security_vault.verify_totp_for_admin_reset(totp_code))
+                    except Exception:
+                        vault_verified = False
+                if not vault_verified and recovery_key:
+                    vault_verified = _verify_recovery_key(recovery_key)
+                if not vault_verified:
+                    try:
+                        srv.security_audit.record(
+                            "ADMIN_FACTORY_RESET_DENIED",
+                            "WARNING",
+                            {"code": "FACTORY_RESET_VAULT_AUTH_REQUIRED", "status": 403},
+                        )
+                    except Exception:
+                        pass
+                    self._send_json(
+                        {
+                            "ok": False,
+                            "code": "FACTORY_RESET_VAULT_AUTH_REQUIRED",
+                            "error": "安全金库已注册，恢复出厂设置必须提供有效的金库 TOTP 动态码或离线恢复密钥",
+                        },
+                        403,
+                    )
+                    return
+
             wipe_list = [
                 srv.secrets_path,
                 srv.vault_path,
@@ -1160,8 +1192,9 @@ class _Handler(BaseHTTPRequestHandler):
                 session_token=admin_tok,
                 totp_code=totp_code,
                 recovery_key=recovery_key,
-                verify_totp_fn=((lambda code: srv.security_vault.verify_totp_for_admin_reset(code)) if srv.security_vault.is_enrolled() else None),
-                verify_recovery_fn=_verify_recovery_key if srv.security_vault.is_enrolled() else None,
+                # 金库因子已在上方校验并消费（TOTP 防重放），此处不再二次校验
+                verify_totp_fn=(lambda _code: True) if vault_enrolled else None,
+                verify_recovery_fn=(lambda _rk: True) if vault_enrolled else None,
                 require_auth=srv.auth_manager.is_enabled(),
                 pre_wipe_hook=_pre_wipe_hook,
             )
@@ -1276,7 +1309,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.40.0 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.41.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 

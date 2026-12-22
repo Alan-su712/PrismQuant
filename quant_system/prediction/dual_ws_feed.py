@@ -139,7 +139,11 @@ class ClobTokenBookState:
         if self.best_bid > 0.0 and self.best_ask > 0.0 and self.best_bid >= self.best_ask:
             self._clear_crossed_book()
             return False
-        self.crossed = False
+        if self.crossed:
+            if self.best_bid > 0.0 and self.best_ask > 0.0 and self.best_bid < self.best_ask:
+                self.crossed = False
+                return True
+            return False
         return True
 
     def apply_book_snapshot(self, bids_raw: list[dict[str, Any]], asks_raw: list[dict[str, Any]], now_ms: float) -> bool:
@@ -168,7 +172,9 @@ class ClobTokenBookState:
     def apply_price_change(self, change: dict[str, Any], now_ms: float) -> bool:
         px = _safe_f(change.get("price"))
         sz = _safe_f(change.get("size"))
-        side = str(change.get("side") or "").upper()
+        side = str(change.get("side") or "").strip().upper()
+        if side not in {"BUY", "BID", "SELL", "ASK"}:
+            return False
         if 0.0 < px < 1.0:
             book = self.bids if side in {"BUY", "BID"} else self.asks
             if sz <= 0.0:
@@ -268,22 +274,29 @@ def parse_polymarket_ws_message(
             st = books.setdefault(aid, ClobTokenBookState(asset_id=aid))
             bb = _safe_f(ev.get("best_bid"))
             ba = _safe_f(ev.get("best_ask"))
-            cand_bb = bb if (0.0 < bb < 1.0) else st.best_bid
-            cand_ba = ba if (0.0 < ba < 1.0) else st.best_ask
+            has_bb = 0.0 < bb < 1.0
+            has_ba = 0.0 < ba < 1.0
+            cand_bb = bb if has_bb else st.best_bid
+            cand_ba = ba if has_ba else st.best_ask
             if cand_bb > 0.0 and cand_ba > 0.0 and cand_bb >= cand_ba:
-                st.crossed = True
-                st.crossed_reject_count += 1
-                st.best_bid = 0.0
-                st.best_ask = 0.0
-                st.bids.clear()
-                st.asks.clear()
+                st._clear_crossed_book()
                 st.updated_ms = ts
                 continue
-            st.best_bid = cand_bb
-            st.best_ask = cand_ba
-            st.crossed = False
+            if has_bb:
+                st.bids = {p: s for p, s in st.bids.items() if p <= bb}
+                st.best_bid = bb
+                st.best_bid_size = st.bids.get(bb, 0.0)
+            if has_ba:
+                st.asks = {p: s for p, s in st.asks.items() if p >= ba}
+                st.best_ask = ba
+                st.best_ask_size = st.asks.get(ba, 0.0)
             st.updated_ms = ts
-            applied += 1
+            if st.crossed:
+                if st.best_bid > 0.0 and st.best_ask > 0.0 and st.best_bid < st.best_ask:
+                    st.crossed = False
+                    applied += 1
+            else:
+                applied += 1
         elif etype == "tick_size_change" and aid:
             st = books.setdefault(aid, ClobTokenBookState(asset_id=aid))
             new_tick = _safe_f(ev.get("new_tick_size") or ev.get("tick_size"), 0.01)

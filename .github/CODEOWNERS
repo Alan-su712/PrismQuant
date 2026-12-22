@@ -1,0 +1,21 @@
+# PrismQuant Institutional Safety & Core Kernel Ownership
+# Changes to live execution, risk gates, cryptographic vaults, sealed holdout guards,
+# prediction settlement ledgers, and CI/release signing pipelines require core maintainer review.
+
+/.github/                                           @Alan-su712
+/pyproject.toml                                     @Alan-su712
+/quant_system/risk/                                 @Alan-su712
+/quant_system/crypto_derivs/futures_risk_guard.py   @Alan-su712
+/quant_system/broker/                               @Alan-su712
+/quant_system/venues/                               @Alan-su712
+/quant_system/security/                             @Alan-su712
+/quant_system/secrets_store.py                      @Alan-su712
+/quant_system/engine/                               @Alan-su712
+/quant_system/prism_core/alpha_x/                   @Alan-su712
+/quant_system/prediction/                           @Alan-su712
+/quant_system/ops/                                  @Alan-su712
+/quant_system/runtime_config.py                     @Alan-su712
+/research/data_layer/                               @Alan-su712
+/scripts/check_module_contracts.py                  @Alan-su712
+/desktop-win/installer/                             @Alan-su712
+/desktop-win/bundle_embedded_engine.ps1             @Alan-su712

@@ -11,13 +11,23 @@ import warnings
 from pathlib import Path
 
 from quant_system.io_utils import FileLock
-from quant_system.secrets_store import SecretStoreError, _dpapi
+from quant_system.secrets_store import SecretStoreError, _dpapi, app_data_dir
 
 CALLBACK_URL = "https://127.0.0.1"
 STORE_PREFIX = b"QAX1"
 LOCAL_APP_DATA = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
 STORE_DIR = Path(LOCAL_APP_DATA) / "AIQuant"
 STORE_PATH = STORE_DIR / "schwab-oauth.dpapi"
+_INITIAL_STORE_PATH = STORE_PATH
+
+
+def resolve_store_path(path: Path | None = None) -> Path:
+    """动态解析嘉信 OAuth 凭据路径：显式 path > 单测 monkeypatch STORE_PATH > secrets_store.app_data_dir()。"""
+    if path is not None:
+        return Path(path)
+    if STORE_PATH != _INITIAL_STORE_PATH:
+        return Path(STORE_PATH)
+    return app_data_dir() / "schwab-oauth.dpapi"
 
 
 class SchwabOAuthError(RuntimeError):
@@ -26,6 +36,7 @@ class SchwabOAuthError(RuntimeError):
 
 _CLIENT = None
 _CLIENT_STORE_MTIME_NS: int | None = None
+_CLIENT_STORE_PATH: str | None = None
 _CLIENT_PROXY_SIG: tuple[tuple[str, str], ...] | None = None
 _CACHED_ACCOUNT_HASH: str | None = None
 _WARMUP_STARTED = False
@@ -337,7 +348,7 @@ def _sync_proxy_env_for_httpx(proxies: dict[str, str]) -> None:
 
 
 def _read_store(path: Path | None = None) -> dict:
-    target = STORE_PATH if path is None else Path(path)
+    target = resolve_store_path(path)
     try:
         encrypted = target.read_bytes()
     except FileNotFoundError:
@@ -356,8 +367,8 @@ def _read_store(path: Path | None = None) -> dict:
 
 
 def _write_store(value: dict, path: Path | None = None) -> None:
-    target = STORE_PATH if path is None else Path(path)
-    directory = STORE_DIR if path is None else target.parent
+    target = resolve_store_path(path)
+    directory = target.parent
     temporary: Path | None = None
     with FileLock(target.with_suffix(".lock")):
         try:
@@ -506,7 +517,7 @@ def get_token_health(path: Path | None = None, *, now_ts: float | None = None) -
         expires_ts = 0.0
 
     if issued_ts <= 0.0:
-        eff_path = path or STORE_PATH
+        eff_path = resolve_store_path(path)
         try:
             if eff_path.is_file():
                 issued_ts = float(eff_path.stat().st_mtime)
@@ -561,11 +572,12 @@ def ready() -> bool:
 
 def reset_client() -> None:
     """丢弃并关闭缓存的 httpx OAuth 会话，避免代理切换/网络抖动后连接池永久卡死 ConnectError。"""
-    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH, _WARMUP_STARTED, _WARMUP_Epoch
+    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_STORE_PATH, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH, _WARMUP_STARTED, _WARMUP_Epoch
     with _CLIENT_LOCK:
         old = _CLIENT
         _CLIENT = None
         _CLIENT_STORE_MTIME_NS = None
+        _CLIENT_STORE_PATH = None
         _CLIENT_PROXY_SIG = None
         _CACHED_ACCOUNT_HASH = None
         _WARMUP_STARTED = False
@@ -581,19 +593,25 @@ def reset_client() -> None:
 
 def _store_mtime_ns() -> int | None:
     try:
-        return STORE_PATH.stat().st_mtime_ns
+        return resolve_store_path().stat().st_mtime_ns
     except OSError:
         return None
 
 
 def client():
-    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH
+    global _CLIENT, _CLIENT_STORE_MTIME_NS, _CLIENT_STORE_PATH, _CLIENT_PROXY_SIG, _CACHED_ACCOUNT_HASH
     old = None
     with _CLIENT_LOCK:
+        store_path_sig = str(resolve_store_path().resolve())
         mtime = _store_mtime_ns()
         proxy_map = _current_proxy_map()
         proxy_sig = tuple(sorted((k, v) for k, v in proxy_map.items() if k in {"http", "https"}))
-        if _CLIENT is not None and mtime == _CLIENT_STORE_MTIME_NS and proxy_sig == _CLIENT_PROXY_SIG:
+        if (
+            _CLIENT is not None
+            and store_path_sig == _CLIENT_STORE_PATH
+            and mtime == _CLIENT_STORE_MTIME_NS
+            and proxy_sig == _CLIENT_PROXY_SIG
+        ):
             return _CLIENT
         value = _read_store()
         client_id = value.get("client_id")
@@ -604,7 +622,7 @@ def client():
         raw_token = stored_token.get("token", stored_token)
         if _CLIENT is not None:
             current_token = getattr(getattr(_CLIENT, "session", None), "token", None)
-            if current_token == raw_token and proxy_sig == _CLIENT_PROXY_SIG:
+            if current_token == raw_token and proxy_sig == _CLIENT_PROXY_SIG and store_path_sig == _CLIENT_STORE_PATH:
                 _CLIENT_STORE_MTIME_NS = mtime
                 return _CLIENT
             old = _CLIENT
@@ -635,6 +653,7 @@ def client():
         )
         _install_low_latency_transport(_CLIENT, proxy_map)
         _CLIENT_STORE_MTIME_NS = mtime
+        _CLIENT_STORE_PATH = store_path_sig
         _CLIENT_PROXY_SIG = proxy_sig
         result = _CLIENT
     if old is not None:

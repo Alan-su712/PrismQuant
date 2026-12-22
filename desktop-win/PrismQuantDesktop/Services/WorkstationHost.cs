@@ -36,11 +36,24 @@ public sealed class WorkstationHost
     public Func<bool>? GetMiniTickerVisible { get; init; }
     public Action<int>? OpenOnboardingWizardAction { get; init; }
     public Action? ToggleNotificationCenterAction { get; init; }
+    public WorkspaceLinkBroker LinkBroker { get; init; } = new();
+    public Action? ToggleEngineDrawerAction { get; init; }
 
-    /// <summary>当前用户配置的美股主券商（如 schwab / ibkr / alpaca / tradier），供分域拉取 /api/status?venue= 使用。</summary>
+    /// <summary>当前用户配置的美股主券商（如 schwab / ibkr / alpaca / tradier / moomoo），供分域拉取 /api/status?venue= 使用。</summary>
     public string ActiveTradfiVenue { get; set; } = "schwab";
     /// <summary>当前用户配置的加密主交易所（如 binance / bybit / okx），供分域拉取 /api/status?venue= 使用。</summary>
     public string ActiveCryptoVenue { get; set; } = "binance";
+    /// <summary>DawnUI `06/private-balance` 全局资产隐私掩码开关（一键遮蔽净值、现金与实盘余额）。</summary>
+    public bool PrivacyMasked { get; private set; }
+    public event Action<bool>? PrivacyMaskChanged;
+
+    public void TogglePrivacyMask()
+    {
+        PrivacyMasked = !PrivacyMasked;
+        PrivacyMaskChanged?.Invoke(PrivacyMasked);
+    }
+
+    public string MaskAmount(string visibleText) => PrivacyMasked ? "••••••" : visibleText;
 
     public string UiMode => GetUiMode();
     public bool IsDarkTheme => GetIsDark();
@@ -52,6 +65,7 @@ public sealed class WorkstationHost
     public void ToggleMiniTicker(bool? show = null) => ToggleMiniTickerAction?.Invoke(show);
     public void OpenOnboardingWizard(int startStep = 0) => OpenOnboardingWizardAction?.Invoke(startStep);
     public void ToggleNotificationCenter() => ToggleNotificationCenterAction?.Invoke();
+    public void ToggleEngineDrawer() => ToggleEngineDrawerAction?.Invoke();
 
     public void Notify(string message, bool isError = false)
         => ShowToastAction(message, isError ? "error" : "ok");

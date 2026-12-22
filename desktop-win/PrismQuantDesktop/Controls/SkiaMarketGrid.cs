@@ -61,6 +61,13 @@ public sealed class SkiaMarketGrid : Control
     private static readonly SKColor WarnColor = new(0xEA, 0xB3, 0x08);
     private static readonly SKColor AccentBlue = new(0x60, 0xA5, 0xFA);
 
+    /// <summary>按当前语言返回合适字体（日/韩/繁中自动优先对应系统字体，避免缺字豆腐块）。</summary>
+    private static SKTypeface ResolveTextFace(bool bold)
+    {
+        var baseFace = bold ? UiSemiBold : UiRegular;
+        return LocaleService.ResolveSkiaTypeface(bold, baseFace);
+    }
+
     public static void SetGlobalTheme(bool isLight, bool isGlass = true)
     {
         if (_globalLight == isLight && _globalGlass == isGlass) return;
@@ -124,8 +131,9 @@ public sealed class SkiaMarketGrid : Control
     private int _lastClickRow = -1;
     private string? _lastTooltip;
 
-    public float HeaderHeight { get; set; } = 28f;
-    public float RowHeight { get; set; } = 30f;
+    public float HeaderHeight { get; set; } = 30f;
+    public float RowHeight { get; set; } = 32f;
+    public float CornerRadius { get; set; } = 10f;
     public string EmptyText { get; set; } = "暂无数据";
     public bool AllowSort { get; set; } = true;
 
@@ -139,7 +147,7 @@ public sealed class SkiaMarketGrid : Control
     {
         Focusable = true;
         ClipToBounds = true;
-        _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(8) };
+        _animTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _animTimer.Tick += OnAnimTick;
 
         AttachedToVisualTree += (_, _) =>
@@ -267,6 +275,12 @@ public sealed class SkiaMarketGrid : Control
 
     private void OnAnimTick(object? sender, EventArgs e)
     {
+        // 门禁：控件不可见 / 宿主窗口最小化或隐藏时立刻停表（再次滚动 / 悬停会经 EnsureAnimating 重启）
+        if (!IsEffectivelyVisible || (TopLevel.GetTopLevel(this) is Window hw && (!hw.IsVisible || hw.WindowState == WindowState.Minimized)))
+        {
+            _animTimer.Stop();
+            return;
+        }
         double now = _clock.Elapsed.TotalSeconds;
         double dt = Math.Clamp(now - _lastFrameSec, 0.001, 0.05);
         _lastFrameSec = now;
@@ -300,7 +314,8 @@ public sealed class SkiaMarketGrid : Control
         }
 
         InvalidateVisual();
-        if (!moving) _animTimer.Stop();
+        if (moving) return;
+        _animTimer.Stop();
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
@@ -496,67 +511,136 @@ public sealed class SkiaMarketGrid : Control
         bool glass = _globalGlass;
 
         var bgHeader = glass
-            ? (light ? new SKColor(0xFF, 0xFF, 0xFF, 0x70) : new SKColor(0xFF, 0xFF, 0xFF, 0x0A))
-            : (light ? new SKColor(0xF4, 0xF4, 0xF6) : new SKColor(0x1F, 0x1F, 0x23));
-        var bgHover = light ? new SKColor(0x00, 0x00, 0x00, 0x0A) : new SKColor(0xFF, 0xFF, 0xFF, 0x0F);
-        var bgSelected = light ? new SKColor(0x00, 0x67, 0xC0, 0x18) : new SKColor(0x60, 0xA5, 0xFA, 0x20);
-        var lineSubtle = light ? new SKColor(0x00, 0x00, 0x00, 0x10) : new SKColor(0xFF, 0xFF, 0xFF, 0x10);
-        var textPrimary = light ? new SKColor(0x18, 0x18, 0x1B) : new SKColor(0xF3, 0xF3, 0xF5);
-        var textSecondary = light ? new SKColor(0x52, 0x52, 0x5B) : new SKColor(0xA1, 0xA1, 0xAA);
-        var textMuted = light ? new SKColor(0x71, 0x71, 0x7A) : new SKColor(0x73, 0x73, 0x7C);
+            ? (light ? new SKColor(0x0F, 0x17, 0x2A, 0x0B) : new SKColor(0xFF, 0xFF, 0xFF, 0x0B))
+            : (light ? new SKColor(0xF3, 0xF5, 0xF8) : new SKColor(0x1E, 0x23, 0x2E));
+        var bgZebra = light ? new SKColor(0x0F, 0x17, 0x2A, 0x05) : new SKColor(0xFF, 0xFF, 0xFF, 0x04);
+        var bgHover = light ? new SKColor(0x0F, 0x17, 0x2A, 0x0D) : new SKColor(0xFF, 0xFF, 0xFF, 0x0E);
+        var bgSelected = light ? new SKColor(0x00, 0x67, 0xC0, 0x16) : new SKColor(0x0A, 0x84, 0xFF, 0x22);
+        var bdSelected = light ? new SKColor(0x00, 0x67, 0xC0, 0x42) : new SKColor(0x0A, 0x84, 0xFF, 0x48);
+        var lineSubtle = light ? new SKColor(0x0F, 0x17, 0x2A, 0x0D) : new SKColor(0xFF, 0xFF, 0xFF, 0x0B);
+        var outerBorder = light ? new SKColor(0x0F, 0x17, 0x2A, 0x12) : new SKColor(0xFF, 0xFF, 0xFF, 0x12);
+        var textPrimary = light ? new SKColor(0x18, 0x18, 0x1B) : new SKColor(0xF3, 0xF5, 0xF8);
+        var textSecondary = light ? new SKColor(0x52, 0x52, 0x5B) : new SKColor(0xA6, 0xB0, 0xC0);
+        var textMuted = light ? new SKColor(0x71, 0x71, 0x7A) : new SKColor(0x82, 0x8E, 0xA2);
+
+        float cr = Math.Clamp(CornerRadius, 0f, 10f);
+        float rowInsetX = 4f;
+        float rowRadius = 6f;
+        float bodyTop = HeaderHeight;
 
         ComputeColumnLayout(w);
 
-        using var linePaint = new SKPaint { Color = lineSubtle, StrokeWidth = 1f, IsAntialias = false };
+        using var linePaint = new SKPaint { Color = lineSubtle, StrokeWidth = 1f, IsAntialias = true };
         using var fillPaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
+        using var strokePaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
         using var textPaint = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false };
 
-        // 1. Data rows
+        var faceReg = ResolveTextFace(bold: false);
+        var faceBold = ResolveTextFace(bold: true);
+
+        // 顶部保持平直紧贴父卡片标题线（绝不产生双层嵌套圆角）；仅温和裁切底部左右两角融入卡片
         canvas.Save();
-        canvas.ClipRect(new SKRect(0, HeaderHeight, w, h));
+        using var outerRr = new SKRoundRect();
+        outerRr.SetRectRadii(new SKRect(0f, 0f, w, h),
+        [
+            new SKPoint(0f, 0f),
+            new SKPoint(0f, 0f),
+            new SKPoint(cr, cr),
+            new SKPoint(cr, cr),
+        ]);
+        canvas.ClipRoundRect(outerRr, SKClipOperation.Intersect, antialias: true);
+
+        // 1. Sticky flat header (matches Web dashboard: full-width, zero pill outline, clean bottom hairline)
+        fillPaint.Color = bgHeader;
+        canvas.DrawRect(0f, 0f, w, HeaderHeight, fillPaint);
+        canvas.DrawLine(0f, HeaderHeight - 0.5f, w, HeaderHeight - 0.5f, linePaint);
+
+        textPaint.Typeface = faceReg;
+        textPaint.TextSize = 11.4f;
+        float hBase = HeaderHeight * 0.5f + 4f;
+        for (int c = 0; c < _columns.Count; c++)
+        {
+            var col = _columns[c];
+            string label = LocaleService.Tr(col.Header);
+            if (_sortCol == c) label += _sortAsc ? " ▲" : " ▼";
+            float pad = 11f;
+            label = Ellipsize(label, textPaint, Math.Max(14f, _colWidths[c] - pad * 2f));
+            textPaint.Color = (_hoverHeaderCol == c || _sortCol == c) ? textPrimary : textMuted;
+            float tw = textPaint.MeasureText(label);
+            float dx = col.Align switch
+            {
+                GridColAlign.Right => _colStarts[c] + _colWidths[c] - pad - tw,
+                GridColAlign.Center => _colStarts[c] + (_colWidths[c] - tw) / 2f,
+                _ => _colStarts[c] + pad,
+            };
+            canvas.DrawText(label, dx, hBase, textPaint);
+        }
+
+        // 2. Data rows (flat clip below header; inner hover/selected/depth fills use restrained rounded corners)
+        canvas.Save();
+        canvas.ClipRect(new SKRect(0f, bodyTop, w, h));
 
         if (_viewRows.Count == 0)
         {
-            textPaint.Typeface = UiRegular;
+            textPaint.Typeface = faceReg;
             textPaint.TextSize = 12.2f;
             textPaint.Color = textMuted;
             string emptyDisp = LocaleService.Tr(EmptyText);
             float tw = textPaint.MeasureText(emptyDisp);
-            canvas.DrawText(emptyDisp, (w - tw) / 2f, HeaderHeight + (h - HeaderHeight) / 2f + 4f, textPaint);
+            canvas.DrawText(emptyDisp, (w - tw) / 2f, bodyTop + (h - bodyTop) / 2f + 4f, textPaint);
         }
         else
         {
+            int first = Math.Max(0, (int)MathF.Floor(_scrollY / RowHeight));
+            int last = Math.Min(_viewRows.Count - 1, (int)MathF.Ceiling((_scrollY + h - bodyTop) / RowHeight));
+
             if (_hoverRow >= 0 && _hoverRow != _selectedIndex)
             {
-                float hy = HeaderHeight + _hoverY - _scrollY;
+                float hy = bodyTop + _hoverY - _scrollY;
                 fillPaint.Color = bgHover;
-                canvas.DrawRect(0, hy, w, RowHeight, fillPaint);
+                using var hovRr = new SKRoundRect(new SKRect(rowInsetX, hy + 1.5f, w - rowInsetX, hy + RowHeight - 1.5f), rowRadius, rowRadius);
+                canvas.DrawRoundRect(hovRr, fillPaint);
             }
-
-            int first = Math.Max(0, (int)MathF.Floor(_scrollY / RowHeight));
-            int last = Math.Min(_viewRows.Count - 1, (int)MathF.Ceiling((_scrollY + h - HeaderHeight) / RowHeight));
 
             for (int r = first; r <= last; r++)
             {
                 var entry = _viewRows[r];
-                float y = HeaderHeight + r * RowHeight - _scrollY;
+                float y = bodyTop + r * RowHeight - _scrollY;
+                var rowRect = new SKRect(rowInsetX, y + 1.5f, w - rowInsetX, y + RowHeight - 1.5f);
 
                 if (r == _selectedIndex)
                 {
                     fillPaint.Color = bgSelected;
-                    canvas.DrawRect(0, y, w, RowHeight, fillPaint);
+                    using var selRr = new SKRoundRect(rowRect, rowRadius, rowRadius);
+                    canvas.DrawRoundRect(selRr, fillPaint);
+                    strokePaint.Color = bdSelected;
+                    canvas.DrawRoundRect(selRr, strokePaint);
+                }
+                else if (r % 2 == 1 && r != _hoverRow)
+                {
+                    fillPaint.Color = bgZebra;
+                    using var zebRr = new SKRoundRect(rowRect, rowRadius, rowRadius);
+                    canvas.DrawRoundRect(zebRr, fillPaint);
                 }
 
+                // 柔和圆角深度/占比填充条（告别尖锐直角长条）
                 if (entry.DepthPct > 0.5 && entry.DepthDir != 0)
                 {
-                    float barW = w * (float)Math.Clamp(entry.DepthPct / 100.0, 0.02, 1.0);
+                    float maxBarW = Math.Max(8f, rowRect.Width);
+                    float barW = maxBarW * (float)Math.Clamp(entry.DepthPct / 100.0, 0.03, 1.0);
                     fillPaint.Color = entry.DepthDir > 0
-                        ? new SKColor(0x22, 0xC5, 0x5E, light ? (byte)0x24 : (byte)0x22)
-                        : new SKColor(0xEF, 0x44, 0x44, light ? (byte)0x24 : (byte)0x22);
-                    canvas.DrawRect(w - barW, y + 1f, barW, RowHeight - 2f, fillPaint);
+                        ? new SKColor(0x22, 0xC5, 0x5E, light ? (byte)0x20 : (byte)0x1D)
+                        : new SKColor(0xEF, 0x44, 0x44, light ? (byte)0x20 : (byte)0x1D);
+                    var barRect = new SKRect(rowRect.Right - barW, rowRect.Top + 1f, rowRect.Right, rowRect.Bottom - 1f);
+                    using var barRr = new SKRoundRect(barRect, 6f, 6f);
+                    canvas.DrawRoundRect(barRr, fillPaint);
                 }
 
-                canvas.DrawLine(0, y + RowHeight - 0.5f, w, y + RowHeight - 0.5f, linePaint);
+                // 内缩极细分割线（末行不画底线，与 Web 看板一致）
+                if (r < _viewRows.Count - 1)
+                {
+                    canvas.DrawLine(10f, y + RowHeight - 0.5f, w - 10f, y + RowHeight - 0.5f, linePaint);
+                }
 
                 float baseline = y + RowHeight * 0.5f + 4.3f;
                 for (int c = 0; c < _columns.Count && c < entry.Cells.Length; c++)
@@ -566,16 +650,16 @@ public sealed class SkiaMarketGrid : Control
                     var col = _columns[c];
                     float cx = _colStarts[c];
                     float cw = _colWidths[c];
-                    float pad = 9f;
+                    float pad = 11f;
 
                     if (col.Kind == GridColKind.Badge)
                     {
-                        DrawBadge(canvas, LocaleService.Tr(raw), cx, y, cw, RowHeight, col.Align, fillPaint, textPaint, light, entry.DepthDir);
+                        DrawBadge(canvas, LocaleService.Tr(raw), cx, y, cw, RowHeight, col.Align, fillPaint, textPaint, faceBold, light, entry.DepthDir);
                         continue;
                     }
 
-                    textPaint.Typeface = col.Kind is GridColKind.Symbol or GridColKind.Pnl ? UiSemiBold : UiRegular;
-                    textPaint.TextSize = 12.2f;
+                    textPaint.Typeface = col.Kind is GridColKind.Symbol or GridColKind.Pnl ? faceBold : faceReg;
+                    textPaint.TextSize = 12.1f;
                     textPaint.Color = ResolveCellColor(raw, col.Kind, entry.DepthDir, textPrimary, textSecondary);
 
                     string display = Ellipsize(LocaleService.Tr(raw), textPaint, Math.Max(12f, cw - pad * 2f));
@@ -592,66 +676,46 @@ public sealed class SkiaMarketGrid : Control
         }
         canvas.Restore();
 
-        // 2. Sticky header
-        fillPaint.Color = bgHeader;
-        canvas.DrawRect(0, 0, w, HeaderHeight, fillPaint);
-        canvas.DrawLine(0, HeaderHeight - 0.5f, w, HeaderHeight - 0.5f, linePaint);
-
-        textPaint.Typeface = UiRegular;
-        textPaint.TextSize = 11.4f;
-        float hBase = HeaderHeight * 0.5f + 4f;
-        for (int c = 0; c < _columns.Count; c++)
-        {
-            var col = _columns[c];
-            string label = LocaleService.Tr(col.Header);
-            if (_sortCol == c) label += _sortAsc ? " ▲" : " ▼";
-            textPaint.Color = (_hoverHeaderCol == c || _sortCol == c) ? textPrimary : textMuted;
-            float tw = textPaint.MeasureText(label);
-            float pad = 9f;
-            float dx = col.Align switch
-            {
-                GridColAlign.Right => _colStarts[c] + _colWidths[c] - pad - tw,
-                GridColAlign.Center => _colStarts[c] + (_colWidths[c] - tw) / 2f,
-                _ => _colStarts[c] + pad,
-            };
-            canvas.DrawText(label, dx, hBase, textPaint);
-        }
-
-        // 3. Slim scrollbar
+        // 3. Slim rounded scrollbar (flush inside right edge)
         float maxScroll = MaxScrollY();
         if (maxScroll > 0f)
         {
-            float trackH = Math.Max(1f, h - HeaderHeight - 8f);
+            float trackH = Math.Max(1f, h - bodyTop - 8f);
             float contentH = Math.Max(1f, _viewRows.Count * RowHeight);
-            float thumbH = Math.Clamp(trackH * ((h - HeaderHeight) / contentH), 24f, trackH);
-            float thumbY = HeaderHeight + 4f + (_scrollY / maxScroll) * Math.Max(0f, trackH - thumbH);
-            fillPaint.Color = light ? new SKColor(0x00, 0x00, 0x00, 0x38) : new SKColor(0xFF, 0xFF, 0xFF, 0x30);
-            canvas.DrawRoundRect(new SKRoundRect(new SKRect(w - 6f, thumbY, w - 1.5f, thumbY + thumbH), 2.5f), fillPaint);
+            float thumbH = Math.Clamp(trackH * ((h - bodyTop) / contentH), 24f, trackH);
+            float thumbY = bodyTop + 4f + (_scrollY / maxScroll) * Math.Max(0f, trackH - thumbH);
+            fillPaint.Color = light ? new SKColor(0x00, 0x00, 0x00, 0x36) : new SKColor(0xFF, 0xFF, 0xFF, 0x2E);
+            using var thumbRr = new SKRoundRect(new SKRect(w - 5.5f, thumbY, w - 1.5f, thumbY + thumbH), 2.5f);
+            canvas.DrawRoundRect(thumbRr, fillPaint);
         }
+
+        canvas.Restore();
     }
 
     private static void DrawBadge(
         SKCanvas canvas, string text, float cx, float y, float cw, float rh, GridColAlign align,
-        SKPaint fillPaint, SKPaint textPaint, bool light, int depthDir)
+        SKPaint fillPaint, SKPaint textPaint, SKTypeface boldFace, bool light, int depthDir)
     {
         var (fg, bg) = ResolveBadgeColors(text, depthDir, light);
-        textPaint.Typeface = UiSemiBold;
-        textPaint.TextSize = 10.6f;
-        string disp = Ellipsize(text, textPaint, Math.Max(20f, cw - 20f));
+        textPaint.Typeface = boldFace;
+        textPaint.TextSize = 10.4f;
+        string disp = Ellipsize(text, textPaint, Math.Max(20f, cw - 22f));
         float tw = textPaint.MeasureText(disp);
-        float bw = tw + 12f;
-        float bh = Math.Min(rh - 6f, 20f);
+        float bw = tw + 14f;
+        float bh = Math.Min(rh - 10f, 20f);
         float bx = align switch
         {
-            GridColAlign.Right => cx + cw - 9f - bw,
+            GridColAlign.Right => cx + cw - 11f - bw,
             GridColAlign.Center => cx + (cw - bw) / 2f,
-            _ => cx + 9f,
+            _ => cx + 11f,
         };
         float by = y + (rh - bh) / 2f;
         fillPaint.Color = bg;
-        canvas.DrawRoundRect(new SKRoundRect(new SKRect(bx, by, bx + bw, by + bh), 4f), fillPaint);
+        float pillR = bh * 0.5f;
+        using var badgeRr = new SKRoundRect(new SKRect(bx, by, bx + bw, by + bh), pillR, pillR);
+        canvas.DrawRoundRect(badgeRr, fillPaint);
         textPaint.Color = fg;
-        canvas.DrawText(disp, bx + 6f, by + bh * 0.5f + 3.8f, textPaint);
+        canvas.DrawText(disp, bx + 7f, by + bh * 0.5f + 3.7f, textPaint);
     }
 
     private static (SKColor fg, SKColor bg) ResolveBadgeColors(string s, int depthDir, bool light)
@@ -704,13 +768,16 @@ public sealed class SkiaMarketGrid : Control
 
         public void Render(ImmediateDrawingContext context)
         {
+            if (Bounds.Width < 16 || Bounds.Height < 16) return;
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (leaseFeature == null) return;
             using var lease = leaseFeature.Lease();
             var canvas = lease.SkCanvas;
             canvas.Save();
-            owner.PaintOnSkia(canvas, (float)Bounds.Width, (float)Bounds.Height);
-            canvas.Restore();
+            try { owner.PaintOnSkia(canvas, (float)Bounds.Width, (float)Bounds.Height); }
+            catch { }
+            finally { canvas.Restore(); }
         }
     }
 }
+

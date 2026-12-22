@@ -439,10 +439,12 @@ public sealed class MarketView : UserControl, IWorkstationView
         if (!silent && !hydrated) _host.SetBusy(true, "同步全球指数、美股 12 板块与加密市场行情…");
         try
         {
-            var tMtm = _host.Api.GetAsync("/api/realtime/mtm?domain=tradfi", suppressAuthEvent: silent);
-            var tMtmCr = _host.Api.GetAsync("/api/realtime/mtm?domain=crypto", suppressAuthEvent: true);
-            var tSt = _host.Api.GetAsync("/api/status", suppressAuthEvent: silent);
-            var tCr = _host.Api.GetAsync("/api/crypto/omni", suppressAuthEvent: silent);
+            bool forceNet = !silent;
+            var ttl = TimeSpan.FromSeconds(15);
+            var tMtm = _host.Api.GetSwrAsync("/api/realtime/mtm?domain=tradfi", ttl, forceNet, suppressAuthEvent: silent);
+            var tMtmCr = _host.Api.GetSwrAsync("/api/realtime/mtm?domain=crypto", ttl, forceNet, suppressAuthEvent: true);
+            var tSt = _host.Api.GetSwrAsync("/api/status", ttl, forceNet, suppressAuthEvent: silent);
+            var tCr = _host.Api.GetSwrAsync("/api/crypto/omni", ttl, forceNet, suppressAuthEvent: silent);
             await Task.WhenAll(tMtm, tMtmCr, tSt, tCr);
 
             if (tMtm.Result.Ok) { _lastMtmTradfi = tMtm.Result.Data; DesktopCacheService.Set("mkt_mtm_tradfi_v1", tMtm.Result.Data); }
@@ -477,7 +479,7 @@ public sealed class MarketView : UserControl, IWorkstationView
 
     private async Task FetchKlineFallbackQuoteAsync(string sym)
     {
-        var r = await _host.Api.GetAsync($"/api/terminal/klines?market=tradfi&symbol={sym}&interval=1d&limit=5", suppressAuthEvent: true);
+        var r = await _host.Api.GetSwrAsync($"/api/terminal/klines?market=tradfi&symbol={sym}&interval=1d&limit=5", TimeSpan.FromMinutes(5), forceNetwork: false, suppressAuthEvent: true);
         if (!r.Ok) return;
         var ko = r.Data.GetObj("klines");
         var arr = ko.GetArr("candles");
@@ -738,17 +740,36 @@ public sealed class MarketView : UserControl, IWorkstationView
         _activeIdxSym = sym;
         foreach (var (k, b) in _idxChartBtns)
             UiFactory.SetExclusiveClass(b, "seg-active", "seg", string.Equals(k, sym, StringComparison.OrdinalIgnoreCase));
-        if (!silent) _idxChart.SetLoading(true, $"加载 {sym} 走势…");
+
+        string ck = $"mkt_curve_{sym.ToUpperInvariant()}";
+        bool showedCache = false;
+        if (DesktopCacheService.TryGet(ck, out var cachedCurve, out _))
+        {
+            RenderIndexCurvePayload(sym, cachedCurve);
+            showedCache = true;
+        }
+        if (!silent && !showedCache) _idxChart.SetLoading(true, $"加载 {sym} 走势…");
         string mkt = sym.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) ? "crypto" : "tradfi";
-        var res = await _host.Api.GetAsync($"/api/terminal/klines?market={mkt}&symbol={sym}&interval=1d&limit=120", suppressAuthEvent: true);
+        var res = await _host.Api.GetSwrAsync(
+            $"/api/terminal/klines?market={mkt}&symbol={sym}&interval=1d&limit=120",
+            TimeSpan.FromMinutes(2),
+            forceNetwork: !silent && !showedCache,
+            suppressAuthEvent: true);
         if (!res.Ok)
         {
-            _idxChart.SetLoading(false);
+            if (!showedCache) _idxChart.SetLoading(false);
             return;
         }
-        var ko = res.Data.GetObj("klines");
+        DesktopCacheService.Set(ck, res.Data);
+        if (string.Equals(_activeIdxSym, sym, StringComparison.OrdinalIgnoreCase))
+            RenderIndexCurvePayload(sym, res.Data);
+    }
+
+    private void RenderIndexCurvePayload(string sym, JsonElement payload)
+    {
+        var ko = payload.GetObj("klines");
         var arr = ko.GetArr("candles");
-        if (arr.Count == 0) arr = res.Data.GetArr("candles");
+        if (arr.Count == 0) arr = payload.GetArr("candles");
 
         var vals = new List<double>();
         var lbls = new List<string>();
@@ -761,6 +782,7 @@ public sealed class MarketView : UserControl, IWorkstationView
             long sec = ts > 100_000_000_000L ? ts / 1000L : ts;
             lbls.Add(sec > 0 ? DateTimeOffset.FromUnixTimeSeconds(sec).ToLocalTime().ToString("MM-dd") : "");
         }
+        if (vals.Count == 0) return;
         Color col = vals.Count >= 2 && vals[^1] >= vals[0] ? Color.Parse("#22C55E") : Color.Parse("#38BDF8");
         string name = sym.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) ? sym.Replace("USDT", "/USDT") : sym;
         _idxChart.SetData([new ChartSeries(name, col, vals, true)], lbls, prefix: "$");

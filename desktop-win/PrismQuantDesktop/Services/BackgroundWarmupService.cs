@@ -87,24 +87,41 @@ public sealed class BackgroundWarmupService : IDisposable
 
         try
         {
-            // 启动后错峰等待 2.5s，确保首屏总览、SSE 与实时行情先满速完成
-            await Task.Delay(2500, ct);
+            // 启动后错峰等待 1.2s，确保首屏总览、SSE 与实时行情先满速完成
+            await Task.Delay(1200, ct);
 
-            // 1. 先低并发错峰预热全站核心面板与 OPRA 期权链（保证每个页面切入即 0ms 秒开）
+            // 1. 先低并发错峰预热全站核心面板、双市场域状态、设置、作战墙与 OPRA 期权链（保证每个页面切入即 0ms 秒开）
             (string Key, string Path, TimeSpan Ttl, int Timeout)[] lightGets =
             [
+                ("home_status_tradfi_v1", "/api/status?venue=schwab", TimeSpan.FromMinutes(2), 15),
+                ("home_status_crypto_v1", "/api/status?venue=binance", TimeSpan.FromMinutes(2), 15),
+                ("home_autopilot_v1", "/api/autopilot/center", TimeSpan.FromMinutes(3), 15),
                 ("mkt_mtm_tradfi_v1", "/api/realtime/mtm?domain=tradfi", TimeSpan.FromMinutes(3), 15),
                 ("mkt_mtm_crypto_v1", "/api/realtime/mtm?domain=crypto", TimeSpan.FromMinutes(3), 15),
                 ("mkt_status_v1", "/api/status", TimeSpan.FromMinutes(2), 15),
                 ("cr_omni_binance_all", "/api/crypto/omni?venue=binance&pool=all", TimeSpan.FromMinutes(3), 15),
+                ("cr_carry_v1", "/api/crypto/carry-overview", TimeSpan.FromMinutes(4), 15),
                 ("cr_attr_v1", "/api/crypto/attribution", TimeSpan.FromMinutes(5), 15),
                 ("pred_overview_v1", "/api/prediction/overview", TimeSpan.FromMinutes(4), 15),
                 ("pred_route_a_v1", "/api/prediction/route-a/status", TimeSpan.FromMinutes(4), 15),
                 ("rv_overview_v1", "/api/risk/overview", TimeSpan.FromMinutes(4), 15),
+                ("rv_sec_v1", "/api/security/status", TimeSpan.FromMinutes(5), 15),
+                ("rv_surv_v1", "/api/survival/discipline", TimeSpan.FromMinutes(5), 15),
                 ("rv_pa_v1", "/api/risk/portfolio-analytics", TimeSpan.FromMinutes(4), 20),
                 ("rv_rec_v1", "/api/reconcile/status", TimeSpan.FromMinutes(4), 15),
                 ("jnl_ledger_v1", "/api/evidence/ledger", TimeSpan.FromMinutes(8), 20),
+                ("settings_v1", "/api/settings", TimeSpan.FromMinutes(10), 15),
+                ("term_snap_tradfi_NVDA_1h_paper", "/api/terminal/snapshot?market=tradfi&symbol=NVDA&interval=1h&mode=paper&limit=800", TimeSpan.FromMinutes(3), 20),
+                ("term_snap_crypto_BTCUSDT_1h_paper", "/api/terminal/snapshot?market=crypto&symbol=BTCUSDT&interval=1h&mode=paper&limit=800", TimeSpan.FromMinutes(3), 20),
+                ("mkt_curve_SPY", "/api/terminal/klines?market=tradfi&symbol=SPY&interval=1d&limit=120", TimeSpan.FromMinutes(10), 20),
+                ("mkt_curve_QQQ", "/api/terminal/klines?market=tradfi&symbol=QQQ&interval=1d&limit=120", TimeSpan.FromMinutes(10), 20),
+                ("mkt_curve_BTCUSDT", "/api/terminal/klines?market=crypto&symbol=BTCUSDT&interval=1d&limit=120", TimeSpan.FromMinutes(10), 20),
+                ("mkt_curve_ETHUSDT", "/api/terminal/klines?market=crypto&symbol=ETHUSDT&interval=1d&limit=120", TimeSpan.FromMinutes(10), 20),
                 ("opt_chain_SPY_30", "/api/options/chain?symbol=SPY&dte=30", TimeSpan.FromMinutes(15), 20),
+                ("rigor_overview_v1", "/api/research/rigor/overview", TimeSpan.FromMinutes(3), 15),
+                ("arena_status_v1", "/api/research/arena/status", TimeSpan.FromMinutes(2), 15),
+                ("strategies_list_v1", "/api/strategies", TimeSpan.FromMinutes(10), 12),
+                ("strategies_custom_v1", "/api/strategies/custom", TimeSpan.FromMinutes(10), 12),
                 ("opt_chain_QQQ_30", "/api/options/chain?symbol=QQQ&dte=30", TimeSpan.FromMinutes(15), 20),
                 ("opt_chain_NVDA_30", "/api/options/chain?symbol=NVDA&dte=30", TimeSpan.FromMinutes(15), 20),
                 ("inst_multipod_blueprint_v2", "/api/research/multi-pod/blueprint?cached=1", TimeSpan.FromMinutes(25), 90),

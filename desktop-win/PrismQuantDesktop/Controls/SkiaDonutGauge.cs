@@ -50,7 +50,13 @@ public sealed class SkiaDonutGauge : Control
     public SkiaDonutGauge()
     {
         ClipToBounds = true;
-        GlobalFontChanged += OnFontChanged;
+        AttachedToVisualTree += (_, _) =>
+        {
+            GlobalFontChanged -= OnFontChanged;
+            GlobalFontChanged += OnFontChanged;
+            InvalidateVisual();
+        };
+        DetachedFromVisualTree += (_, _) => GlobalFontChanged -= OnFontChanged;
     }
 
     private void OnFontChanged() => Dispatcher.UIThread.Post(InvalidateVisual);

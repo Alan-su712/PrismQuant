@@ -299,6 +299,37 @@ class BitgetSpotClient:
             body["symbol"] = to_venue_symbol(sym, "bitget")
         self._signed_request("POST", "/api/v2/spot/trade/cancel-order", body=body)
 
+    def get_order_by_client_id(
+        self,
+        client_order_id: str,
+        *,
+        symbol: str | None = None,
+    ) -> dict[str, Any] | None:
+        cid = str(client_order_id or "").strip()[:40]
+        if not cid:
+            return None
+        try:
+            data = self._signed_request("GET", "/api/v2/spot/trade/orderInfo", params={"clientOid": cid})
+        except BrokerError as err:
+            from quant_system.venues.perps.base import is_order_not_found_error
+
+            if is_order_not_found_error(err):
+                return None
+            raise
+        item = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else None)
+        if not isinstance(item, dict) or not str(item.get("orderId") or "").strip():
+            return None
+        return {
+            "order_id": str(item.get("orderId") or "").strip(),
+            "client_order_id": str(item.get("clientOid") or cid),
+            "symbol": from_venue_symbol(str(item.get("symbol") or symbol or ""), "bitget"),
+            "side": str(item.get("side") or "").strip().upper(),
+            "quantity": to_float(item.get("size"), 0.0),
+            "filled_quantity": to_float(item.get("baseVolume"), 0.0),
+            "limit_price": to_float(item.get("price"), 0.0),
+            "status": _normalize_bitget_status(item.get("status")),
+        }
+
     def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
         _acct, order_id, _sym = unpack_order_ref_args(*args, **kwargs)
         data = self._signed_request("GET", "/api/v2/spot/trade/orderInfo", params={"orderId": order_id})

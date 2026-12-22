@@ -44,6 +44,15 @@ public sealed class BackendHostService : IDisposable
         Timeout = Timeout.InfiniteTimeSpan,
     };
 
+    // 全进程唯一 spawn 闸门：任何 BackendHostService 实例同一时刻只允许一个线程执行「复核 → 拉起 Python 看板」。
+    private static readonly SemaphoreSlim SpawnGate = new(1, 1);
+
+    // ---- Rust 热路径引擎（prismquant-engine.exe，默认 127.0.0.1:8771）托管状态 ----
+    private const int RustEnginePort = 8771;
+    private static readonly SemaphoreSlim RustGate = new(1, 1);
+    private static readonly object RustLock = new();
+    private static Process? _rustProcess; // 仅当本桌面亲自拉起时非空；复用外部进程时恒为 null（退出时绝不误杀）
+
     private Process? _managedProcess;
     private bool _managedIsFullStack;
     private readonly object _lock = new();
@@ -66,15 +75,9 @@ public sealed class BackendHostService : IDisposable
             req.Headers.Add("Accept", "application/json");
             req.Headers.ConnectionClose = true;
             using var resp = await ProbeHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
-            int code = (int)resp.StatusCode;
-            if (code is not (200 or 401)) return false;
+            if ((int)resp.StatusCode != 200) return false;
             string body = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(body)) return false;
-            using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
-            return doc.RootElement.TryGetProperty("enabled", out _)
-                || doc.RootElement.TryGetProperty("authenticated", out _)
-                || doc.RootElement.TryGetProperty("ok", out _);
+            return IsPrismAuthStatusJson(body);
         }
         catch
         {
@@ -82,6 +85,25 @@ public sealed class BackendHostService : IDisposable
                 return await ProbeLoopbackTcpFallbackAsync(uri.Host, uri.Port, Math.Min(boundedMs, 1500)).ConfigureAwait(false);
             return false;
         }
+    }
+
+    /// <summary>
+    /// 优先级 1：解析桌面一体机自带的嵌入式 Python 量化引擎（{BaseDir}\engine\python.exe）。
+    /// 命中时将运行数据隔离写入用户可写的 %LocalAppData%\PrismQuant\runtime（便携模式下为 user_data\runtime），
+    /// 彻底脱离外部 Python 或仓库源码路径依赖。
+    /// </summary>
+    private static bool TryResolveBundledEngine(out string pythonExe, out string runtimeRoot)
+    {
+        pythonExe = Path.Combine(AppContext.BaseDirectory, "engine", "python.exe");
+        runtimeRoot = Path.Combine(DesktopPaths.DataRoot, "runtime");
+        if (!File.Exists(pythonExe))
+        {
+            pythonExe = string.Empty;
+            runtimeRoot = string.Empty;
+            return false;
+        }
+        try { Directory.CreateDirectory(runtimeRoot); } catch { }
+        return true;
     }
 
     /// <summary>
@@ -101,29 +123,33 @@ public sealed class BackendHostService : IDisposable
 
         try
         {
+            var statusCandidates = new List<string>();
+            if (TryResolveBundledEngine(out _, out string bundledRuntimeRoot))
+            {
+                statusCandidates.Add(Path.Combine(bundledRuntimeRoot, "quant_system", "status.json"));
+                statusCandidates.Add(Path.Combine(bundledRuntimeRoot, "quant_system", "paper", "status.json"));
+                statusCandidates.Add(Path.Combine(bundledRuntimeRoot, "quant_system", "crypto_alpha_x_state.json"));
+            }
             string? repoRoot = FindRepoRoot();
             if (!string.IsNullOrEmpty(repoRoot))
             {
-                string[] statusCandidates =
-                [
-                    Path.Combine(repoRoot, ".runtime", "quant_system", "status.json"),
-                    Path.Combine(repoRoot, ".runtime", "quant_system", "paper", "status.json"),
-                    Path.Combine(repoRoot, ".runtime", "quant_system", "crypto_alpha_x_state.json"),
-                ];
-                DateTime newestUtc = DateTime.MinValue;
-                foreach (string f in statusCandidates)
+                statusCandidates.Add(Path.Combine(repoRoot, ".runtime", "quant_system", "status.json"));
+                statusCandidates.Add(Path.Combine(repoRoot, ".runtime", "quant_system", "paper", "status.json"));
+                statusCandidates.Add(Path.Combine(repoRoot, ".runtime", "quant_system", "crypto_alpha_x_state.json"));
+            }
+            DateTime newestUtc = DateTime.MinValue;
+            foreach (string f in statusCandidates)
+            {
+                if (File.Exists(f))
                 {
-                    if (File.Exists(f))
-                    {
-                        DateTime mt = File.GetLastWriteTimeUtc(f);
-                        if (mt > newestUtc) newestUtc = mt;
-                    }
+                    DateTime mt = File.GetLastWriteTimeUtc(f);
+                    if (mt > newestUtc) newestUtc = mt;
                 }
-                if (newestUtc > DateTime.MinValue && (DateTime.UtcNow - newestUtc).TotalMinutes <= 5)
-                {
-                    engineAlive = true;
-                    detail = $"看板{(dashUp ? "在线" : "离线")} · 引擎心跳正常 ({newestUtc.ToLocalTime():HH:mm:ss})";
-                }
+            }
+            if (newestUtc > DateTime.MinValue && (DateTime.UtcNow - newestUtc).TotalMinutes <= 5)
+            {
+                engineAlive = true;
+                detail = $"看板{(dashUp ? "在线" : "离线")} · 引擎心跳正常 ({newestUtc.ToLocalTime():HH:mm:ss})";
             }
             if (!engineAlive)
             {
@@ -144,6 +170,25 @@ public sealed class BackendHostService : IDisposable
         return new StackHealthSnapshot(dashUp, engineAlive, detail, DateTime.Now);
     }
 
+    /// <summary>仅当响应体为 server.py /api/auth/status 真实结构（auth.py status: ok=true + enabled + authenticated 布尔键）时判定为 PrismQuant 引擎就绪。</summary>
+    private static bool IsPrismAuthStatusJson(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True
+                && root.TryGetProperty("enabled", out var en) && en.ValueKind is JsonValueKind.True or JsonValueKind.False
+                && root.TryGetProperty("authenticated", out var au) && au.ValueKind is JsonValueKind.True or JsonValueKind.False;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
     private static async Task<bool> ProbeLoopbackTcpFallbackAsync(string host, int port, int timeoutMs)
     {
         try
@@ -155,13 +200,21 @@ public sealed class BackendHostService : IDisposable
             var reqBytes = Encoding.ASCII.GetBytes(
                 $"GET /api/auth/status HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
             await stream.WriteAsync(reqBytes, cts.Token).ConfigureAwait(false);
-            var buf = new byte[512];
-            int n = await stream.ReadAsync(buf, cts.Token).ConfigureAwait(false);
-            if (n <= 0) return false;
-            string head = Encoding.ASCII.GetString(buf, 0, n);
-            return head.StartsWith("HTTP/1.1 200", StringComparison.OrdinalIgnoreCase)
-                || head.StartsWith("HTTP/1.0 200", StringComparison.OrdinalIgnoreCase)
-                || head.StartsWith("HTTP/1.1 401", StringComparison.OrdinalIgnoreCase);
+            using var ms = new MemoryStream();
+            var buf = new byte[4096];
+            int n;
+            while (ms.Length < 65536 && (n = await stream.ReadAsync(buf, cts.Token).ConfigureAwait(false)) > 0)
+            {
+                ms.Write(buf, 0, n);
+                string raw = Encoding.UTF8.GetString(ms.ToArray());
+                if (raw.Length >= 12
+                    && !raw.StartsWith("HTTP/1.1 200", StringComparison.OrdinalIgnoreCase)
+                    && !raw.StartsWith("HTTP/1.0 200", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                int sep = raw.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                if (sep >= 0 && IsPrismAuthStatusJson(raw[(sep + 4)..])) return true;
+            }
+            return false;
         }
         catch
         {
@@ -186,6 +239,15 @@ public sealed class BackendHostService : IDisposable
     }
 
     private async Task<BackendStatusInfo> EnsureReadyLockedAsync(bool preferFullStack)
+    {
+        var status = await EnsureReadyCoreAsync(preferFullStack).ConfigureAwait(false);
+        // 看板就绪后以 fire-and-forget 方式静默托管 Rust 热路径引擎（找不到二进制则完全无感）。
+        if (status.Ready && BackendEndpointService.IsLocalManaged)
+            TryStartRustEngine();
+        return status;
+    }
+
+    private async Task<BackendStatusInfo> EnsureReadyCoreAsync(bool preferFullStack)
     {
         string baseUrl = BackendEndpointService.CurrentBaseUrl;
         bool isLocalManaged = BackendEndpointService.IsLocalManaged;
@@ -226,8 +288,30 @@ public sealed class BackendHostService : IDisposable
             return LastStatus;
         }
 
-        string? workDir = FindRepoRoot();
-        string? exe = ResolvePythonExe(workDir, out string pyLabel);
+        string? exe;
+        string? workDir;
+        string? runtimeOverride = null;
+        string? secretsOverride = null;
+        string pyLabel;
+        if (TryResolveBundledEngine(out string bundledPy, out string bundledRuntimeRoot))
+        {
+            exe = bundledPy;
+            workDir = DesktopPaths.DataRoot;
+            runtimeOverride = bundledRuntimeRoot;
+            // 便携模式下同时隔离凭据与金库目录，避免读写宿主机 %LocalAppData%\AIQuant；
+            // 常规安装模式保持不覆写 PRISMQUANT_SECRETS_DIR，无缝沿用既有用户金库与嘉信授权。
+            if (DesktopPaths.IsPortableMode)
+            {
+                secretsOverride = Path.Combine(DesktopPaths.DataRoot, "secrets");
+                try { Directory.CreateDirectory(secretsOverride); } catch { }
+            }
+            pyLabel = "内置一体机引擎";
+        }
+        else
+        {
+            workDir = FindRepoRoot();
+            exe = ResolvePythonExe(workDir, out pyLabel);
+        }
         if (string.IsNullOrEmpty(exe))
         {
             LastStatus = new BackendStatusInfo
@@ -236,7 +320,7 @@ public sealed class BackendHostService : IDisposable
                 ManagedByDesktop = false,
                 BaseUrl = baseUrl,
                 LaunchSource = "未找到 Python/pquant",
-                Message = "未检测到本地 pquant 或 Python 虚拟环境，请先启动 pquant up",
+                Message = "未检测到内置引擎或本地 pquant / Python 虚拟环境，请先安装一体机版本或启动 pquant up",
             };
             return LastStatus;
         }
@@ -251,12 +335,28 @@ public sealed class BackendHostService : IDisposable
         attempts.Add(($"-m quant_system dashboard --host {host} --port {port}", false, $"看板服务 ({pyLabel})"));
 
         string lastErr = "";
+        await SpawnGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+        // 进入全进程唯一 spawn 闸门后再复核一次：health 已就绪则直接复用；端口被占用但 health 未就绪则等待而非重复拉起。
+        var adoptedBeforeSpawn = await TryAdoptRunningBackendAsync(baseUrl, host, port).ConfigureAwait(false);
+        if (adoptedBeforeSpawn != null) return adoptedBeforeSpawn;
+
+        int attemptNo = 0;
         foreach (var (args, isFullStack, tag) in attempts)
         {
             try
             {
+                if (attemptNo++ > 0)
+                {
+                    // 全栈失败降级为 dashboard 前：先回收自己遗留的半死进程，再确认端口未被他人占用。
+                    lock (_lock) { StopManagedInternal(forceKill: true); }
+                    await Task.Delay(400).ConfigureAwait(false);
+                    var adoptedBeforeDegrade = await TryAdoptRunningBackendAsync(baseUrl, host, port).ConfigureAwait(false);
+                    if (adoptedBeforeDegrade != null) return adoptedBeforeDegrade;
+                }
                 DesktopPaths.AppendRotatingLog("backend_managed.log", $"[GUARD {DateTime.Now:yyyy-MM-dd HH:mm:ss}] Launching: {exe} {args}\n");
-                var proc = SpawnSilentProcess(exe, args, workDir);
+                var proc = SpawnSilentProcess(exe, args, workDir, runtimeOverride, secretsOverride);
 
                 lock (_lock)
                 {
@@ -308,6 +408,11 @@ public sealed class BackendHostService : IDisposable
                 lastErr = $"{tag} 启动异常：{ex.Message}";
             }
         }
+        }
+        finally
+        {
+            SpawnGate.Release();
+        }
 
         LastStatus = new BackendStatusInfo
         {
@@ -322,7 +427,217 @@ public sealed class BackendHostService : IDisposable
         return LastStatus;
     }
 
-    private static Process? SpawnSilentProcess(string exe, string args, string? workDir)
+    /// <summary>
+    /// 防重拉复核：health 已就绪 → 直接复用；端口已被占用但 health 未就绪 → 轮询 health 最多约 6s（不再 spawn）；
+    /// 返回 null 表示端口空闲、可以安全 spawn。
+    /// </summary>
+    private async Task<BackendStatusInfo?> TryAdoptRunningBackendAsync(string baseUrl, string host, int port)
+    {
+        if (await ProbeHealthAsync(1200, baseUrl).ConfigureAwait(false))
+            return MarkAdopted(baseUrl, "已复用本地运行中的量化引擎");
+
+        if (!await IsTcpPortOccupiedAsync(host, port).ConfigureAwait(false))
+            return null;
+
+        DesktopPaths.AppendRotatingLog("backend_managed.log", $"[GUARD {DateTime.Now:yyyy-MM-dd HH:mm:ss}] 端口 {port} 已被占用但 health 未就绪，等待而不重复拉起\n");
+        for (int i = 0; i < 20; i++)
+        {
+            await Task.Delay(300).ConfigureAwait(false);
+            if (await ProbeHealthAsync(1000, baseUrl).ConfigureAwait(false))
+                return MarkAdopted(baseUrl, "端口已被已有引擎占用，已等待其就绪并复用");
+        }
+
+        LastStatus = new BackendStatusInfo
+        {
+            Ready = false,
+            ManagedByDesktop = false,
+            BaseUrl = baseUrl,
+            LaunchSource = "端口被占用",
+            Message = $"端口 {port} 已被其他进程占用且看板未响应（已等待约 6 秒），为避免重复拉起已放弃启动，请检查是否有残留进程",
+        };
+        return LastStatus;
+    }
+
+    private BackendStatusInfo MarkAdopted(string baseUrl, string message)
+    {
+        bool managed;
+        bool fullStack;
+        lock (_lock)
+        {
+            managed = _managedProcess is { HasExited: false };
+            fullStack = _managedIsFullStack;
+        }
+        LastStatus = new BackendStatusInfo
+        {
+            Ready = true,
+            ManagedByDesktop = managed,
+            FullStackEngineStarted = fullStack,
+            BaseUrl = baseUrl,
+            LaunchSource = managed ? (fullStack ? "桌面守护全栈" : "本地看板托管") : "本地引擎在线",
+            Message = $"{message} ({baseUrl})",
+        };
+        return LastStatus;
+    }
+
+    private static async Task<bool> IsTcpPortOccupiedAsync(string host, int port, int timeoutMs = 500)
+    {
+        string h = string.IsNullOrWhiteSpace(host) || host is "0.0.0.0" or "::" ? "127.0.0.1" : host;
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = new CancellationTokenSource(timeoutMs);
+            await tcp.ConnectAsync(h, port, cts.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // =====================================================================
+    // Rust 热路径引擎托管（prismquant-engine.exe --port 8771）
+    // =====================================================================
+
+    /// <summary>fire-and-forget：静默尝试托管 Rust 引擎；找不到二进制 / 已在线 / 任何异常均无感返回。</summary>
+    public static void TryStartRustEngine()
+    {
+        _ = Task.Run(TryStartRustEngineAsync);
+    }
+
+    public static async Task TryStartRustEngineAsync()
+    {
+        bool gated = false;
+        try
+        {
+            await RustGate.WaitAsync().ConfigureAwait(false);
+            gated = true;
+
+            lock (RustLock)
+            {
+                if (_rustProcess is { HasExited: false }) return;
+            }
+            // 已在线（含外部拉起的实例）→ 直接复用，不重复拉起也不接管生命周期。
+            if (await ProbeRustHealthAsync(600).ConfigureAwait(false)) return;
+
+            string? exe = ResolveRustEngineExe();
+            if (string.IsNullOrEmpty(exe)) return;
+
+            // 若允许「关闭桌面端保留引擎」，则不重定向管道：桌面退出后管道断裂会让 Rust println! 失败；
+            // 否则重定向并异步读空，避免管道写满阻塞。
+            bool keepAlive = EngineGuardianService.Config.KeepEngineAliveOnExit;
+            var psi = new ProcessStartInfo
+            {
+                FileName = exe,
+                Arguments = $"--port {RustEnginePort}",
+                WorkingDirectory = Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = !keepAlive,
+                RedirectStandardError = !keepAlive,
+            };
+            var proc = Process.Start(psi);
+            if (proc == null) return;
+            if (!keepAlive)
+            {
+                try
+                {
+                    proc.OutputDataReceived += static (_, _) => { };
+                    proc.ErrorDataReceived += static (_, _) => { };
+                    proc.BeginOutputReadLine();
+                    proc.BeginErrorReadLine();
+                }
+                catch { }
+            }
+            lock (RustLock) { _rustProcess = proc; }
+
+            // 等待 health 上线后让 API 客户端立即重新探测（避免沿用「离线 15s」缓存）。
+            for (int i = 0; i < 20; i++)
+            {
+                await Task.Delay(150).ConfigureAwait(false);
+                if (proc.HasExited) break;
+                if (await ProbeRustHealthAsync(500).ConfigureAwait(false)) break;
+            }
+            PrismApiClient.InvalidateRustProbe();
+        }
+        catch
+        {
+            // 静默：Rust 引擎只是加速通道，任何失败都不得打扰用户。
+        }
+        finally
+        {
+            if (gated) RustGate.Release();
+        }
+    }
+
+    private static async Task<bool> ProbeRustHealthAsync(int timeoutMs)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{RustEnginePort}/rs/health");
+            req.Headers.ConnectionClose = true;
+            using var resp = await ProbeHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? ResolveRustEngineExe()
+    {
+        try
+        {
+            string baseDir = AppContext.BaseDirectory;
+            string p1 = Path.Combine(baseDir, "prismquant-engine.exe");
+            if (File.Exists(p1)) return p1;
+            string p2 = Path.Combine(baseDir, "engine", "prismquant-engine.exe");
+            if (File.Exists(p2)) return p2;
+            string? repo = FindRepoRoot();
+            if (!string.IsNullOrEmpty(repo))
+            {
+                string p3 = Path.Combine(repo, "rust", "prismquant-engine", "target", "release", "prismquant-engine.exe");
+                if (File.Exists(p3)) return p3;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    /// <summary>仅当 Rust 进程由本桌面拉起时才会终止；复用的外部进程 _rustProcess 恒为 null，不受影响。</summary>
+    private static void StopRustInternal(bool forceKill)
+    {
+        Process? p;
+        lock (RustLock)
+        {
+            p = _rustProcess;
+            _rustProcess = null;
+        }
+        if (p == null) return;
+        try
+        {
+            if (!p.HasExited)
+            {
+                if (!forceKill && EngineGuardianService.Config.KeepEngineAliveOnExit)
+                {
+                    p.Dispose();
+                    return;
+                }
+                p.Kill(entireProcessTree: true);
+            }
+            p.Dispose();
+        }
+        catch { }
+    }
+
+    private static Process? SpawnSilentProcess(
+        string exe,
+        string args,
+        string? workDir,
+        string? runtimeDirOverride = null,
+        string? secretsDirOverride = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -337,6 +652,14 @@ public sealed class BackendHostService : IDisposable
         psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
         psi.Environment["PYTHONUNBUFFERED"] = "1";
+        if (!string.IsNullOrWhiteSpace(runtimeDirOverride))
+        {
+            psi.Environment["PRISMQUANT_RUNTIME_DIR"] = runtimeDirOverride;
+        }
+        if (!string.IsNullOrWhiteSpace(secretsDirOverride))
+        {
+            psi.Environment["PRISMQUANT_SECRETS_DIR"] = secretsDirOverride;
+        }
 
         var proc = Process.Start(psi);
         if (proc != null)
@@ -478,6 +801,7 @@ public sealed class BackendHostService : IDisposable
     public void Dispose()
     {
         lock (_lock) { StopManagedInternal(forceKill: false); }
+        StopRustInternal(forceKill: false);
         _ensureGate.Dispose();
     }
 }

@@ -17,6 +17,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from quant_system.broker.base import Quote
 from quant_system.dashboard.server import create_server
 from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
@@ -85,6 +87,8 @@ def test_shadow_paper_bridge_deploy_step_and_reality_gap(tmp_path: Path) -> None
     bridge = ShadowPaperBridge(base_dir=base, warehouse_path=db_path, initial_capital=10000.0)
     dep = bridge.deploy_recipe({
         "recipe_id": "low_friction_mtf_v1",
+        "elite_factor_formulas": [{"id": "rank5", "formula": "cs_rank(ret_5)", "weight": 1.0}],
+        "elite_blend_weight": 0.18,
         "label_cn": "低换手死区×多周期滤波",
         "market": "tradfi",
         "interval": "15m",
@@ -96,6 +100,8 @@ def test_shadow_paper_bridge_deploy_step_and_reality_gap(tmp_path: Path) -> None
     })
     assert dep["ok"] is True and dep["active"] is True
     assert dep["equity_usd"] == 10000.0
+    assert bridge.get_status()["recipe"]["elite_factor_formulas"][0]["id"] == "rank5"
+    assert bridge.get_status()["recipe"]["elite_blend_weight"] == 0.18
 
     # 构造确定性带 4bps 盘口价差的报价并推进一拍影跑
     now = datetime.now(timezone.utc)
@@ -116,26 +122,31 @@ def test_shadow_paper_bridge_deploy_step_and_reality_gap(tmp_path: Path) -> None
     assert reset["ok"] is True and reset["equity_usd"] == 10000.0 and reset["step_count"] == 0
 
 
-def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path) -> None:
+@pytest.mark.parametrize("clear_trend", [False, True], ids=["stress_rejection", "promotion"])
+def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, clear_trend: bool) -> None:
     base = tmp_path / "research_os"
     db_path = base / "market_warehouse.duckdb"
-    # 构造带确定性正向趋势与清晰截面强弱分化的离线面板，使 IS 最优配方具备真实正 OOS Sharpe 以检验 Gen 1 晋级与 Gen 2 纪律
+    # 原始样例在淘汰负贡献因子后双滑点不合格，必须拒绝。正向样例仅增强合成训练段的截面趋势。
+    import math as _math
+
     syms = ["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN"]
-    panel = generate_correlated_universe_benchmark(syms, interval="15m", count=380)
-    drift_by_sym = {"NVDA": 0.0024, "MSFT": 0.0020, "QQQ": 0.0014, "SPY": 0.0008, "AMZN": 0.0002, "AAPL": -0.0004}
-    for sym, bars in panel.items():
+    panel = generate_correlated_universe_benchmark(syms, interval="1d", count=960)
+    drift_by_sym = {"NVDA": 0.0056, "MSFT": 0.0044, "QQQ": 0.0026, "SPY": 0.0001, "AMZN": -0.0016, "AAPL": -0.0028}
+    for s_idx, (sym, bars) in enumerate(panel.items()):
         d_rate = drift_by_sym[sym]
         mult = 1.0
         enriched: list[dict] = []
-        for b in bars:
+        for idx, b in enumerate(bars):
             prev_mult = mult
-            mult *= 1.0 + d_rate
+            wiggle = 0.030 * _math.sin(idx * 0.43 + s_idx * 1.1) + 0.012 * (1.0 if (idx + s_idx) % 2 == 0 else -1.0)
+            drift = 1.5 * d_rate if clear_trend and idx < 768 else d_rate
+            mult *= max(0.80, 1.0 + drift + wiggle)
             o = round(float(b["o"]) * prev_mult, 4)
             c = round(float(b["c"]) * mult, 4)
-            h = round(max(float(b["h"]) * mult, o, c), 4)
-            lo = round(min(float(b["l"]) * mult, o, c), 4)
+            h = round(max(float(b["h"]) * mult, o, c) * 1.008, 4)
+            lo = round(min(float(b["l"]) * mult, o, c) * 0.992, 4)
             v = float(b["v"])
-            tb_ratio = 0.68 if d_rate >= 0.0014 else (0.54 if d_rate > 0.0 else 0.42)
+            tb_ratio = 0.70 if d_rate >= 0.002 else (0.52 if d_rate > 0.0 else 0.34)
             enriched.append({
                 **b,
                 "o": o,
@@ -146,12 +157,41 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path) 
                 "tbv": round(v * tb_ratio, 3),
                 "tbqv": round(v * c * tb_ratio, 2),
             })
-        upsert_rich_bars("tradfi", sym, "15m", enriched, db_path=db_path, source="yahoo_5m_bvc")
+        upsert_rich_bars("tradfi", sym, "1d", enriched, db_path=db_path, source="yahoo_1d_bvc")
+
+    # 独立同域标的池，禁止在缺少空间验证数据时断言晋级。
+    extra = ["ORCL", "CRM", "ADBE", "CSCO", "QCOM", "TXN"]
+    for j, sym in enumerate(extra):
+        rows = []
+        price = 100.0
+        for i, bar in enumerate(panel["SPY"]):
+            prev = price
+            price *= 1.002 + 0.008 * _math.sin(i * 0.15 + j)
+            rows.append(dict(t=bar["t"], o=prev, c=price, h=max(price, prev)*1.002,
+                             l=min(price, prev)*0.998, v=1e6, qv=price*1e6))
+        upsert_rich_bars("tradfi", sym, "1d", rows, db_path=db_path, source="yahoo_1d_bvc")
 
     disp = ResearchCentralDispatcher(base_dir=base, warehouse_path=db_path)
-    r1 = disp.run_cycle_sync(market="tradfi", interval="15m", force_sync=False, use_llm=False, trigger="evo_g1")
+    r1 = disp.run_cycle_sync(market="tradfi", interval="1d", force_sync=False, use_llm=False, trigger="evo_g1")
     assert r1["ok"] is True
     assert r1["evolution"]["generation"] == 1
+    assert r1["evolution"]["cross_market_blind"]["cross_market_passed"] is True
+    wf = r1["cta_optimization"]["scientific_validation_gates"]["purged_walk_forward"]
+    opt = r1["cta_optimization"]
+    audit = opt["incremental_audit"]
+    assert audit["status"] == "evaluated" and 0 < audit["factor_trials"] <= 15
+    selected = opt["selected_recipe"]
+    approved = audit["by_recipe"].get(selected["id"], {})
+    assert selected["elite_factor_formulas"] == approved.get("kept", [])
+    assert selected["elite_blend_weight"] == approved.get("blend", 0.0)
+    assert opt["elite_injected_ids"] == [f["id"] for f in selected["elite_factor_formulas"]]
+    assert len(wf["folds"]) == 5
+    if not clear_trend:
+        assert not wf["passed"] and wf["stitched_stress2x_sharpe"] < 0.20
+        assert "FAILED_STRESS_2X_SLIPPAGE" in r1["evolution"]["scientific_gate_reasons"]
+        assert not r1["evolution"]["promoted"]
+        return
+    assert wf["passed"]
     assert r1["evolution"]["promoted"] is True
     assert r1["evolution"]["champion"]["recipe"]["id"]
     assert r1["alt_factors"]["ok"] is True
@@ -163,9 +203,10 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path) 
     assert "oos_ic" in r1["cross_sectional"]["leader"]
 
     # 第 2 轮同数据再跑不应盲目晋级，保持进化纪律
-    r2 = disp.run_cycle_sync(market="tradfi", interval="15m", force_sync=False, use_llm=False, trigger="evo_g2")
+    r2 = disp.run_cycle_sync(market="tradfi", interval="1d", force_sync=False, use_llm=False, trigger="evo_g2")
     assert r2["ok"] is True
     assert r2["evolution"]["generation"] == 2
+    assert r2["cta_optimization"]["incremental_audit"] == audit
     assert r2["evolution"]["promoted"] is False
 
     # HTTP 端点校验

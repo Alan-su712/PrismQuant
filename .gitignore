@@ -79,3 +79,11 @@ desktop-win/PrismQuantDesktop/Assets/Fonts/*.ttf
 
 # Accidental non-dot runtime scratch directory
 runtime/
+
+# Private local user plugins & proprietary strategy fingerprints (NEVER commit)
+.prismquant/
+
+# Local AI agent skill metadata & lockfiles (do not publish to repo)
+.agents/
+skills-lock.json
+.tmp_missing_cjk.json

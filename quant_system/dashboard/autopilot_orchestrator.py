@@ -4,19 +4,21 @@
 - 所有 $0 零 API 费用的扫描、回测、组合套利雷达、三所费率套利、杠杆压测、CLOB 门禁演练、
   只读风控雷达与本地实验引擎全部由本调度中心后台按周期自动运行并落盘/缓存；
 - 严格红线：涉及消耗付费 LLM Token 的盲测/辩论/催化复核永不自动轮询，仍保持按需手动触发；
-- 单主心跳线程 + 轻量工作线程池（max_workers=2），带单任务并发互斥、异常退避与优雅停机；
+- 单主心跳线程 + 轻量工作线程池（max_workers=3，硬上限 <=3），带单任务并发互斥、异常退避、重型科研任务内存水位守卫 + gc.collect() 与优雅停机；
 - 在离线测试环境（port == 0 或 enable_background_feeds == False）下默认静默不启动，确保 pytest 零干扰。
 """
 
 from __future__ import annotations
 
+import gc
+import gzip
 import json
 import logging
 import math
 import os
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -65,6 +67,170 @@ class _AutopilotJob:
 
 
 _VALID_DOMAINS: tuple[str, ...] = ("tradfi", "crypto", "prediction")
+_MAX_AUTOPILOT_WORKERS = 3
+_MAX_LLM_CACHE_ENTRIES = 128
+_DEFAULT_HEAVY_JOB_MAX_RSS_MB = 1024.0
+_HEAVY_MEMORY_RETRY_DELAY_SEC = 120.0
+_CAUSAL_BT_MAX_RAW_FRAMES = 2000
+_CAUSAL_BT_MAX_MARKETS = 40
+_CAUSAL_BT_MAX_FRAMES_PER_MARKET = 120
+_CAUSAL_BT_MAX_READ_SEC = 3.0
+_HEAVY_MEMORY_JOBS: frozenset[str] = frozenset(
+    {
+        "research_os_central_cycle",
+        "research_os_warehouse_maintain",
+        "execution_alpha_shadow_bench",
+        "dual_domain_paper_drift_daily",
+        "pred_calibration_lab",
+        "prism_make_causal_backtest",
+    }
+)
+
+
+def _get_process_rss_mb() -> float | None:
+    """读取当前进程 RSS 物理内存（MB）；不可用时静默返回 None。"""
+    try:
+        import psutil
+
+        return float(psutil.Process().memory_info().rss) / (1024.0 * 1024.0)
+    except Exception:  # noqa: BLE001
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("cb", wintypes.DWORD),
+                    ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t),
+                    ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t),
+                    ("PeakPagefileUsage", ctypes.c_size_t),
+                ]
+
+            pmc = _PROCESS_MEMORY_COUNTERS()
+            pmc.cb = ctypes.sizeof(pmc)
+            kernel32 = ctypes.windll.kernel32
+            psapi = ctypes.windll.psapi
+            if psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(pmc), pmc.cb):
+                return float(pmc.WorkingSetSize) / (1024.0 * 1024.0)
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _resolve_heavy_job_max_rss_mb() -> float:
+    raw = os.environ.get("PRISMQUANT_HEAVY_JOB_MAX_RSS_MB", "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if math.isfinite(val) and val >= 128.0:
+                return val
+        except ValueError:
+            pass
+    return _DEFAULT_HEAVY_JOB_MAX_RSS_MB
+
+
+def _resolve_max_autopilot_workers() -> int:
+    raw = os.environ.get("PRISMQUANT_AUTOPILOT_WORKERS", "").strip()
+    if raw:
+        try:
+            return max(1, min(_MAX_AUTOPILOT_WORKERS, int(raw)))
+        except ValueError:
+            pass
+    return _MAX_AUTOPILOT_WORKERS
+
+
+def _load_bounded_l2_frames(
+    snap_dir: Path,
+    *,
+    max_raw_frames: int = _CAUSAL_BT_MAX_RAW_FRAMES,
+    max_markets: int = _CAUSAL_BT_MAX_MARKETS,
+    max_frames_per_market: int = _CAUSAL_BT_MAX_FRAMES_PER_MARKET,
+    max_read_sec: float = _CAUSAL_BT_MAX_READ_SEC,
+) -> tuple[dict[str, list[dict[str, Any]]], str, tuple[str, int, int] | None, int]:
+    """流式有界读取最新 1 个 l2_ticks_*.jsonl.gz 文件，仅提取因果撮合必需标量字段，严防全量解压炸爆内存。"""
+    if not snap_dir.is_dir():
+        return {}, "", None, 0
+    files = sorted(snap_dir.glob("l2_ticks_*.jsonl.gz"), key=lambda p: p.name, reverse=True)
+    if not files:
+        files = sorted(snap_dir.glob("*.jsonl.gz"), key=lambda p: p.name, reverse=True)
+    if not files:
+        return {}, "", None, 0
+
+    latest_fp = files[0]
+    try:
+        st = latest_fp.stat()
+        sig: tuple[str, int, int] = (latest_fp.name, int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return {}, latest_fp.name, None, 0
+
+    mkt_series: dict[str, list[dict[str, Any]]] = {}
+    raw_frames = 0
+    t0 = time.monotonic()
+    with gzip.open(latest_fp, "rt", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if raw_frames >= max_raw_frames or (time.monotonic() - t0) >= max_read_sec:
+                break
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            raw_frames += 1
+            ts_u = str(rec.get("ts_utc") or "")
+            for m in rec.get("markets") or []:
+                if not isinstance(m, dict):
+                    continue
+                mid = str(m.get("market_id") or "")
+                if not mid:
+                    continue
+                bucket = mkt_series.get(mid)
+                if bucket is None:
+                    if len(mkt_series) >= max_markets:
+                        continue
+                    bucket = []
+                    mkt_series[mid] = bucket
+                elif len(bucket) >= max_frames_per_market:
+                    continue
+                bucket.append({
+                    "_ts_utc": ts_u,
+                    "underlying_symbol": m.get("underlying_symbol"),
+                    "clob_best_bid_yes": m.get("clob_best_bid_yes"),
+                    "clob_best_ask_yes": m.get("clob_best_ask_yes"),
+                    "spot_price": m.get("spot_price"),
+                    "seconds_to_expiry": m.get("seconds_to_expiry"),
+                    "short_interval_sec": m.get("short_interval_sec"),
+                    "calibrated_prob_yes": m.get("calibrated_prob_yes"),
+                    "market_prob_yes": m.get("market_prob_yes"),
+                    "sigma_1m_pct": m.get("sigma_1m_pct"),
+                })
+    return mkt_series, latest_fp.name, sig, raw_frames
+
+
+def _trim_heavy_payload(payload: dict[str, Any], *, max_list_len: int = 200) -> dict[str, Any]:
+    """保留重型任务缓存摘要字段，防止大列表/原始行情帧常驻内存。"""
+    trimmed: dict[str, Any] = {}
+    for k, v in payload.items():
+        if isinstance(v, (bytes, bytearray, memoryview)):
+            continue
+        if isinstance(v, list) and len(v) > max_list_len:
+            trimmed[k] = list(v[-max_list_len:])
+        elif isinstance(v, dict):
+            trimmed[k] = _trim_heavy_payload(v, max_list_len=max_list_len)
+        else:
+            trimmed[k] = v
+    return trimmed
 _DOMAIN_LABELS_CN: dict[str, str] = {
     "tradfi": "传统金融 · 美股",
     "crypto": "加密货币衍生品",
@@ -178,8 +344,12 @@ class AutopilotOrchestrator:
         self._mind_auto_llm: bool = False
         self._mind_debate_use_llm: bool = False
         # 四重防烧 Token 护栏：单市场 4h 冷却 + 美股 6h 冷却 + 单日自动上限 + 连续失败自动熔断
-        self._llm_market_cache: dict[str, tuple[float, float, dict[str, Any]]] = {}
-        self._llm_tradfi_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._llm_market_cache: OrderedDict[str, tuple[float, float, dict[str, Any]]] = OrderedDict()
+        self._llm_tradfi_cache: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        self._max_workers: int = _resolve_max_autopilot_workers()
+        self._heavy_job_max_rss_mb: float = _resolve_heavy_job_max_rss_mb()
+        self._memory_skip_count: int = 0
+        self._last_gc_utc: str = ""
         self._llm_daily_day: str = ""
         self._llm_daily_calls: int = 0
         self._llm_consecutive_failures: int = 0
@@ -193,6 +363,7 @@ class AutopilotOrchestrator:
         self._macro_sec_last_sync_day: str = ""
         self._sec_structured_last_sync_day: str = ""
         self._exec_alpha_last_bench_day: str = ""
+        self._causal_bt_last_sig: tuple[str, int, int] | None = None
         self._manual_ctx = threading.local()
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=60)
         self.prefs_path: Path = (
@@ -509,13 +680,13 @@ class AutopilotOrchestrator:
             fn=self._job_prism_make_quotes_and_arb,
             group="prism_make",
         )
-        # 10) PrismMake 真实 L2 快照零未来函数因果做市审计（每 5 分钟）
+        # 10) PrismMake 真实 L2 快照零未来函数因果做市审计（错开启动风暴；有界窗口每小时审计一次）
         self.register_job(
             job_id="prism_make_causal_backtest",
             label_cn="PrismMake 真实 L2 因果回测",
             label_en="PrismMake Causal L2 Audit",
-            interval_sec=300.0,
-            initial_delay_sec=21.0,
+            interval_sec=3600.0,
+            initial_delay_sec=300.0,
             fn=self._job_prism_make_causal_backtest,
             group="prism_make",
         )
@@ -1631,22 +1802,26 @@ class AutopilotOrchestrator:
         return False, rt_cfg
 
     def _job_tradfi_risk_radar(self) -> dict[str, Any]:
-        skip, rt_cfg = self._should_skip_tradfi(require_tradfi_venue=True)
-        if skip:
-            return {"skipped": True, "summary": "当前处于加密通道，点击「立即执行」或切回美股即可实时拉取嘉信雷达"}
+        rt_cfg = load_runtime_config(self.runtime_config_path)
+        from quant_system.broker import schwab_oauth
         from quant_system.paths import RISK_RADAR_PATH
-        from quant_system.risk_radar import build_risk_radar_report
-
+        from quant_system.risk_radar import build_risk_radar_report, radar_path_for_venue
         from quant_system.runtime_config import is_tradfi_venue
 
-        venue = str(rt_cfg.venue or "schwab").strip().lower()
-        if not is_tradfi_venue(venue):
+        cfg_venue = str(rt_cfg.venue or "").strip().lower()
+        if is_tradfi_venue(cfg_venue):
+            venue = cfg_venue
+        elif schwab_oauth.ready():
+            # 即使用户前台切到了加密分区，只要已授权嘉信 OAuth 也应持续后台刷新美股实盘雷达，避免持仓停更数日
             venue = "schwab"
+        else:
+            return {"skipped": True, "summary": "当前处于加密通道且未配置美股券商实盘授权，已跳过美股实盘雷达"}
         try:
+            target_save = self.risk_radar_path if (self.risk_radar_path is not None and venue == "schwab") else radar_path_for_venue(venue)
             report = build_risk_radar_report(
                 include_8k=True,
                 use_deepseek=False,
-                save_path=self.risk_radar_path or RISK_RADAR_PATH,
+                save_path=target_save or RISK_RADAR_PATH,
                 venue=venue,
                 runtime_config_path=self.runtime_config_path,
                 secrets_path=self.secrets_path,
@@ -1986,17 +2161,62 @@ class AutopilotOrchestrator:
         }
 
     def _job_prism_make_causal_backtest(self) -> dict[str, Any]:
+        from quant_system.paths import PREDICTION_L2_SNAPSHOTS_DIR
         from quant_system.prediction.logit_market_maker import run_causal_maker_backtest
 
-        res = run_causal_maker_backtest(order_size_shares=10.0, max_inventory_shares=30.0)
-        return {
-            "ok": True,
-            "summary": (
-                f"因果 L2 审计 {res.get('markets_tested', 0)} 场 ({res.get('total_raw_frames', 0)} 帧) · "
-                f"纯点差 ${float(res.get('pure_spread_pnl_usd') or 0):+.2f} · 含返佣 ${float(res.get('total_pnl_with_rebate_usd') or 0):+.2f}"
-            ),
-            "payload": res,
-        }
+        snap_dir = (
+            self.pred_scan_path.parent / "l2_snapshots"
+            if self.runtime_config_path is not None
+            else PREDICTION_L2_SNAPSHOTS_DIR
+        )
+        if not snap_dir.is_dir():
+            return {"ok": True, "skipped": True, "summary": "暂无本地 L2 快照目录，跳过因果做市审计"}
+        latest_files = sorted(snap_dir.glob("l2_ticks_*.jsonl.gz"), key=lambda p: p.name, reverse=True)
+        if not latest_files:
+            latest_files = sorted(snap_dir.glob("*.jsonl.gz"), key=lambda p: p.name, reverse=True)
+        if not latest_files:
+            return {"ok": True, "skipped": True, "summary": "暂无本地 L2 快照文件，跳过因果做市审计"}
+        try:
+            st = latest_files[0].stat()
+            cur_sig: tuple[str, int, int] = (latest_files[0].name, int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return {"ok": True, "skipped": True, "summary": "L2 快照文件不可读，跳过因果做市审计"}
+        if (not self._is_manual_trigger()) and self._causal_bt_last_sig == cur_sig:
+            return {
+                "ok": True,
+                "skipped": True,
+                "summary": f"L2 快照 {cur_sig[0]} 未变化，跳过重复因果做市审计",
+                "payload": {"skipped": True, "reason": "snapshot_unchanged", "source_file": cur_sig[0]},
+            }
+
+        frames_by_market: dict[str, list[dict[str, Any]]] | None = None
+        try:
+            frames_by_market, src_name, sig, raw_frames = _load_bounded_l2_frames(snap_dir)
+            if not frames_by_market:
+                return {"ok": True, "skipped": True, "summary": f"L2 快照 {src_name or '-'} 无有效帧，跳过审计"}
+            res = run_causal_maker_backtest(
+                frames_by_market=frames_by_market,
+                order_size_shares=10.0,
+                max_inventory_shares=30.0,
+            )
+            if sig is not None:
+                self._causal_bt_last_sig = sig
+            res["bounded_window"] = True
+            res["source_file"] = src_name
+            res["sampled_raw_frames"] = raw_frames
+            return {
+                "ok": True,
+                "summary": (
+                    f"因果 L2 有界审计 ({src_name}) {res.get('markets_tested', 0)} 场 ({raw_frames} 帧) · "
+                    f"纯点差 ${float(res.get('pure_spread_pnl_usd') or 0):+.2f} · 含返佣 ${float(res.get('total_pnl_with_rebate_usd') or 0):+.2f}"
+                ),
+                "payload": res,
+            }
+        finally:
+            if isinstance(frames_by_market, dict):
+                frames_by_market.clear()
+            frames_by_market = None
+            gc.collect()
 
     # ---------- 调度核心与生命周期 ----------
 
@@ -2197,14 +2417,63 @@ class AutopilotOrchestrator:
         finally:
             self._manual_ctx.manual = False
 
+    def _trim_llm_caches_locked(self) -> None:
+        while len(self._llm_market_cache) > _MAX_LLM_CACHE_ENTRIES:
+            self._llm_market_cache.popitem(last=False)
+        while len(self._llm_tradfi_cache) > _MAX_LLM_CACHE_ENTRIES:
+            self._llm_tradfi_cache.popitem(last=False)
+
     def _execute_job(self, job: _AutopilotJob) -> dict[str, Any]:
         t0 = time.monotonic()
         ts_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        is_heavy = job.job_id in _HEAVY_MEMORY_JOBS
+        res: dict[str, Any] | None = None
+        cached_payload: dict[str, Any] | None = None
         try:
+            if is_heavy:
+                rss_mb = _get_process_rss_mb()
+                if rss_mb is not None and rss_mb >= self._heavy_job_max_rss_mb:
+                    gc.collect()
+                    rss_mb = _get_process_rss_mb()
+                    if rss_mb is not None and rss_mb >= self._heavy_job_max_rss_mb:
+                        retry_delay = max(min(job.interval_sec, _HEAVY_MEMORY_RETRY_DELAY_SEC), 5.0)
+                        summary_txt = sanitize_text(
+                            f"内存水位过高 ({rss_mb:.0f}MB >= {self._heavy_job_max_rss_mb:.0f}MB)，已跳过/延后并触发 gc.collect()"
+                        )[:160]
+                        with self._lock:
+                            job.running = False
+                            job.skip_count += 1
+                            job.last_run_utc = ts_iso
+                            job.last_duration_ms = 0
+                            job.last_summary = summary_txt
+                            job.last_error = ""
+                            job.next_run_mono = time.monotonic() + retry_delay
+                            self._memory_skip_count += 1
+                            self._last_gc_utc = ts_iso
+                            self._recent_events.appendleft({
+                                "ts_utc": ts_iso,
+                                "job_id": job.job_id,
+                                "domain": job.domain,
+                                "duration_ms": 0,
+                                "level": "warn",
+                                "message": f"{job.label_cn}：{summary_txt}",
+                            })
+                        return {
+                            "ok": True,
+                            "skipped": True,
+                            "reason": "memory_watermark",
+                            "rss_mb": round(rss_mb, 1),
+                            "threshold_mb": round(self._heavy_job_max_rss_mb, 1),
+                            "summary": summary_txt,
+                        }
+
             res = job.fn() or {}
             dur_ms = int((time.monotonic() - t0) * 1000)
             skipped = bool(res.get("skipped")) if isinstance(res, dict) else False
             biz_failed = isinstance(res, dict) and (res.get("ok") is False) and (not skipped)
+            raw_payload = res.get("payload") if isinstance(res, dict) else None
+            if isinstance(raw_payload, dict):
+                cached_payload = _trim_heavy_payload(raw_payload) if is_heavy else raw_payload
             if biz_failed:
                 err_src = res.get("error") or res.get("summary") or "作业返回 ok=False"
                 err_msg = sanitize_text(str(err_src))[:160]
@@ -2217,8 +2486,11 @@ class AutopilotOrchestrator:
                     job.last_duration_ms = dur_ms
                     job.last_summary = summary_txt
                     job.last_error = err_msg
-                    if isinstance(res.get("payload"), dict):
-                        job.last_payload = res["payload"]
+                    if cached_payload is not None:
+                        job.last_payload = cached_payload
+                    elif is_heavy:
+                        job.last_payload = None
+                    self._trim_llm_caches_locked()
                     backoff = min(job.interval_sec * 3.0, job.interval_sec * (1.5 ** min(job.fail_streak, 3)))
                     job.next_run_mono = time.monotonic() + backoff
                     self._recent_events.appendleft({
@@ -2243,8 +2515,11 @@ class AutopilotOrchestrator:
                     job.run_count += 1
                     job.ok_count += 1
                     job.fail_streak = 0
-                    if isinstance(res.get("payload"), dict):
-                        job.last_payload = res["payload"]
+                    if cached_payload is not None:
+                        job.last_payload = cached_payload
+                    elif is_heavy:
+                        job.last_payload = None
+                    self._trim_llm_caches_locked()
                     job.next_run_mono = time.monotonic() + job.interval_sec
                     self._recent_events.appendleft({
                         "ts_utc": ts_iso,
@@ -2254,7 +2529,8 @@ class AutopilotOrchestrator:
                         "level": "ok",
                         "message": f"{job.label_cn}：{job.last_summary}",
                     })
-            return {"ok": True, "skipped": skipped, "summary": job.last_summary}
+                summary_out = job.last_summary
+            return {"ok": True, "skipped": skipped, "summary": summary_out}
         except Exception as err:  # noqa: BLE001
             dur_ms = int((time.monotonic() - t0) * 1000)
             err_msg = sanitize_text(f"{type(err).__name__}: {err}")[:160]
@@ -2277,6 +2553,13 @@ class AutopilotOrchestrator:
                     "message": f"{job.label_cn} 异常：{err_msg}",
                 })
             return {"ok": False, "error": err_msg}
+        finally:
+            if is_heavy:
+                res = None
+                cached_payload = None
+                gc.collect()
+                with self._lock:
+                    self._last_gc_utc = ts_iso
 
     def start(self) -> None:
         with self._lock:
@@ -2284,7 +2567,7 @@ class AutopilotOrchestrator:
                 return
             self._stop_evt.clear()
             self._started_utc = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="pq-autopilot-w")
+            self._pool = ThreadPoolExecutor(max_workers=self._max_workers, thread_name_prefix="pq-autopilot-w")
             self._thread = threading.Thread(
                 target=self._loop,
                 name="pq-autopilot-master",
@@ -2427,6 +2710,11 @@ class AutopilotOrchestrator:
             "job_count": len(jobs_list),
             "enabled_count": active_enabled,
             "total_runs": total_runs,
+            "max_workers": self._max_workers,
+            "rss_mb": round(cur_rss, 1) if (cur_rss := _get_process_rss_mb()) is not None else None,
+            "heavy_job_max_rss_mb": round(self._heavy_job_max_rss_mb, 1),
+            "memory_skip_count": self._memory_skip_count,
+            "last_gc_utc": self._last_gc_utc,
             "jobs": jobs_list,
             "recent_events": recent_ev,
         }

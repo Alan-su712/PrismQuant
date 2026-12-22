@@ -67,7 +67,13 @@ public sealed class SkiaHistogramChart : Control
     public SkiaHistogramChart()
     {
         ClipToBounds = true;
-        GlobalFontChanged += OnFontChanged;
+        AttachedToVisualTree += (_, _) =>
+        {
+            GlobalFontChanged -= OnFontChanged;
+            GlobalFontChanged += OnFontChanged;
+            InvalidateVisual();
+        };
+        DetachedFromVisualTree += (_, _) => GlobalFontChanged -= OnFontChanged;
     }
 
     private void OnFontChanged() => Dispatcher.UIThread.Post(InvalidateVisual);
@@ -185,6 +191,7 @@ public sealed class SkiaHistogramChart : Control
             var c = lease.SkCanvas;
             float w = (float)bounds.Width;
             float h = (float)bounds.Height;
+            if (w < 24f || h < 24f) return;
 
             SKColor txtM = isLight ? new SKColor(0x64, 0x74, 0x8B) : new SKColor(0x94, 0xA3, 0xB8);
             SKColor txtP = isLight ? new SKColor(0x0F, 0x17, 0x2A) : new SKColor(0xF1, 0xF5, 0xF9);

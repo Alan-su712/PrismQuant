@@ -6,8 +6,21 @@ import argparse
 import json
 import os
 import sys
+import tempfile
 import warnings
 from pathlib import Path
+
+# 在导入 numpy / pandas / scipy / duckdb 之前限制 BLAS/OpenMP 默认线程数，
+# 防止单个 Python 进程启动即开 40+ 线程并预占 >1.3GB 虚拟/私有内存（允许用户显式环境变量覆盖）。
+for _blas_env_key in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "BLIS_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+):
+    os.environ.setdefault(_blas_env_key, "2")
 
 from quant_system.config import DEFAULT_STRATEGY_MODE, PAPER_DEFAULT_CAPITAL_USD, Settings
 from quant_system.dashboard.server import build_status_payload, serve
@@ -15,6 +28,152 @@ from quant_system.engine.paper_validation import validate_paper
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, run
 from quant_system.paths import PAPER_VALIDATION_PATH
 from quant_system.strategy.registry import AUDIT_REGISTRY, strategy_choices
+
+_ERROR_ALREADY_EXISTS = 183
+
+
+class SingleInstanceLock:
+    """OS 级按 (role, port) 隔离的单实例互斥锁（Windows 优先命名 Mutex，失败回退独占锁文件）。"""
+
+    def __init__(
+        self,
+        role: str,
+        *,
+        port: int = 8770,
+        scope: str = "",
+        lock_dir: Path | None = None,
+    ) -> None:
+        safe_role = "".join(ch for ch in str(role or "app").lower() if ch.isalnum() or ch in "-_") or "app"
+        safe_scope = "".join(ch for ch in str(scope or "") if ch.isalnum() or ch in "-_")
+        suffix = f"_{safe_scope}" if safe_scope else ""
+        self.role = safe_role
+        self.port = int(port)
+        self.mutex_name = f"Local\\PrismQuant_{safe_role}_{self.port}{suffix}"
+        base_dir = Path(lock_dir) if lock_dir is not None else (Path(tempfile.gettempdir()) / "prismquant_locks")
+        self.lock_path = base_dir / f"prismquant_{safe_role}_{self.port}{suffix}.lock"
+        self._handle: int | None = None
+        self._fd: int | None = None
+        self.acquired: bool = False
+        self.backend: str = ""
+
+    def acquire(self) -> bool:
+        if self.acquired:
+            return True
+        if os.name == "nt":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+                kernel32.CreateMutexW.restype = wintypes.HANDLE
+                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                kernel32.CloseHandle.restype = wintypes.BOOL
+
+                handle = kernel32.CreateMutexW(None, False, self.mutex_name)
+                if handle:
+                    last_err = ctypes.get_last_error()
+                    if last_err == _ERROR_ALREADY_EXISTS:
+                        kernel32.CloseHandle(handle)
+                        self.acquired = False
+                        self.backend = "win32_mutex"
+                        return False
+                    self._handle = int(handle)
+                    self.acquired = True
+                    self.backend = "win32_mutex"
+                    return True
+            except Exception:  # noqa: BLE001
+                pass
+        return self._acquire_file_lock()
+
+    def _acquire_file_lock(self) -> bool:
+        try:
+            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(self.lock_path), os.O_CREAT | os.O_RDWR)
+        except OSError:
+            return False
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                self.backend = "msvcrt_file"
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.backend = "fcntl_file"
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+            except OSError:
+                pass
+            self._fd = fd
+            self.acquired = True
+            return True
+        except OSError:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            self.acquired = False
+            self.backend = "msvcrt_file" if os.name == "nt" else "fcntl_file"
+            return False
+
+    def release(self) -> None:
+        if self._handle is not None and os.name == "nt":
+            handle = self._handle
+            self._handle = None
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                kernel32.CloseHandle.restype = wintypes.BOOL
+                kernel32.CloseHandle(wintypes.HANDLE(handle))
+            except Exception:  # noqa: BLE001
+                pass
+        if self._fd is not None:
+            fd = self._fd
+            self._fd = None
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.acquired = False
+
+    def __enter__(self) -> SingleInstanceLock:
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb) -> None:
+        self.release()
+
+
+def acquire_single_instance_lock(
+    role: str,
+    *,
+    port: int = 8770,
+    scope: str = "",
+    lock_dir: Path | None = None,
+) -> SingleInstanceLock:
+    lock = SingleInstanceLock(role, port=port, scope=scope, lock_dir=lock_dir)
+    lock.acquire()
+    return lock
 
 LIVE_CONFIRM_PHRASE = "我确认使用真实资金交易"
 STRATEGY_CHOICES = strategy_choices()
@@ -352,8 +511,8 @@ def main(argv: list[str] | None = None) -> int:
             import schwab.client  # noqa: F401
         except Exception:  # noqa: BLE001
             pass
-    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.40.0 Developer Quant CLI")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.40.0")
+    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.41.0 Developer Quant CLI")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.41.0")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_console = sub.add_parser("console", help="Launch PrismQuant Developer Quant CLI (REPL / Live TUI / Trilingual)")
@@ -760,14 +919,19 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "dashboard":
         from quant_system.runtime_config import load_runtime_config
 
-        eff_port = args.port if args.port is not None else load_runtime_config().dashboard_port
+        eff_port = int(args.port if args.port is not None else load_runtime_config().dashboard_port)
         eff_host = str(args.host or os.environ.get("PRISMQUANT_BIND_HOST") or "127.0.0.1").strip() or "127.0.0.1"
-        return serve(
-            port=eff_port,
-            host=eff_host,
-            allow_non_loopback=(eff_host == "0.0.0.0"),
-            open_browser=args.open,
-        )
+        inst_lock = acquire_single_instance_lock("dashboard", port=eff_port)
+        if not inst_lock.acquired:
+            print(f"[PrismQuant] 检测到已有活跃的 dashboard 实例正在占用端口 {eff_port}，本次启动已优雅退出。")
+            return 0
+        with inst_lock:
+            return serve(
+                port=eff_port,
+                host=eff_host,
+                allow_non_loopback=(eff_host == "0.0.0.0"),
+                open_browser=args.open,
+            )
     if cmd == "status":
         print(json.dumps(build_status_payload(), ensure_ascii=False, indent=2))
         return 0
@@ -882,15 +1046,21 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "up":
         from quant_system.ops.init_supervisor import run_up
 
-        return run_up(
-            port=int(args.port or 8770),
-            no_open=bool(getattr(args, "no_open", False)),
-            strategy=getattr(args, "strategy", None),
-            capital=getattr(args, "capital", None),
-            crypto=bool(getattr(args, "crypto", False)),
-            all_markets=bool(getattr(args, "all_markets", False)),
-            no_restart=bool(getattr(args, "no_restart", False)),
-        )
+        eff_port = int(args.port or 8770)
+        inst_lock = acquire_single_instance_lock("up", port=eff_port)
+        if not inst_lock.acquired:
+            print(f"[PrismQuant] 检测到已有活跃的 up 实例正在托管端口 {eff_port}，本次启动已优雅退出（防重复堆叠）。")
+            return 0
+        with inst_lock:
+            return run_up(
+                port=eff_port,
+                no_open=bool(getattr(args, "no_open", False)),
+                strategy=getattr(args, "strategy", None),
+                capital=getattr(args, "capital", None),
+                crypto=bool(getattr(args, "crypto", False)),
+                all_markets=bool(getattr(args, "all_markets", False)),
+                no_restart=bool(getattr(args, "no_restart", False)),
+            )
     if cmd == "service":
         from quant_system.ops.init_supervisor import cli_service
 

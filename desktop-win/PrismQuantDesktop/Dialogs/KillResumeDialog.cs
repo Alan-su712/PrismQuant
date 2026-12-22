@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -15,8 +16,17 @@ public sealed class KillResumeDialog : Window
     private readonly PrismApiClient _api;
     private readonly bool _isKill;
     private readonly TextBox _noteBox;
+    private readonly TextBox? _totpBox;
+    private readonly TextBox? _factorBox;
+    private readonly ComboBox? _authMethodCombo;
+    private readonly StackPanel? _mfaPanel;
+    private readonly PrismQuantDesktop.Controls.SkiaSlideToConfirmControl _slideConfirm;
+    private readonly PrismQuantDesktop.Controls.SkiaHoldToConfirmButton _holdBtn;
     private readonly Button _actionBtn;
     private readonly TextBlock _errTxt;
+    private bool _vaultEnrolled;
+    private bool _mfaStatusLoaded;
+    private bool _isSubmitting;
     public bool Succeeded { get; private set; }
 
     public KillResumeDialog(PrismApiClient api, bool isKill)
@@ -85,21 +95,48 @@ public sealed class KillResumeDialog : Window
         _noteBox.Text = isKill ? "桌面端手动触发紧急停止" : "桌面端确认解除紧急停止";
         stack.Children.Add(UiFactory.FieldGroup("操作备注（写入防篡改审计日志）", _noteBox, 0));
 
+        if (!isKill)
+        {
+            _authMethodCombo = UiFactory.MakeCombo([("交易主密码 (password)", "password"), ("恢复密钥 .pqkey (recovery_key)", "recovery_key")], 260, 0);
+            _totpBox = UiFactory.MakeInput("6 位 Authenticator 动态码", mono: true);
+            _factorBox = UiFactory.MakeInput("输入金库主密码", isPassword: true);
+            _authMethodCombo.SelectionChanged += (_, _) =>
+            {
+                string m = UiFactory.GetComboTag(_authMethodCombo, "password");
+                _factorBox.Watermark = m == "recovery_key" ? "输入恢复密钥（.pqkey 内容）" : "输入金库主密码";
+                _factorBox.PasswordChar = m == "recovery_key" ? '\0' : '•';
+            };
+            _mfaPanel = new StackPanel { Spacing = 10, IsVisible = false };
+            _mfaPanel.Children.Add(UiFactory.FieldGroup("Authenticator 6 位动态码 (totp_code)", _totpBox, 0));
+            _mfaPanel.Children.Add(UiFactory.FieldGroup("解封认证方式", _authMethodCombo, 0));
+            _mfaPanel.Children.Add(UiFactory.FieldGroup("金库主密码 / 恢复密钥", _factorBox, 0));
+            stack.Children.Add(_mfaPanel);
+        }
+
         _errTxt = new TextBlock { FontSize = 11.5, Foreground = new SolidColorBrush(Color.Parse("#EF4444")), IsVisible = false, TextWrapping = TextWrapping.Wrap };
         stack.Children.Add(_errTxt);
 
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
+        // LeiBox `liquid-glass-slide-to-confirm`：防误触液态玻璃滑动确认条（向右滑到底立即执行）
+        _slideConfirm = new PrismQuantDesktop.Controls.SkiaSlideToConfirmControl(
+            isKill ? "向右滑动滑块 → 立即触发紧急停止" : "向右滑动滑块 → 确认解除紧急停止",
+            isKill ? "已触发紧急停止…" : "正在解除紧急停止…",
+            accentHex);
+        _slideConfirm.Confirmed += () => _ = ExecuteAsync();
+        stack.Children.Add(_slideConfirm);
+
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
         var cancelBtn = new Button { Content = "取消", Classes = { "ghost" }, MinWidth = 76 };
         cancelBtn.Click += (_, _) => Close(false);
-        _actionBtn = new Button
-        {
-            Content = isKill ? "确认紧急停止" : "确认解除急停",
-            Classes = { isKill ? "danger" : "success" },
-            MinWidth = 108,
-        };
-        _actionBtn.Click += async (_, _) => await ExecuteAsync();
+        // DawnUI `07/hold-to-confirm`：按住按钮液态波浪上升蓄满确认（替代误触单击），提前松手弹性退潮
+        _holdBtn = new PrismQuantDesktop.Controls.SkiaHoldToConfirmButton(
+            isKill ? "长按 1 秒确认急停" : "长按 1 秒解除急停",
+            isKill ? "液位蓄力中 · 请勿松手…" : "正在解锁 · 请勿松手…",
+            isKill ? "✓ 已触发急停" : "✓ 已解除急停",
+            accentHex);
+        _holdBtn.Confirmed += () => _ = ExecuteAsync();
+        _actionBtn = new Button { IsVisible = false };
         btns.Children.Add(cancelBtn);
-        btns.Children.Add(_actionBtn);
+        btns.Children.Add(_holdBtn);
         stack.Children.Add(btns);
 
         shell.Child = stack;
@@ -112,19 +149,73 @@ public sealed class KillResumeDialog : Window
             NativeWindowChrome.ApplyWin11Acrylic(this);
             LocaleService.ApplyToTree(this);
             MotionEngine.PlayDialogIn(shell);
+            if (!_isKill) _ = LoadVaultMfaStatusAsync();
         };
         KeyDown += (_, e) => { if (e.Key == Key.Escape) Close(false); };
     }
 
+    private async Task LoadVaultMfaStatusAsync()
+    {
+        try
+        {
+            var res = await _api.GetAsync("/api/security/status", suppressAuthEvent: true, timeoutSec: 10);
+            if (!res.Ok) return;
+            var vault = res.Data.GetObj("vault");
+            _vaultEnrolled = vault.ValueKind == JsonValueKind.Object
+                ? vault.GetBool("enrolled")
+                : res.Data.GetBool("enrolled");
+            _mfaStatusLoaded = true;
+            if (_mfaPanel != null) _mfaPanel.IsVisible = _vaultEnrolled;
+        }
+        catch (Exception ex)
+        {
+            _errTxt.Text = $"无法读取金库状态：{ex.Message}";
+            _errTxt.IsVisible = true;
+        }
+    }
+
     private async Task ExecuteAsync()
     {
+        if (_isSubmitting) return;
+        _isSubmitting = true;
         _actionBtn.IsEnabled = false;
+        _slideConfirm.IsEnabled = false;
+        _holdBtn.IsEnabled = false;
         _errTxt.IsVisible = false;
         try
         {
             string route = _isKill ? "/api/kill" : "/api/resume";
             string note = (_noteBox.Text ?? "").Trim();
-            var res = await _api.PostAsync(route, new { reason = note, note });
+            object payload;
+            if (_isKill)
+            {
+                payload = new { reason = note };
+            }
+            else
+            {
+                if (!_mfaStatusLoaded)
+                    await LoadVaultMfaStatusAsync();
+                if (_vaultEnrolled)
+                {
+                    string totpCode = (_totpBox?.Text ?? "").Trim();
+                    string authMethod = UiFactory.GetComboTag(_authMethodCombo!, "password");
+                    string factor = _factorBox?.Text ?? "";
+                    if (string.IsNullOrEmpty(totpCode) || string.IsNullOrWhiteSpace(factor))
+                    {
+                        _errTxt.Text = "已启用安全金库：请输入 6 位 Authenticator 动态码以及主密码或恢复密钥。";
+                        _errTxt.IsVisible = true;
+                        return;
+                    }
+                    payload = authMethod == "recovery_key"
+                        ? new { note, totp_code = totpCode, auth_method = "recovery_key", recovery_key = factor.Trim() }
+                        : new { note, totp_code = totpCode, auth_method = "password", master_password = factor };
+                }
+                else
+                {
+                    payload = new { note, reason = note };
+                }
+            }
+            var res = await _api.PostAsync(route, payload);
             if (res.Ok)
             {
                 Succeeded = true;
@@ -143,7 +234,10 @@ public sealed class KillResumeDialog : Window
         }
         finally
         {
+            _isSubmitting = false;
             _actionBtn.IsEnabled = true;
+            _slideConfirm.IsEnabled = true;
+            _holdBtn.IsEnabled = true;
         }
     }
 }

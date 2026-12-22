@@ -48,7 +48,7 @@ def _deterministic_equity_intent_id(
 ) -> str:
     raw = f"{symbol.upper()}|{side.upper()}|{qty:.6f}|{limit_price:.4f}|{now.isoformat()}"
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12].upper()
-    return f"PQEQ-{int(now.timestamp())}-{digest}"
+    return f"PQEQ{int(now.timestamp())}{digest}"
 
 
 class LiveBroker(LedgerBookkeepingMixin):
@@ -292,6 +292,8 @@ class LiveBroker(LedgerBookkeepingMixin):
         acct_hash: str,
         intent: dict[str, Any],
         current_open_orders: list[OpenOrder],
+        *,
+        exclude_order_ids: set[str] | None = None,
     ) -> tuple[str, dict[str, Any] | None]:
         """只读查单补偿（绝不重放 POST）：按 client_order_id 或近期订单特征查询交易所是否已受理该意图。"""
         cid = str(intent.get("client_intent_id") or "").strip()
@@ -300,6 +302,8 @@ class LiveBroker(LedgerBookkeepingMixin):
         qty = float(intent.get("quantity") or 0.0)
         px = float(intent.get("limit_price") or 0.0)
         known_ids = {str(x) for x in (intent.get("known_order_ids") or []) if str(x)}
+        if exclude_order_ids:
+            known_ids |= {str(x) for x in exclude_order_ids if str(x)}
         try:
             created_dt = ensure_utc(datetime.fromisoformat(str(intent.get("created_at"))))
         except (TypeError, ValueError):
@@ -311,7 +315,10 @@ class LiveBroker(LedgerBookkeepingMixin):
         by_cid_fn = getattr(self._client, "get_order_by_client_id", None)
         if callable(by_cid_fn) and cid:
             try:
-                found = by_cid_fn(cid)
+                if _accepts_kwarg(by_cid_fn, "symbol"):
+                    found = by_cid_fn(cid, symbol=sym)
+                else:
+                    found = by_cid_fn(cid)
                 if isinstance(found, dict) and str(found.get("order_id") or "").strip():
                     return "found", found
                 return "not_found", None
@@ -341,26 +348,70 @@ class LiveBroker(LedgerBookkeepingMixin):
             except Exception:  # noqa: BLE001
                 return "error", None
 
-        # 3) 核查当前开放挂单中是否已出现匹配的新增挂单
+        # 3) 核查当前开放挂单及可选 recent_orders 列表（优先 client_order_id 精确匹配；兼容 crypto step_size 向下截断）
         px_tol = 1e-4 if px < 1.0 else 1e-2
-        for o in current_open_orders:
-            if o.order_id in known_ids:
-                continue
-            if (
-                str(o.symbol).upper() == sym
-                and str(o.side).upper() == side
-                and abs(float(o.quantity) - qty) <= 1e-4
-                and abs(float(o.limit_price) - px) <= px_tol
-            ):
-                return "found", {
-                    "order_id": str(o.order_id),
+        is_crypto = getattr(self._client, "market_track", "") == "crypto_spot"
+        candidates: list[Any] = list(current_open_orders)
+        recent_fn = getattr(self._client, "recent_orders", None)
+        if callable(recent_fn):
+            try:
+                extra = recent_fn(acct_hash, symbol=sym) if _accepts_kwarg(recent_fn, "symbol") else recent_fn(acct_hash)
+                if isinstance(extra, list):
+                    candidates.extend(extra)
+            except Exception:  # noqa: BLE001
+                return "error", None
+
+        def _row_to_match(item: Any) -> dict[str, Any] | None:
+            if isinstance(item, dict):
+                oid = str(item.get("order_id") or "").strip()
+                item_cid = str(item.get("client_order_id") or "").strip()
+                o_sym = str(item.get("symbol") or "").strip().upper()
+                o_side = str(item.get("side") or "").strip().upper()
+                o_qty = float(item.get("quantity") or 0.0)
+                o_filled = float(item.get("filled_quantity") or 0.0)
+                o_px = float(item.get("limit_price") or 0.0)
+                o_status = str(item.get("status") or "WORKING").strip().upper()
+            else:
+                oid = str(getattr(item, "order_id", "") or "").strip()
+                item_cid = str(getattr(item, "client_order_id", "") or "").strip()
+                o_sym = str(getattr(item, "symbol", "") or "").strip().upper()
+                o_side = str(getattr(item, "side", "") or "").strip().upper()
+                o_qty = float(getattr(item, "quantity", 0.0) or 0.0)
+                o_filled = float(getattr(item, "filled_quantity", 0.0) or 0.0)
+                o_px = float(getattr(item, "limit_price", 0.0) or 0.0)
+                o_status = str(getattr(item, "status", "WORKING") or "WORKING").strip().upper()
+            if not oid or oid in known_ids:
+                return None
+            if cid and item_cid and item_cid == cid:
+                return {
+                    "order_id": oid,
+                    "symbol": o_sym or sym,
+                    "side": o_side or side,
+                    "quantity": o_qty or qty,
+                    "filled_quantity": o_filled,
+                    "limit_price": o_px or px,
+                    "status": o_status,
+                }
+            qty_diff = qty - o_qty
+            qty_ok = abs(qty_diff) <= 1e-4 or (
+                is_crypto and o_qty > 0.0 and 0.0 < qty_diff <= max(1e-4, qty * 0.05)
+            )
+            if o_sym == sym and o_side == side and qty_ok and abs(o_px - px) <= px_tol:
+                return {
+                    "order_id": oid,
                     "symbol": sym,
                     "side": side,
-                    "quantity": float(o.quantity),
-                    "filled_quantity": float(o.filled_quantity),
-                    "limit_price": float(o.limit_price),
-                    "status": str(o.status or "WORKING").upper(),
+                    "quantity": o_qty,
+                    "filled_quantity": o_filled,
+                    "limit_price": o_px,
+                    "status": o_status,
                 }
+            return None
+
+        for item in candidates:
+            hit = _row_to_match(item)
+            if hit is not None:
+                return "found", hit
 
         return "not_found", None
 
@@ -388,8 +439,17 @@ class LiveBroker(LedgerBookkeepingMixin):
                 snapshot.append((cid, dict(rec)))
 
         outcomes: dict[str, tuple[str, dict[str, Any] | None]] = {}
+        claimed_ids: set[str] = set()
         for cid, rec_copy in snapshot:
-            outcomes[cid] = self._lookup_intent_on_broker(acct_hash, rec_copy, current_open_orders)
+            outcome, match = self._lookup_intent_on_broker(
+                acct_hash,
+                rec_copy,
+                current_open_orders,
+                exclude_order_ids=claimed_ids,
+            )
+            if outcome == "found" and isinstance(match, dict) and str(match.get("order_id") or "").strip():
+                claimed_ids.add(str(match["order_id"]).strip())
+            outcomes[cid] = (outcome, match)
 
         unresolved_restart_cids: list[str] = []
         now_dt = self._clock()
@@ -422,7 +482,7 @@ class LiveBroker(LedgerBookkeepingMixin):
                             pending[oid] = {
                                 "symbol": str(rec.get("symbol") or "").strip().upper(),
                                 "side": str(rec.get("side") or "").strip().upper(),
-                                "quantity": float(rec.get("quantity") or 0.0),
+                                "quantity": float(match.get("quantity") or rec.get("quantity") or 0.0),
                                 "limit_price": float(rec.get("limit_price") or 0.0),
                                 "submitted_at": str(rec.get("created_at") or now_dt.isoformat()),
                                 "client_intent_id": cid,
@@ -456,7 +516,7 @@ class LiveBroker(LedgerBookkeepingMixin):
         equity = round(float(cash_val) + pos_val, 4)
         self._record_daily_equity(equity, key)
 
-    def sync(self, quotes: dict[str, Quote] | None = None) -> None:
+    def sync(self, quotes: dict[str, Quote] | None = None, *, allow_unresolved_intents: bool = False) -> None:
         del quotes
         max_attempts = 3
         for attempt in range(max_attempts):
@@ -520,7 +580,7 @@ class LiveBroker(LedgerBookkeepingMixin):
                 self._positions = broker_positions
                 self._open_orders = orders
 
-                if unresolved_restart:
+                if unresolved_restart and not allow_unresolved_intents:
                     self._startup_unresolved_intents = True
                     self._save()
                     raise BrokerError(
@@ -720,8 +780,9 @@ class LiveBroker(LedgerBookkeepingMixin):
         ):
             raise BrokerError("rejected", f"委托数量 ({qty}) 与限价 ({limit_price}) 必须为有限正数 (> 0)")
 
-        # 初始只读同步在锁外执行，其内部所有券商 I/O 同样不持有 self._lock。
-        self.sync()
+        norm_side_pre = str(side or "").strip().upper()
+        # 初始只读同步在锁外执行；保护性 SELL 仅受同标的未决 SELL 阻断，不被无关未决 BUY 拦截。
+        self.sync(allow_unresolved_intents=(norm_side_pre == "SELL"))
         with self._lock:
             if self._account_hash is None:
                 raise BrokerError("blocked", "缺少有效嘉信账户哈希")
@@ -752,7 +813,16 @@ class LiveBroker(LedgerBookkeepingMixin):
                 raise BrokerError("rejected", f"规整后委托数量 ({clean_qty}) 或限价 ({clean_price}) 必须严格 > 0")
 
             now = self._clock()
-            cid = str(client_intent_id or "").strip() or _deterministic_equity_intent_id(
+            explicit_cid = str(client_intent_id or "").strip()
+            if explicit_cid:
+                existing_pending = self._ledger.get("pending_orders") or {}
+                existing_intents = self._ledger.get("pending_intents") or {}
+                if explicit_cid in existing_intents or any(
+                    isinstance(m, dict) and str(m.get("client_intent_id") or "") == explicit_cid
+                    for m in existing_pending.values()
+                ):
+                    raise BrokerError("blocked", f"重复的 client_intent_id ({explicit_cid})，已阻断重放下单")
+            cid = explicit_cid or _deterministic_equity_intent_id(
                 symbol=norm_sym,
                 side=norm_side,
                 qty=clean_qty,
@@ -853,7 +923,7 @@ class LiveBroker(LedgerBookkeepingMixin):
             self._mutation_seq += 1
             self._save()
         # 下单后立即复核一次持仓与挂单
-        self.sync()
+        self.sync(allow_unresolved_intents=(norm_side_pre == "SELL"))
         return order_id
 
     def cancel(self, order_id: str) -> None:

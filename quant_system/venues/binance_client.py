@@ -100,6 +100,7 @@ class BinanceSpotClient:
         self._time_synced = cached_off is not None
         self._transport = transport or make_json_transport(venue_label="Binance Spot")
         self._order_symbols: dict[str, str] = {}
+        self._cid_symbols: dict[str, str] = {}
         self._order_meta: dict[str, dict[str, Any]] = {}
         self._last_prices: dict[str, float] = {}
         self._symbol_filters: dict[str, dict[str, Any]] = {}
@@ -535,6 +536,7 @@ class BinanceSpotClient:
             )
 
         cid = str(explicit_cid or generate_client_order_id("PQBS"))
+        self._cid_symbols[cid] = internal_sym
         params = [
             ("symbol", venue_sym),
             ("side", norm_side),
@@ -575,6 +577,65 @@ class BinanceSpotClient:
             "/api/v3/order",
             [("symbol", venue_sym), ("orderId", raw_oid)],
         )
+
+    def get_order_by_client_id(
+        self,
+        client_order_id: str,
+        *,
+        symbol: str | None = None,
+    ) -> dict[str, Any] | None:
+        cid = str(client_order_id or "").strip()
+        if not cid:
+            return None
+        resolved_sym = symbol or self._cid_symbols.get(cid)
+        if not resolved_sym:
+            rows = self._signed_request("GET", "/api/v3/openOrders", {})
+            for row in (rows if isinstance(rows, list) else []):
+                if isinstance(row, dict) and str(row.get("clientOrderId") or "").strip() == cid:
+                    oid = str(row.get("orderId") or "").strip()
+                    sym = from_venue_symbol(str(row.get("symbol") or ""), self.venue_id)
+                    if oid:
+                        self._order_symbols[oid] = sym
+                    return {
+                        "order_id": oid,
+                        "client_order_id": cid,
+                        "symbol": sym,
+                        "side": str(row.get("side") or "").strip().upper(),
+                        "quantity": to_float(row.get("origQty")),
+                        "filled_quantity": to_float(row.get("executedQty")),
+                        "limit_price": to_float(row.get("price")),
+                        "status": str(row.get("status") or "NEW").strip().upper(),
+                    }
+            return None
+        venue_sym = to_venue_symbol(resolved_sym, self.venue_id)
+        try:
+            resp = self._signed_request(
+                "GET",
+                "/api/v3/order",
+                [("symbol", venue_sym), ("origClientOrderId", cid)],
+            )
+        except BrokerError as err:
+            from quant_system.venues.perps.base import is_order_not_found_error
+
+            if is_order_not_found_error(err):
+                return None
+            raise
+        if not isinstance(resp, dict) or resp.get("orderId") is None:
+            return None
+        oid = str(resp["orderId"]).strip()
+        sym = from_venue_symbol(str(resp.get("symbol") or venue_sym), self.venue_id)
+        if oid:
+            self._order_symbols[oid] = sym
+        return {
+            "order_id": oid,
+            "client_order_id": str(resp.get("clientOrderId") or cid),
+            "symbol": sym,
+            "side": str(resp.get("side") or "").strip().upper(),
+            "quantity": to_float(resp.get("origQty")),
+            "filled_quantity": to_float(resp.get("executedQty")),
+            "limit_price": to_float(resp.get("price")),
+            "status": str(resp.get("status") or "UNKNOWN").strip().upper(),
+        }
 
     def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
         _acct_id, order_id, explicit_sym = unpack_order_ref_args(*args, **kwargs)

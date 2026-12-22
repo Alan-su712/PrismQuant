@@ -58,6 +58,31 @@ public static class VenueBrandLogos
         new("binance_prediction", "Binance Prediction", "币安预测市场", "合规事件合约轨道 · 复用币安主账户凭据", "#F0B90B", "#14151A", "BP", "binance.png"),
     ];
 
+    /// <summary>全部 14 家内置官方交易平台元数据集合。</summary>
+    public static IEnumerable<VenueMeta> AllVenues => UsBrokers.Concat(CryptoExchanges).Concat(PredictionVenues);
+
+    /// <summary>按平台 ID（大小写不敏感）精准检索品牌元数据与 4K Logo；未知通道优雅回退。</summary>
+    public static VenueMeta FindById(string? id, string? fallbackLabel = null)
+    {
+        string norm = (id ?? string.Empty).Trim().ToLowerInvariant();
+        foreach (var v in AllVenues)
+        {
+            if (string.Equals(v.Id, norm, StringComparison.OrdinalIgnoreCase))
+                return v;
+        }
+        string label = string.IsNullOrWhiteSpace(fallbackLabel)
+            ? (string.IsNullOrWhiteSpace(norm) ? "Broker" : norm.ToUpperInvariant())
+            : fallbackLabel.Trim();
+        string glyph = label.Length >= 2 ? label[..2].ToUpperInvariant() : label.ToUpperInvariant();
+        return new VenueMeta(norm, label, label, "自定义交易通道", "#0A84FF", "#1C2434", glyph, string.Empty);
+    }
+
+    public static bool IsCryptoVenueId(string? id)
+    {
+        string norm = (id ?? string.Empty).Trim().ToLowerInvariant();
+        return CryptoExchanges.Any(v => string.Equals(v.Id, norm, StringComparison.OrdinalIgnoreCase));
+    }
+
     private static SKImage? LoadSkImage(string assetFile)
     {
         if (string.IsNullOrWhiteSpace(assetFile)) return null;
@@ -347,39 +372,6 @@ public static class VenueBrandLogos
                     tri2.MoveTo(s * 0.24f, s * 0.58f); tri2.LineTo(s * 0.66f, s * 0.84f); tri2.LineTo(s * 0.24f, s * 0.84f); tri2.Close();
                     c.DrawPath(tri2, darkRed);
                     c.DrawCircle(s * 0.64f, s * 0.50f, s * 0.135f, red);
-                    return true;
-                }
-
-                if (id == "moomoo")
-                {
-                    using var bg = new SKPaint { IsAntialias = true };
-                    bg.Shader = SKShader.CreateLinearGradient(
-                        new SKPoint(0, 0), new SKPoint(s, s),
-                        [new SKColor(0xFF, 0x82, 0x1A), new SKColor(0xE8, 0x52, 0x05)],
-                        [0f, 1f], SKShaderTileMode.Clamp);
-                    c.DrawRect(rect, bg);
-
-                    // 4K 矢量富途/Moomoo 牛角 + 几何 M 徽标
-                    using var white = new SKPaint { IsAntialias = true, Color = SKColors.White };
-                    using var bull = new SKPath();
-                    // 左侧牛角弧线 -> 额头 -> 右侧牛角弧线 -> 脸颊收底
-                    bull.MoveTo(s * 0.18f, s * 0.25f);
-                    bull.QuadTo(s * 0.24f, s * 0.42f, s * 0.36f, s * 0.39f);
-                    bull.LineTo(s * 0.50f, s * 0.47f);
-                    bull.LineTo(s * 0.64f, s * 0.39f);
-                    bull.QuadTo(s * 0.76f, s * 0.42f, s * 0.82f, s * 0.25f);
-                    bull.QuadTo(s * 0.84f, s * 0.48f, s * 0.72f, s * 0.54f);
-                    bull.LineTo(s * 0.72f, s * 0.75f);
-                    bull.LineTo(s * 0.59f, s * 0.75f);
-                    bull.LineTo(s * 0.59f, s * 0.57f);
-                    bull.LineTo(s * 0.50f, s * 0.65f);
-                    bull.LineTo(s * 0.41f, s * 0.57f);
-                    bull.LineTo(s * 0.41f, s * 0.75f);
-                    bull.LineTo(s * 0.28f, s * 0.75f);
-                    bull.LineTo(s * 0.28f, s * 0.54f);
-                    bull.QuadTo(s * 0.16f, s * 0.48f, s * 0.18f, s * 0.25f);
-                    bull.Close();
-                    c.DrawPath(bull, white);
                     return true;
                 }
 

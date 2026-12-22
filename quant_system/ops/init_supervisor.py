@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -67,8 +68,12 @@ def default_app_dir() -> Path:
 
 
 def runtime_dir(app_dir: str | Path | None = None) -> Path:
-    root = Path(app_dir) if app_dir else default_app_dir()
-    return root / ".runtime" / "quant_system"
+    default_root = default_app_dir()
+    if app_dir is None or Path(app_dir).resolve() == default_root.resolve():
+        from quant_system.paths import resolve_runtime_root
+
+        return resolve_runtime_root(default_root)
+    return Path(app_dir) / ".runtime" / "quant_system"
 
 
 def state_path(app_dir: str | Path | None = None) -> Path:
@@ -153,45 +158,74 @@ def pid_alive(pid: int | None) -> bool:
         return True
 
 
+def _process_cmdline(pid: int) -> str:
+    """读取目标进程完整命令行（小写）；任何失败返回空串，由调用方 Fail-Closed 处理。"""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _UnicodeString(ctypes.Structure):
+                _fields_ = [
+                    ("Length", wintypes.USHORT),
+                    ("MaximumLength", wintypes.USHORT),
+                    ("Buffer", ctypes.c_void_p),
+                ]
+
+            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            ntdll = ctypes.windll.ntdll  # type: ignore[attr-defined]
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))
+            if not handle:
+                return ""
+            try:
+                # 60 = ProcessCommandLineInformation（仅需 PROCESS_QUERY_LIMITED_INFORMATION）
+                need = wintypes.ULONG(0)
+                ntdll.NtQueryInformationProcess(handle, 60, None, 0, ctypes.byref(need))
+                if need.value <= 0:
+                    return ""
+                buf = ctypes.create_string_buffer(need.value)
+                if ntdll.NtQueryInformationProcess(handle, 60, buf, need, ctypes.byref(need)) != 0:
+                    return ""
+                us = _UnicodeString.from_buffer(buf)
+                if not us.Buffer or not us.Length:
+                    return ""
+                return ctypes.wstring_at(us.Buffer, us.Length // 2).lower()
+            finally:
+                kernel32.CloseHandle(handle)
+        except Exception:  # noqa: BLE001
+            return ""
+    try:
+        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return ""
+    return raw.replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip().lower()
+
+
+_PQ_MODULE_RE = re.compile(r"(?:^|\s)-m\s+\"?(?:prismquant|quant_system)\"?(?:\s|$)")
+
+
 def _is_prismquant_process_pid(pid: int | None) -> bool:
-    """防 OS PID 复用误认/误杀：当内核能读出映像名且明显非 Python/pquant 时返回 False。"""
+    """防 OS PID 复用误认/误杀：仅当命令行确为 `-m prismquant|quant_system` 启动时返回 True；读不到一律 Fail-Closed。"""
     try:
         value = int(pid or 0)
     except (TypeError, ValueError):
         return False
     if value <= 0:
         return False
-    allowed_prefixes = ("python", "py.exe", "pquant", "prismquant")
-    if os.name == "nt":
-        try:
-            import ctypes
-            from ctypes import wintypes
+    return bool(_PQ_MODULE_RE.search(_process_cmdline(value)))
 
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-            handle = kernel32.OpenProcess(0x1000, False, value)
-            if not handle:
-                return True  # 仅在确实读到他进程映像名时否决，兼容测试假 PID mock
-            try:
-                buf_len = wintypes.DWORD(1024)
-                buf = ctypes.create_unicode_buffer(1024)
-                ok = kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len))
-                if not ok or not buf.value:
-                    return True
-                exe_name = Path(buf.value).name.lower()
-                return exe_name.startswith(allowed_prefixes)
-            finally:
-                kernel32.CloseHandle(handle)
-        except Exception:  # noqa: BLE001
-            return True
+
+def _process_matches_role(pid: int | None, role: str) -> bool:
+    """核验命令行中的服务角色子命令与目标角色一致（crypto 单市场模式下 `paper` 角色实际运行 `crypto-paper`）。"""
     try:
-        comm_path = Path(f"/proc/{value}/comm")
-        if comm_path.is_file():
-            comm = comm_path.read_text(encoding="utf-8", errors="ignore").strip().lower()
-            if comm:
-                return comm.startswith(allowed_prefixes)
-    except OSError:
-        return True
-    return True
+        value = int(pid or 0)
+    except (TypeError, ValueError):
+        return False
+    token = re.escape(str(role or "").strip().lower().replace("_", "-"))
+    if value <= 0 or not token:
+        return False
+    pattern = rf"(?:^|\s)-m\s+\"?(?:prismquant|quant_system)\"?\s+\"?(?:crypto-)?{token}\"?(?:\s|$)"
+    return bool(re.search(pattern, _process_cmdline(value)))
 
 
 def _read_pid(path: Path) -> int | None:
@@ -264,7 +298,19 @@ class InitSupervisor:
             return self._states[spec.name]
         if attach:
             existing = _read_pid(role_pid_path(self.app_dir, spec.name))
-            if existing and pid_alive(existing) and _is_prismquant_process_pid(existing):
+            if not existing:
+                svc_info = (read_state(self.app_dir).get("services") or {}).get(spec.name)
+                if isinstance(svc_info, dict) and svc_info.get("pid"):
+                    try:
+                        existing = int(svc_info["pid"])
+                    except (TypeError, ValueError):
+                        existing = None
+            if (
+                existing
+                and pid_alive(existing)
+                and _is_prismquant_process_pid(existing)
+                and _process_matches_role(existing, spec.name)
+            ):
                 state = ServiceState(
                     name=spec.name,
                     pid=existing,
@@ -378,7 +424,7 @@ class InitSupervisor:
                 except OSError:
                     pass
             state.exit_code = int(proc.returncode or 0)
-        elif proc is None and state.pid:
+        elif proc is None and state.pid and not state.attached:
             terminate_pid(state.pid)
         state.status = "stopped"
         state.pid = None
@@ -467,7 +513,12 @@ def stop_from_state(app_dir: str | Path | None = None, *, force: bool = False) -
         if not isinstance(info, dict):
             continue
         pid = info.get("pid")
-        if pid and pid_alive(int(pid)) and _is_prismquant_process_pid(int(pid)):
+        if (
+            pid
+            and pid_alive(int(pid))
+            and _is_prismquant_process_pid(int(pid))
+            and _process_matches_role(int(pid), str(name))
+        ):
             alive.append(str(name))
             if terminate_pid(int(pid), force=force):
                 stopped.append(str(name))
@@ -487,7 +538,9 @@ def stop_from_state(app_dir: str | Path | None = None, *, force: bool = False) -
 
 def _resolve_all_markets_us_venue(app_dir: Path | None = None) -> str:
     """`--all-markets` 模式下为美股模拟盘选定传统美股券商，避免主渠道为加密所时与 `crypto_paper` 抢同一把锁。"""
-    cfg_path = (Path(app_dir) if app_dir is not None else default_app_dir()) / "user_config.json"
+    rt_cfg = runtime_dir(app_dir) / "user_config.json"
+    legacy_cfg = (Path(app_dir) if app_dir is not None else default_app_dir()) / "user_config.json"
+    cfg_path = rt_cfg if rt_cfg.is_file() else legacy_cfg
     if cfg_path.is_file():
         try:
             raw = json.loads(cfg_path.read_text(encoding="utf-8"))
@@ -640,16 +693,25 @@ def run_up(
                 print(f"[看板] 端口 {port} 在 6s 内未就绪；继续运行模拟盘，稍后请手动检查 {url}")
         if all_markets:
             print("[2/3] 正在启动美股模拟盘主引擎...")
-            supervisor.start(specs["paper"])
+            p_state = supervisor.start(specs["paper"])
+            if p_state.attached:
+                print(f"[2/3] 已附着运行中的美股模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
             print("[3/3] 正在启动 7×24 加密 Pure-Math CTA × Alpha-X 模拟盘引擎（按 Ctrl+C 退出）...")
-            supervisor.start(specs["crypto_paper"])
-            owns_crypto = True
+            c_state = supervisor.start(specs["crypto_paper"])
+            if c_state.attached:
+                print(f"[3/3] 已附着运行中的加密模拟盘进程 (PID={c_state.pid})，跳过重复拉起。")
+            else:
+                owns_crypto = True
         elif crypto:
             print("[2/2] 正在启动 PrismCore Alpha-X 7×24 加密合约模拟盘引擎（按 Ctrl+C 退出）...")
-            supervisor.start(specs["paper"])
+            p_state = supervisor.start(specs["paper"])
+            if p_state.attached:
+                print(f"[2/2] 已附着运行中的加密模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
         else:
             print("[2/2] 正在启动 PrismQuant 模拟盘主引擎（按 Ctrl+C 退出）...")
-            supervisor.start(specs["paper"])
+            p_state = supervisor.start(specs["paper"])
+            if p_state.attached:
+                print(f"[2/2] 已附着运行中的模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
         while True:
             time.sleep(0.4)
             supervisor.poll()

@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace PrismQuantDesktop.Services;
 
@@ -15,6 +16,7 @@ public sealed class ApiResult
     public JsonElement Data { get; init; }
     public string RawText { get; init; } = string.Empty;
     public string Error { get; init; } = string.Empty;
+    public bool FromCache { get; init; }
 }
 
 public sealed record LatencyTelemetrySnapshot(
@@ -44,6 +46,261 @@ public sealed class PrismApiClient
     private long _marketFeedMs;
     private long _venueExecMs;
     private long _lastResearchMs;
+
+    // =====================================================================
+    // Rust 热通道：加密盘口/K线/MTM 高频 GET 透明优先走 127.0.0.1:8771（prismquant-engine），失败无感回落 Python 8770。
+    // =====================================================================
+    private const string RustBase = "http://127.0.0.1:8771";
+    private const long RustOnlineTtlMs = 5_000;
+    private const long RustOfflineTtlMs = 15_000;
+    private static readonly HttpClient RustHttp = new(new SocketsHttpHandler
+    {
+        UseProxy = false,
+        UseCookies = false,
+        AllowAutoRedirect = false,
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        ConnectTimeout = TimeSpan.FromMilliseconds(500),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+    })
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+    };
+    private static readonly SemaphoreSlim RustProbeGate = new(1, 1);
+    private static volatile bool _rustOnline;
+    private static long _rustCheckedAtTicks = long.MinValue / 2; // Environment.TickCount64 毫秒尺度
+
+    private enum RustKind { BookTrades, Klines, Mtm }
+
+    /// <summary>Rust 引擎刚被拉起时调用，作废「离线冷却」缓存以便立即重新探测。</summary>
+    internal static void InvalidateRustProbe() => Interlocked.Exchange(ref _rustCheckedAtTicks, long.MinValue / 2);
+
+    private static void SetRustState(bool online)
+    {
+        _rustOnline = online;
+        Interlocked.Exchange(ref _rustCheckedAtTicks, Environment.TickCount64);
+    }
+
+    private static bool TryReadFreshRustState(out bool online)
+    {
+        long age = Environment.TickCount64 - Interlocked.Read(ref _rustCheckedAtTicks);
+        online = _rustOnline;
+        return age >= 0 && age < (online ? RustOnlineTtlMs : RustOfflineTtlMs);
+    }
+
+    private static async Task<bool> IsRustOnlineAsync()
+    {
+        if (TryReadFreshRustState(out bool cached)) return cached;
+        await RustProbeGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (TryReadFreshRustState(out cached)) return cached;
+            bool ok = false;
+            try
+            {
+                using var cts = new CancellationTokenSource(500);
+                using var resp = await RustHttp.GetAsync($"{RustBase}/rs/health", cts.Token).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    string body = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(body);
+                    ok = doc.RootElement.ValueKind == JsonValueKind.Object
+                        && doc.RootElement.TryGetProperty("ok", out var okEl)
+                        && okEl.ValueKind == JsonValueKind.True;
+                }
+            }
+            catch { ok = false; }
+            SetRustState(ok);
+            return ok;
+        }
+        finally
+        {
+            RustProbeGate.Release();
+        }
+    }
+
+    private static string? GetQueryValue(string query, string key)
+    {
+        foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            string k = eq < 0 ? part : part[..eq];
+            if (!k.Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
+            string v = eq < 0 ? string.Empty : part[(eq + 1)..];
+            try { return Uri.UnescapeDataString(v.Replace('+', ' ')).Trim(); }
+            catch { return v.Trim(); }
+        }
+        return null;
+    }
+
+    /// <summary>仅 market=crypto / domain=crypto 的三条热路径可映射到 Rust；tradfi/美股恒走 Python。</summary>
+    private static bool TryMapRustRoute(string path, out string rustPathAndQuery, out RustKind kind, out int timeoutMs)
+    {
+        rustPathAndQuery = string.Empty;
+        kind = RustKind.Mtm;
+        timeoutMs = 1200;
+        if (string.IsNullOrEmpty(path) || path.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return false;
+        int qi = path.IndexOf('?');
+        if (qi <= 0) return false;
+        string route = path[..qi].Trim().ToLowerInvariant();
+        string query = path[(qi + 1)..];
+        string? marketKey;
+        switch (route)
+        {
+            case "/api/terminal/book-trades":
+                kind = RustKind.BookTrades; marketKey = "market"; rustPathAndQuery = "/rs/terminal/book-trades"; break;
+            case "/api/terminal/klines":
+                kind = RustKind.Klines; marketKey = "market"; rustPathAndQuery = "/rs/terminal/klines"; timeoutMs = 2500; break;
+            case "/api/realtime/mtm":
+                kind = RustKind.Mtm; marketKey = "domain"; rustPathAndQuery = "/rs/realtime/mtm"; break;
+            default:
+                return false;
+        }
+        if (!string.Equals(GetQueryValue(query, marketKey), "crypto", StringComparison.OrdinalIgnoreCase)) return false;
+        rustPathAndQuery += "?" + query;
+        return true;
+    }
+
+    private async Task<ApiResult?> TryRustGetAsync(string path)
+    {
+        if (!TryMapRustRoute(path, out string rustUrl, out var kind, out int timeoutMs)) return null;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            if (!await IsRustOnlineAsync().ConfigureAwait(false)) return null;
+            using var cts = new CancellationTokenSource(timeoutMs);
+            using var req = new HttpRequestMessage(HttpMethod.Get, RustBase + rustUrl);
+            req.Headers.Add("Accept", "application/json");
+            using var resp = await RustHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                // HTTP 400 表示参数/场所不支持（如非 binance venue 或非 crypto），直接无感回落 Python 8770，不误标 Rust 引擎离线
+                if (resp.StatusCode != HttpStatusCode.BadRequest)
+                    SetRustState(false);
+                return null;
+            }
+            string raw = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            JsonElement data = BuildRustPayload(kind, raw);
+            if (data.ValueKind != JsonValueKind.Object) { SetRustState(false); return null; }
+            sw.Stop();
+            RecordLatencySample(path, sw.ElapsedMilliseconds);
+            return new ApiResult
+            {
+                Ok = true,
+                StatusCode = 200,
+                LatencyMs = sw.ElapsedMilliseconds,
+                Data = data,
+            };
+        }
+        catch
+        {
+            SetRustState(false);
+            return null;
+        }
+    }
+
+    private static bool IsJsonTrue(JsonNode? n) => n is JsonValue v && v.TryGetValue<bool>(out bool b) && b;
+
+    private static double NodeDouble(JsonNode? n)
+    {
+        if (n is not JsonValue v) return 0;
+        if (v.TryGetValue<double>(out double d) && double.IsFinite(d)) return d;
+        if (v.TryGetValue<string>(out string? s) && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double ds) && double.IsFinite(ds)) return ds;
+        return 0;
+    }
+
+    private static double LevelPrice(JsonNode? lv)
+        => lv is JsonArray a && a.Count >= 1 ? NodeDouble(a[0]) : (lv is JsonObject o ? NodeDouble(o["price"]) : 0);
+
+    /// <summary>
+    /// 校验 Rust 子网关响应并适配为与 Python 8770 一致的形态（视图层零改动）；不合格返回 default 触发回落。
+    /// </summary>
+    private static JsonElement BuildRustPayload(RustKind kind, string raw)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return default;
+            if (kind == RustKind.Klines)
+            {
+                // K 线契约 {ok, klines:{candles:[{t,o,h,l,c,v}]}} 与 Python 一致，直接解析，不做二次改写。
+                using var kdoc = JsonDocument.Parse(raw);
+                var kr = kdoc.RootElement;
+                if (kr.ValueKind != JsonValueKind.Object
+                    || !kr.TryGetProperty("ok", out var kok) || kok.ValueKind != JsonValueKind.True
+                    || !kr.TryGetProperty("klines", out var ko) || ko.ValueKind != JsonValueKind.Object
+                    || !ko.TryGetProperty("candles", out var kc) || kc.ValueKind != JsonValueKind.Array
+                    || kc.GetArrayLength() == 0)
+                    return default;
+                return kr.Clone();
+            }
+
+            if (JsonNode.Parse(raw) is not JsonObject root || !IsJsonTrue(root["ok"])) return default;
+
+            if (kind == RustKind.BookTrades)
+            {
+                if (root["book"] is not JsonObject book) return default;
+                var bids = book["bids"] as JsonArray;
+                var asks = book["asks"] as JsonArray;
+                if ((bids == null || bids.Count == 0) && (asks == null || asks.Count == 0)) return default;
+
+                double bid = NodeDouble(book["bid"]);
+                double ask = NodeDouble(book["ask"]);
+                if (bid <= 0 && bids is { Count: > 0 }) bid = LevelPrice(bids[0]);
+                if (ask <= 0 && asks is { Count: > 0 }) ask = LevelPrice(asks[0]);
+                double mid = bid > 0 && ask > 0 ? (bid + ask) * 0.5 : Math.Max(bid, ask);
+
+                // 逐笔成交：Python 形态读取 time/ts，Rust 契约为 t（秒或毫秒）→ 补充 HH:mm:ss 的 time；同时取最新成交价作 last_price。
+                double lastPx = 0;
+                double lastT = double.MinValue;
+                if (book["recent_trades"] is JsonArray trades)
+                {
+                    foreach (var tn in trades)
+                    {
+                        if (tn is not JsonObject tr) continue;
+                        double t = NodeDouble(tr["t"]);
+                        if (t > 0)
+                        {
+                            long ms = t > 1e11 ? (long)t : (long)(t * 1000.0);
+                            if (tr["ts_ms"] == null) tr["ts_ms"] = ms;
+                            if (tr["time"] == null)
+                                tr["time"] = DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+                        }
+                        if (tr["amount"] == null && tr["qty"] != null)
+                            tr["amount"] = tr["qty"]!.DeepClone();
+                        // 兼容 MarketTerminalView.cs:1094 的 is_buyer_maker 判断，防止 sell 被默认 false 误判为主买。
+                        if (tr["is_buyer_maker"] == null && tr["side"] is JsonValue sv && sv.TryGetValue<string>(out var sideStr))
+                            tr["is_buyer_maker"] = string.Equals(sideStr, "sell", StringComparison.OrdinalIgnoreCase);
+                        double px = NodeDouble(tr["price"]);
+                        if (px > 0 && t >= lastT) { lastT = t; lastPx = px; }
+                    }
+                }
+                if (book["market"] == null) book["market"] = "crypto";
+                if (book["mid_price"] == null && mid > 0) book["mid_price"] = mid;
+                if (book["last_price"] == null)
+                {
+                    double lp = lastPx > 0 ? lastPx : mid;
+                    if (lp > 0) book["last_price"] = lp;
+                }
+                if (book["quote_time_ms"] == null && book["updated_ms"] != null) book["quote_time_ms"] = book["updated_ms"]!.DeepClone();
+                if (root["server_ts_ms"] == null) root["server_ts_ms"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            }
+            else // Mtm
+            {
+                if (root["mtm"] is not JsonObject mtm || mtm["quotes"] is not JsonObject quotes || quotes.Count == 0) return default;
+                // Python 形态在顶层与 mtm 内同时提供 quotes（HomeView 读顶层，MarketTerminal/TradeView 兼读两处）。
+                if (root["quotes"] == null) root["quotes"] = quotes.DeepClone();
+                if (root["domain"] == null) root["domain"] = "crypto";
+                if (root["server_utc"] == null) root["server_utc"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            }
+
+            using var doc = JsonDocument.Parse(root.ToJsonString());
+            return doc.RootElement.Clone();
+        }
+        catch
+        {
+            return default;
+        }
+    }
 
     public string BaseUrl => BackendEndpointService.CurrentBaseUrl;
     private string ActiveToken => !string.IsNullOrEmpty(_csrfToken) ? _csrfToken : _preAuthToken;
@@ -135,7 +392,7 @@ public sealed class PrismApiClient
             _preAuthToken = string.Empty;
         }
         if (!string.IsNullOrEmpty(ActiveToken)) return ActiveToken;
-        var res = await SendAsync(HttpMethod.Get, "/api/auth/status", null, suppressAuthEvent: true, allowCsrfRetry: false, timeoutSec: 20);
+        var res = await SendAsync(HttpMethod.Get, "/api/auth/status", null, suppressAuthEvent: true, allowCsrfRetry: false, timeoutSec: 20).ConfigureAwait(false);
         if (res.Ok)
         {
             var csrf = res.Data.GetStr("csrf_token");
@@ -144,6 +401,52 @@ public sealed class PrismApiClient
             if (!string.IsNullOrEmpty(pre)) _preAuthToken = pre;
         }
         return ActiveToken;
+    }
+
+    public static string BuildGetCacheKey(string baseUrl, string path)
+        => $"api_get_{baseUrl}|{path}";
+
+    private static bool IsCacheableGetPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string p = path.Split('?')[0].Trim().ToLowerInvariant();
+        if (p is "/api/ping" or "/api/health" or "/api/auth/status" or "/api/auth/logout" or "/api/events" or "/api/stream")
+            return false;
+        if (p.Contains("/stream", StringComparison.Ordinal)) return false;
+        return true;
+    }
+
+    /// <summary>0ms 同步读取任意 GET 接口的客户端 SWR 缓存（默认不阻塞读盘，适合 UI 切页秒出）。</summary>
+    public bool TryGetCachedGet(string path, out JsonElement data, out DateTime savedUtc, TimeSpan? maxAge = null, bool memoryOnly = false)
+    {
+        string ck = BuildGetCacheKey(BaseUrl, path);
+        return memoryOnly
+            ? DesktopCacheService.TryGetMemoryOnly(ck, out data, out savedUtc, maxAge)
+            : DesktopCacheService.TryGet(ck, out data, out savedUtc, maxAge);
+    }
+
+    /// <summary>
+    /// 带新鲜度冷却窗口的透明 SWR GET：
+    /// 若在 freshTtl 窗口内命中内存缓存，0ms 直接返回（绝不重复敲打后端 GIL）；否则走 Single-Flight 合并请求。
+    /// </summary>
+    public Task<ApiResult> GetSwrAsync(string path, TimeSpan freshTtl, bool forceNetwork = false, bool suppressAuthEvent = false, int timeoutSec = 45)
+    {
+        if (!forceNetwork && freshTtl > TimeSpan.Zero && IsCacheableGetPath(path))
+        {
+            string ck = BuildGetCacheKey(BaseUrl, path);
+            if (DesktopCacheService.TryGetMemoryOnly(ck, out var cached, out _, freshTtl))
+            {
+                return Task.FromResult(new ApiResult
+                {
+                    Ok = true,
+                    StatusCode = 200,
+                    LatencyMs = 0,
+                    Data = cached,
+                    FromCache = true,
+                });
+            }
+        }
+        return GetAsync(path, suppressAuthEvent: suppressAuthEvent, timeoutSec: timeoutSec);
     }
 
     public Task<ApiResult> GetAsync(string path, bool suppressAuthEvent = false, int timeoutSec = 45)
@@ -166,7 +469,14 @@ public sealed class PrismApiClient
     {
         try
         {
-            return await SendAsync(HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec);
+            // 加密高频三路径优先走 Rust 热通道；返回 null（非加密/Rust 离线/超时/字段不合格）即无感回落 Python。
+            var res = await TryRustGetAsync(path).ConfigureAwait(false)
+                ?? await SendAsync(HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec).ConfigureAwait(false);
+            if (res.Ok && IsCacheableGetPath(path) && res.Data.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+            {
+                DesktopCacheService.Set(BuildGetCacheKey(BaseUrl, path), res.Data);
+            }
+            return res;
         }
         finally
         {
@@ -177,15 +487,15 @@ public sealed class PrismApiClient
     public async Task<ApiResult> PostAsync(string path, object? payload = null, bool suppressAuthEvent = false, int timeoutSec = 45)
     {
         if (string.IsNullOrEmpty(ActiveToken))
-            await EnsureCsrfTokenAsync();
-        return await SendAsync(HttpMethod.Post, path, payload ?? new { }, suppressAuthEvent, allowCsrfRetry: true, timeoutSec: timeoutSec);
+            await EnsureCsrfTokenAsync().ConfigureAwait(false);
+        return await SendAsync(HttpMethod.Post, path, payload ?? new { }, suppressAuthEvent, allowCsrfRetry: true, timeoutSec: timeoutSec).ConfigureAwait(false);
     }
 
     public async Task<ApiResult> DeleteAsync(string path, object? payload = null, bool suppressAuthEvent = false, int timeoutSec = 45)
     {
         if (string.IsNullOrEmpty(ActiveToken))
-            await EnsureCsrfTokenAsync();
-        return await SendAsync(HttpMethod.Delete, path, payload, suppressAuthEvent, allowCsrfRetry: true, timeoutSec: timeoutSec);
+            await EnsureCsrfTokenAsync().ConfigureAwait(false);
+        return await SendAsync(HttpMethod.Delete, path, payload, suppressAuthEvent, allowCsrfRetry: true, timeoutSec: timeoutSec).ConfigureAwait(false);
     }
 
     private async Task<ApiResult> SendAsync(HttpMethod method, string path, object? payload, bool suppressAuthEvent, bool allowCsrfRetry = true, int timeoutSec = 45)
@@ -208,8 +518,8 @@ public sealed class PrismApiClient
                 }
             }
 
-            using var resp = await _http.SendAsync(req, cts.Token);
-            string raw = await resp.Content.ReadAsStringAsync(cts.Token);
+            using var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false);
+            string raw = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
             sw.Stop();
             RecordLatencySample(path, sw.ElapsedMilliseconds);
 
@@ -247,10 +557,10 @@ public sealed class PrismApiClient
                     || string.Equals(errCode, "CSRF_INVALID", StringComparison.OrdinalIgnoreCase);
                 if (isCsrf403)
                 {
-                    string refreshed = await EnsureCsrfTokenAsync(forceRefresh: true);
+                    string refreshed = await EnsureCsrfTokenAsync(forceRefresh: true).ConfigureAwait(false);
                     if (!string.IsNullOrEmpty(refreshed))
                     {
-                        return await SendAsync(method, path, payload, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec);
+                        return await SendAsync(method, path, payload, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec).ConfigureAwait(false);
                     }
                 }
             }
@@ -289,6 +599,13 @@ public sealed class PrismApiClient
         }
     }
 
+    /// <summary>供主窗口 5s 存活心跳回写最新本地引擎 RTT，零额外请求驱动全局延迟胶囊实时跳动。</summary>
+    public void RecordExternalEnginePing(long elapsedMs)
+    {
+        if (elapsedMs < 0) return;
+        RecordLatencySample("/api/ping", elapsedMs);
+    }
+
     private void RecordLatencySample(string path, long elapsedMs)
     {
         string p = (path ?? "").Split('?')[0].Trim().ToLowerInvariant();
@@ -304,7 +621,7 @@ public sealed class PrismApiClient
                 _engineRttMs = elapsedMs;
                 LastLatencyMs = elapsedMs;
                 _engineRttWindow.Enqueue(elapsedMs);
-                while (_engineRttWindow.Count > 20) _engineRttWindow.Dequeue();
+                while (_engineRttWindow.Count > 8) _engineRttWindow.Dequeue();
                 var sorted = _engineRttWindow.OrderBy(x => x).ToArray();
                 _engineP50Ms = sorted.Length > 0 ? sorted[sorted.Length / 2] : elapsedMs;
                 emitEnginePing = true;

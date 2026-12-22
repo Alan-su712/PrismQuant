@@ -64,6 +64,8 @@
     _routeAReqId: 0,
     _routeBReqId: 0,
     savedRuns: [],
+    activeSavedRunId: null,
+    savedRunBusy: {},
     loading: {},
     vpChannels: {
       buy_notional: true,
@@ -259,10 +261,34 @@
     return sgn + '$' + abs.toFixed(0);
   }
 
+  function _rosToast(level, title, body) {
+    const lvlMap = { success: 'ok', ok: 'ok', error: 'err', err: 'err', warn: 'warn', warning: 'warn', info: 'info' };
+    const lvl = lvlMap[level] || 'info';
+    if (typeof pushNotification === 'function') {
+      pushNotification({
+        category: 'system',
+        level: lvl,
+        title: String(title || ''),
+        body: String(body || ''),
+        source: 'research_os',
+      });
+    } else if (typeof showToast === 'function') {
+      showToast(level, title, body);
+    }
+  }
+
   async function _rosPost(path, payload, timeoutMs) {
     if (typeof postJsonApi === 'function') {
       const out = await postJsonApi(path, payload, timeoutMs);
       if (out && out.res && !out.res.ok) {
+        if (
+          out.res.status === 401
+          || (out.data && (out.data.code === 'ADMIN_AUTH_REQUIRED' || out.data.code === 'CSRF_INVALID'))
+        ) {
+          if (typeof window.pqRefreshAdminAuthStatus === 'function') {
+            window.pqRefreshAdminAuthStatus(false).catch(() => {});
+          }
+        }
         if (out.data && typeof out.data === 'object' && out.data.ok === false) return out.data;
         throw new Error((out.data && out.data.error) || ('HTTP ' + out.res.status));
       }
@@ -2369,24 +2395,38 @@
       wrap.innerHTML = `<div class="empty">${_L('暂无已保存的因子检验记录；点击「保存到 Saved Runs」沉淀高分因子。', 'No saved factor runs yet.')}</div>`;
       return;
     }
+    const activeId = _ROS.activeSavedRunId || '';
+    const busyMap = _ROS.savedRunBusy || {};
     wrap.innerHTML = runs
       .map((r) => {
         const m = r.metrics || {};
         const vCls = r.verdict === 'strong' ? 'is-strong' : (r.verdict === 'moderate' ? 'is-mod' : 'is-weak');
+        const rid = String(r.run_id || '');
+        const isActive = Boolean(activeId && rid === activeId);
+        const busyMode = busyMap[rid] || '';
+        const isLoading = busyMode === 'load';
+        const isDeleting = busyMode === 'delete';
+        const rowCls = `ros-saved-row${isActive ? ' is-active' : ''}${isDeleting ? ' is-deleting' : ''}`;
+        const activeTag = isActive
+          ? `<span class="ros-saved-active-tag">${_L('当前回看', 'Loaded')}</span>`
+          : '';
+        const loadTxt = isLoading ? _L('回看中…', 'Loading…') : _L('回看', 'Load');
+        const delTxt = isDeleting ? _L('删除中…', 'Deleting…') : _L('删除', 'Del');
         return (
-          `<div class="ros-saved-row">` +
+          `<div class="${rowCls}" data-run-id="${_esc(rid)}">` +
           `<div class="ros-saved-main">` +
           `<div class="ros-saved-head">` +
           `<span class="ros-verdict-pill ${vCls}">${_fmtNum(r.compass_score, 1)}</span>` +
           `<b>${_esc(r.name || r.formula)}</b>` +
+          activeTag +
           `<span class="ros-saved-meta">${_esc(r.symbol)} · ${_esc(r.interval)} · H=${r.forward_horizon}</span>` +
           `</div>` +
           `<code class="ros-saved-code">${_esc(r.formula)}</code>` +
           `<div class="ros-saved-kpis">RankIC: <b>${_fmtNum(m.rank_ic, 4)}</b> · RankICIR: <b>${_fmtNum(m.rank_icir, 3)}</b> · Sign: <b>${_fmtNum(m.sign_agreement_pct, 1)}%</b></div>` +
           `</div>` +
           `<div class="ros-saved-acts">` +
-          `<button type="button" class="btn btn-sm" data-ros-action="load-saved-run" data-run-id="${_esc(r.run_id)}">${_L('回看', 'Load')}</button>` +
-          `<button type="button" class="btn btn-sm btn-ghost" data-ros-action="delete-saved-run" data-run-id="${_esc(r.run_id)}">${_L('删除', 'Del')}</button>` +
+          `<button type="button" class="btn btn-sm ros-saved-load-btn${isLoading ? ' is-busy' : ''}" data-ros-action="load-saved-run" data-run-id="${_esc(rid)}" title="${_esc(_L('加载该因子配置并立即复现检验结果', 'Load this saved factor and reproduce evaluation'))}"${busyMode ? ' disabled' : ''}>${loadTxt}</button>` +
+          `<button type="button" class="btn btn-sm btn-ghost ros-saved-del-btn${isDeleting ? ' is-busy' : ''}" data-ros-action="delete-saved-run" data-run-id="${_esc(rid)}" title="${_esc(_L('从档案库永久移除该因子记录', 'Delete this saved factor run'))}"${busyMode ? ' disabled' : ''}>${delTxt}</button>` +
           `</div>` +
           `</div>`
         );
@@ -4398,12 +4438,15 @@
     }
   };
 
-  window.rosRunFactorLab = async function rosRunFactorLab() {
+  window.rosRunFactorLab = async function rosRunFactorLab(opts) {
     const btn = document.getElementById('btnRosRunFactor');
     const heroBtn = document.getElementById('btnRosHeroRun');
+    const forceOverlay = Boolean(opts && opts.showOverlay);
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     if (heroBtn && _ROS.step === 'factor') heroBtn.classList.add('is-busy');
-    if (typeof pqSetLoading === 'function' && !_ROS.factorData) pqSetLoading('rosCanvasStage', true, _L('正在执行单因子 AST 体检与滚动 RankIC 评估…', 'Evaluating factor formula & rolling RankIC…'));
+    if (typeof pqSetLoading === 'function' && (forceOverlay || !_ROS.factorData)) {
+      pqSetLoading('rosCanvasStage', true, (opts && opts.loadingText) || _L('正在执行单因子 AST 体检与滚动 RankIC 评估…', 'Evaluating factor formula & rolling RankIC…'));
+    }
     try {
       const inp = document.getElementById('rosFormulaInput');
       if (inp && inp.value.trim()) _ROS.formula = inp.value.trim();
@@ -4430,8 +4473,11 @@
       }
       _setStatusBanner(data.data_meta, data.ok ? '' : data.error);
       renderRosFactorLab(data);
+      return data;
     } catch (err) {
-      _setStatusBanner(null, _L('因子体检失败: ', 'Factor Lab failed: ') + err);
+      const msg = String((err && err.message) || err || 'unknown error');
+      _setStatusBanner(null, _L('因子体检失败: ', 'Factor Lab failed: ') + msg);
+      return { ok: false, error: msg };
     } finally {
       if (btn) { btn.disabled = false; btn.classList.remove('is-busy'); }
       if (heroBtn) heroBtn.classList.remove('is-busy');
@@ -4494,24 +4540,111 @@
     }
   };
 
-  window.rosLoadSavedRun = function rosLoadSavedRun(runId) {
-    const hit = (_ROS.savedRuns || []).find((r) => r.run_id === runId);
-    if (!hit) return;
+  window.rosLoadSavedRun = async function rosLoadSavedRun(runId) {
+    const rid = String(runId || '').trim();
+    if (!rid) return;
+    if (_ROS.savedRunBusy && _ROS.savedRunBusy[rid]) return;
+    let hit = (_ROS.savedRuns || []).find((r) => String(r.run_id || '') === rid);
+    if (!hit) {
+      try {
+        const syncResp = await fetch('/api/research/saved-runs', { cache: 'no-store' });
+        if (syncResp.ok) {
+          const syncJson = await syncResp.json();
+          if (syncJson && syncJson.ok && Array.isArray(syncJson.runs)) {
+            _ROS.savedRuns = syncJson.runs;
+            hit = _ROS.savedRuns.find((r) => String(r.run_id || '') === rid);
+          }
+        }
+      } catch (_) {}
+    }
+    if (!hit) {
+      renderRosSavedRuns();
+      _rosToast('warn', _L('未找到该因子存档', 'Saved Run Not Found'), _L('档案库已刷新，该记录可能已被移除。', 'The archive was refreshed; this run may have been removed.'));
+      return;
+    }
+
+    _ROS.savedRunBusy = _ROS.savedRunBusy || {};
+    _ROS.savedRunBusy[rid] = 'load';
+    _ROS.activeSavedRunId = rid;
     _ROS.market = hit.market || _ROS.market;
+    _ROS.userSelectedMarket = true;
     _ROS.symbol = hit.symbol || _ROS.symbol;
     _ROS.interval = hit.interval || _ROS.interval;
     _ROS.formula = hit.formula || _ROS.formula;
+    const savedHorizon = Number(hit.forward_horizon);
+    if (Number.isFinite(savedHorizon) && savedHorizon >= 1) {
+      _ROS.forwardHorizon = savedHorizon;
+    }
+
     const inp = document.getElementById('rosFormulaInput');
     if (inp) inp.value = _ROS.formula;
+    const simInp = document.getElementById('rosSimFormula');
+    if (simInp) simInp.value = _ROS.formula;
     _ROS.step = 'factor';
+    _syncSimFrictionInputs(_ROS.market, true);
     _syncControls();
-    rosRunFactorLab();
+    renderRosSavedRuns();
+
+    const metaLabel = `${_ROS.symbol} · ${_ROS.interval} · H=${_ROS.forwardHorizon}`;
+    _rosToast('info', _L('正在回看存档因子', 'Loading Saved Factor'), `${hit.name || _ROS.formula} (${metaLabel})`);
+
+    const scrollTarget = document.getElementById('rosPane-factor') || document.getElementById('rosFormulaInput');
+    if (scrollTarget && typeof scrollTarget.scrollIntoView === 'function') {
+      scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    try {
+      const data = await rosRunFactorLab({
+        showOverlay: true,
+        loadingText: _L(`正在回看复现 ${metaLabel} 因子体检…`, `Reproducing factor run (${metaLabel})…`),
+      });
+      if (data && data.ok) {
+        const sc = data.compass && Number.isFinite(Number(data.compass.score))
+          ? ` · ${_L('罗盘评分', 'Score')} ${Number(data.compass.score).toFixed(1)}`
+          : '';
+        _rosToast('success', _L('已复现存档因子', 'Saved Factor Loaded'), `${metaLabel}${sc}`);
+      } else {
+        const errMsg = (data && data.error) || _L('因子回看失败，请检查数据或登录状态', 'Failed to reproduce saved factor');
+        _rosToast('error', _L('因子回看失败', 'Load Failed'), errMsg);
+      }
+    } finally {
+      delete _ROS.savedRunBusy[rid];
+      renderRosSavedRuns();
+    }
   };
 
   window.rosDeleteSavedRun = async function rosDeleteSavedRun(runId) {
-    const res = await _rosPost('/api/research/factor/delete', { run_id: runId });
-    if (res && res.ok) {
-      _ROS.savedRuns = res.runs || [];
+    const rid = String(runId || '').trim();
+    if (!rid) return;
+    _ROS.savedRunBusy = _ROS.savedRunBusy || {};
+    if (_ROS.savedRunBusy[rid]) return;
+    const hit = (_ROS.savedRuns || []).find((r) => String(r.run_id || '') === rid);
+    _ROS.savedRunBusy[rid] = 'delete';
+    renderRosSavedRuns();
+    try {
+      const res = await _rosPost('/api/research/factor/delete', { run_id: rid });
+      if (res && res.ok) {
+        if (_ROS.activeSavedRunId === rid) _ROS.activeSavedRunId = null;
+        _ROS.savedRuns = Array.isArray(res.runs)
+          ? res.runs
+          : (_ROS.savedRuns || []).filter((r) => String(r.run_id || '') !== rid);
+        const label = hit ? `${hit.symbol || ''} ${hit.interval || ''}`.trim() : rid;
+        if (res.deleted === false) {
+          _rosToast('warn', _L('档案列表已同步', 'Archive Synced'), _L('该记录已不存在，已更新最新存档列表。', 'Run was already removed; list refreshed.'));
+        } else {
+          _rosToast('success', _L('已删除因子存档', 'Saved Run Deleted'), label || _L('记录已从档案库移除', 'Removed from archive'));
+        }
+      } else {
+        const errMsg = (res && res.error) || _L('删除请求未成功，请检查登录状态或稍后重试', 'Delete request failed');
+        _setStatusBanner(null, _L('删除因子存档失败: ', 'Delete failed: ') + errMsg);
+        _rosToast('error', _L('删除失败', 'Delete Failed'), errMsg);
+      }
+    } catch (err) {
+      const errMsg = String((err && err.message) || err || _L('网络异常', 'Network error'));
+      _setStatusBanner(null, _L('删除因子存档失败: ', 'Delete failed: ') + errMsg);
+      _rosToast('error', _L('删除失败', 'Delete Failed'), errMsg);
+    } finally {
+      delete _ROS.savedRunBusy[rid];
       renderRosSavedRuns();
     }
   };
@@ -5124,6 +5257,7 @@
             _ROS.savedRuns = ov.saved_runs || _ROS.savedRuns;
             _ROS.warehouse = ov.warehouse || _ROS.warehouse;
             renderRosWarehouseBadge(_ROS.warehouse);
+            renderRosSavedRuns();
           }
         } catch (_) {}
       }

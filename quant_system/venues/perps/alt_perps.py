@@ -766,11 +766,18 @@ class GateIOOmniAdapter(BaseOmniPerpAdapter):
                 sz = to_float(p.get("size"), 0.0)
                 if abs(sz) <= 1e-12:
                     continue
+                g_sym = from_venue_symbol(str(p.get("contract") or ""), "gateio")
+                if g_sym not in self._meta_cache:
+                    self.exchange_info()
+                g_mult = to_float((self._meta_cache.get(g_sym) or {}).get("quanto_multiplier"), 0.0)
+                if g_mult <= 0.0:
+                    raise BrokerError("transient", f"Gate.io {g_sym} 缺失 quanto_multiplier，Fail-Closed 拒绝把张数当币数")
                 positions.append({
-                    "symbol": from_venue_symbol(str(p.get("contract") or ""), "gateio"),
+                    "symbol": g_sym,
                     "side": "LONG" if sz > 0 else "SHORT",
-                    "qty": abs(sz),
-                    "quantity": abs(sz),
+                    "qty": abs(sz) * g_mult,
+                    "quantity": abs(sz) * g_mult,
+                    "contracts": abs(sz),
                     "entry_price": to_float(p.get("entry_price"), 0.0), "mark_price": to_float(p.get("mark_price"), 0.0),
                     "unrealized_pnl_usd": round(to_float(p.get("unrealised_pnl"), 0.0), 4), "leverage": int(to_float(p.get("leverage"), 1)),
                 })
@@ -1142,11 +1149,18 @@ class KuCoinOmniAdapter(BaseOmniPerpAdapter):
                 qty = to_float(p.get("currentQty"), 0.0)
                 if abs(qty) <= 1e-12:
                     continue
+                k_sym = from_kucoin_futures_symbol(str(p.get("symbol") or ""))
+                if k_sym not in self._meta_cache:
+                    self.exchange_info()
+                k_mult = to_float((self._meta_cache.get(k_sym) or {}).get("multiplier"), 0.0)
+                if k_mult <= 0.0:
+                    raise BrokerError("transient", f"KuCoin {k_sym} 缺失 multiplier，Fail-Closed 拒绝把张数当币数")
                 positions.append({
-                    "symbol": from_kucoin_futures_symbol(str(p.get("symbol") or "")),
+                    "symbol": k_sym,
                     "side": "LONG" if qty > 0 else "SHORT",
-                    "qty": abs(qty),
-                    "quantity": abs(qty),
+                    "qty": abs(qty) * k_mult,
+                    "quantity": abs(qty) * k_mult,
+                    "contracts": abs(qty),
                     "entry_price": to_float(p.get("avgEntryPrice"), 0.0), "mark_price": to_float(p.get("markPrice"), 0.0),
                     "unrealized_pnl_usd": round(to_float(p.get("unrealisedPnl"), 0.0), 4), "leverage": int(to_float(p.get("realLeverage"), 1)),
                 })

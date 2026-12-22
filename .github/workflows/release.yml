@@ -346,6 +346,16 @@ jobs:
             -c Release -r win-x64 --self-contained true `
             -o publish-selfcontained
 
+      - name: Bundle Embedded Python Quant Engine into Self-Contained Desktop Build
+        working-directory: desktop-win
+        run: |
+          $engineOut = Join-Path (Resolve-Path .\publish-selfcontained).Path "engine"
+          $repoRoot = (Resolve-Path ..).Path
+          pwsh -NoProfile -ExecutionPolicy Bypass -File .\bundle_embedded_engine.ps1 `
+            -OutputEngineDir $engineOut `
+            -RepoRoot $repoRoot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build Windows Setup Installer (.exe) via Inno Setup 6
         working-directory: desktop-win
         env:
@@ -372,8 +382,15 @@ jobs:
       - name: Package Portable Preview ZIP
         working-directory: desktop-win
         run: |
-          Compress-Archive -Path publish\* `
-            -DestinationPath PrismQuant-Windows-x64-Preview.zip -Force
+          $portableMarker = Join-Path (Resolve-Path .\publish-selfcontained).Path ".portable"
+          try {
+            New-Item -ItemType File -Path $portableMarker -Force | Out-Null
+            Compress-Archive -Path publish-selfcontained\* `
+              -DestinationPath PrismQuant-Windows-x64-Preview.zip -Force
+          }
+          finally {
+            Remove-Item -Path $portableMarker -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Upload Preview Installer & Portable Artifacts
         uses: actions/upload-artifact@v4

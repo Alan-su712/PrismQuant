@@ -609,6 +609,48 @@ class BybitSpotClient:
             json_body={"category": "spot", "symbol": venue_sym, "orderId": raw_oid},
         )
 
+    def get_order_by_client_id(
+        self,
+        client_order_id: str,
+        *,
+        symbol: str | None = None,
+    ) -> dict[str, Any] | None:
+        cid = str(client_order_id or "").strip()
+        if not cid:
+            return None
+        params: list[tuple[str, Any]] = [("category", "spot"), ("orderLinkId", cid)]
+        if symbol:
+            params.append(("symbol", to_venue_symbol(symbol, self.venue_id)))
+        try:
+            res = self._signed_request("GET", "/v5/order/realtime", params=params)
+            rows = res.get("list") or []
+            if not rows:
+                res = self._signed_request("GET", "/v5/order/history", params=params)
+                rows = res.get("list") or []
+        except BrokerError as err:
+            from quant_system.venues.perps.base import is_order_not_found_error
+
+            if is_order_not_found_error(err):
+                return None
+            raise
+        if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+            return None
+        item = rows[0]
+        oid = str(item.get("orderId") or "").strip()
+        sym = from_venue_symbol(str(item.get("symbol") or symbol or ""), self.venue_id)
+        if oid:
+            self._order_symbols[oid] = sym
+        return {
+            "order_id": oid,
+            "client_order_id": str(item.get("orderLinkId") or cid),
+            "symbol": sym,
+            "side": str(item.get("side") or "").strip().upper(),
+            "quantity": to_float(item.get("qty")),
+            "filled_quantity": to_float(item.get("cumExecQty")),
+            "limit_price": to_float(item.get("price")),
+            "status": _normalize_bybit_status(item.get("orderStatus")),
+        }
+
     def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
         _acct_id, order_id, explicit_sym = unpack_order_ref_args(*args, **kwargs)
         raw = str(order_id or "").strip()

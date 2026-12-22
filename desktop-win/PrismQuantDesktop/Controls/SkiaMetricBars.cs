@@ -58,7 +58,13 @@ public sealed class SkiaMetricBars : Control
     public SkiaMetricBars()
     {
         ClipToBounds = true;
-        GlobalFontChanged += OnFontChanged;
+        AttachedToVisualTree += (_, _) =>
+        {
+            GlobalFontChanged -= OnFontChanged;
+            GlobalFontChanged += OnFontChanged;
+            InvalidateVisual();
+        };
+        DetachedFromVisualTree += (_, _) => GlobalFontChanged -= OnFontChanged;
     }
 
     private void OnFontChanged() => Dispatcher.UIThread.Post(InvalidateVisual);
@@ -98,6 +104,7 @@ public sealed class SkiaMetricBars : Control
             var c = lease.SkCanvas;
             float w = (float)bounds.Width;
             float h = (float)bounds.Height;
+            if (w < 20f || h < 20f) return;
 
             SKColor txtPrimary = isLight ? new SKColor(0x1E, 0x29, 0x3B) : new SKColor(0xE2, 0xE8, 0xF0);
             SKColor txtMuted = isLight ? new SKColor(0x64, 0x74, 0x8B) : new SKColor(0x94, 0xA3, 0xB8);
@@ -108,9 +115,9 @@ public sealed class SkiaMetricBars : Control
             SKColor gainCol = new(0x22, 0xC5, 0x5E);
             SKColor lossCol = new(0xEF, 0x44, 0x44);
 
-            using var lblP = KlineChartControl.MakeTextPaint(UiRegular, 11.2f, txtPrimary);
-            using var valP = KlineChartControl.MakeTextPaint(UiSemiBold, 11f, txtPrimary);
-            using var legP = KlineChartControl.MakeTextPaint(UiRegular, 10.5f, txtMuted);
+            using var lblP = KlineChartControl.MakeTextPaint(LocaleService.ResolveSkiaTypeface(false, UiRegular), 11.2f, txtPrimary);
+            using var valP = KlineChartControl.MakeTextPaint(LocaleService.ResolveSkiaTypeface(true, UiSemiBold), 11f, txtPrimary);
+            using var legP = KlineChartControl.MakeTextPaint(LocaleService.ResolveSkiaTypeface(false, UiRegular), 10.5f, txtMuted);
 
             if (items.Count == 0)
             {

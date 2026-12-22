@@ -408,8 +408,9 @@ public sealed class PredictionView : UserControl, IWorkstationView
         if (!silent && !hadCache) _host.SetBusy(true, "同步预测市场盘口、账本与 Deribit 期权曲面…");
         try
         {
-            var tOv = _host.Api.GetAsync("/api/prediction/overview", suppressAuthEvent: silent);
-            var tRa = _host.Api.GetAsync("/api/prediction/route-a/status", suppressAuthEvent: true);
+            bool forceNet = !silent;
+            var tOv = _host.Api.GetSwrAsync("/api/prediction/overview", TimeSpan.FromSeconds(20), forceNet, suppressAuthEvent: silent);
+            var tRa = _host.Api.GetSwrAsync("/api/prediction/route-a/status", TimeSpan.FromSeconds(25), forceNet, suppressAuthEvent: true);
             await Task.WhenAll(tOv, tRa);
             if (!tOv.Result.Ok) return;
             DesktopCacheService.Set("pred_overview_v1", tOv.Result.Data);

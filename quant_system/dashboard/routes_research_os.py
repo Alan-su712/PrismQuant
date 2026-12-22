@@ -70,6 +70,8 @@ RESEARCH_OS_GET_PATHS: frozenset[str] = frozenset(
         "/api/research/paper-drift/dual",
         "/api/research/route-a/alpha-board",
         "/api/research/route-b/execution-alpha",
+        "/api/research/rigor/overview",
+        "/api/research/arena/status",
     }
 )
 
@@ -106,6 +108,11 @@ RESEARCH_OS_POST_PATHS: frozenset[str] = frozenset(
         "/api/research/route-a/live-scan",
         "/api/research/route-b/execution-alpha/refresh",
         "/api/research/route-b/execution-alpha/simulate",
+        "/api/research/rigor/verify-formula",
+        "/api/research/rigor/autopsy",
+        "/api/research/arena/enroll",
+        "/api/research/arena/step",
+        "/api/research/arena/evaluate",
     }
 )
 
@@ -942,6 +949,171 @@ def _invalidate_overview_cache() -> None:
         _OVERVIEW_CACHE.clear()
 
 
+def _sanitize_json_numbers(obj: Any) -> Any:
+    """递归清洗 NaN/Inf 为 None，避免标准 JSON 序列化失败。"""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_numbers(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_numbers(v) for v in obj]
+    if isinstance(obj, tuple):
+        return [_sanitize_json_numbers(v) for v in obj]
+    return obj
+
+
+def _load_rigor_panel_bundle(
+    wh_path: Path,
+    *,
+    market: str = "tradfi",
+    interval: str = "1h",
+    symbols: list[str] | None = None,
+    n_bars: int = 180,
+) -> tuple[Any, str, list[str]]:
+    """优先从本地 DuckDB 数据仓加载真实多标的面板；样本不足时显式降级为确定性基准面板。"""
+    from quant_system.research_os.data_warehouse import (
+        generate_correlated_universe_benchmark,
+        load_rich_bars_from_warehouse,
+    )
+    from quant_system.research_os.panel_alpha_algebra import build_aligned_feature_panel
+
+    mkt = _clean_market(market)
+    itv = _clean_interval(interval)
+    want_bars = max(64, min(600, int(n_bars)))
+    default_syms = (
+        ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "AVAXUSDT"]
+        if mkt.startswith("crypto")
+        else ["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AVGO", "AMZN", "META"]
+    )
+    req_syms = [
+        _clean_symbol(s, mkt)
+        for s in (symbols or default_syms)
+        if str(s or "").strip()
+    ]
+    if len(req_syms) < 4:
+        req_syms = list(default_syms)
+    req_syms = list(dict.fromkeys(req_syms))[:12]
+
+    panel_by_sym: dict[str, list[dict[str, Any]]] = {}
+    for sym in req_syms:
+        bars: list[dict[str, Any]] = []
+        try:
+            bars = load_rich_bars_from_warehouse(
+                market=mkt,
+                symbol=sym,
+                interval=itv,
+                limit=want_bars,
+                db_path=wh_path,
+            )
+        except Exception:  # noqa: BLE001
+            bars = []
+        if len(bars) >= 60:
+            panel_by_sym[sym] = bars[-want_bars:]
+
+    data_source = "warehouse_duckdb"
+    if len(panel_by_sym) < 4:
+        data_source = "deterministic_benchmark"
+        raw_panel = generate_correlated_universe_benchmark(
+            req_syms[:6],
+            interval=itv,
+            count=want_bars,
+        )
+        panel_by_sym = {sym: rows[-want_bars:] for sym, rows in raw_panel.items()}
+
+    bundle = build_aligned_feature_panel(
+        panel_by_sym,
+        market=mkt,
+        interval=itv,
+    )
+    return bundle, data_source, sorted(panel_by_sym.keys())
+
+
+def _load_asymmetric_scheduler(wh_path: Path) -> Any:
+    from quant_system.research_os.asymmetric_scheduler import (
+        AsymmetricFactorScheduler,
+        DEFAULT_ASYMMETRIC_LEDGER_PATH,
+    )
+
+    return AsymmetricFactorScheduler(ledger_path=wh_path.parent / DEFAULT_ASYMMETRIC_LEDGER_PATH.name)
+
+
+def _build_rigor_overview_payload(srv: Any, wh_path: Path) -> dict[str, Any]:
+    """聚合 AlphaForge 科学抗过拟合总览：Stage-6 门禁、AST 尸检墓地、演化账本与 3 槽位竞技场。"""
+    from quant_system.research_os.autopsy_synthesizer import AutopsyGraveyard
+
+    sched = _load_asymmetric_scheduler(wh_path)
+    asym = sched.get_snapshot() if hasattr(sched, "get_snapshot") else getattr(sched, "_state", {})
+    graveyard = (
+        sched.get_graveyard()
+        if hasattr(sched, "get_graveyard")
+        else AutopsyGraveyard.from_dict(asym.get("ast_graveyard") if isinstance(asym, dict) else None)
+    )
+    arena = _shadow_for(srv).evaluate_arena_leaderboard(auto_promote=False)
+
+    evo_path = wh_path.parent / "ai_evolution_ledger.json"
+    evo_summary: dict[str, Any] = {"champions": {}, "total_cycles": 0, "effective_trials": 0.0}
+    try:
+        if evo_path.is_file():
+            raw_evo = json.loads(evo_path.read_text(encoding="utf-8"))
+            if isinstance(raw_evo, dict):
+                evo_summary["total_cycles"] = int(
+                    raw_evo.get("generation")
+                    or raw_evo.get("total_cycles")
+                    or (asym.get("generation") if isinstance(asym, dict) else 0)
+                    or len(raw_evo.get("history") or [])
+                )
+                evo_summary["effective_trials"] = float(
+                    raw_evo.get("effective_trials")
+                    or (asym.get("effective_trials") if isinstance(asym, dict) else 0.0)
+                    or 0.0
+                )
+                champs = raw_evo.get("champions")
+                if isinstance(champs, dict):
+                    compact_champs: dict[str, Any] = {}
+                    for ck, cv in champs.items():
+                        if isinstance(cv, dict):
+                            compact_champs[str(ck)] = {
+                                "formula": str(cv.get("formula") or cv.get("name") or ""),
+                                "status": str(cv.get("status") or "active"),
+                                "oos_sharpe": cv.get("oos_sharpe") or cv.get("sharpe"),
+                                "pbo": cv.get("pbo"),
+                                "dsr_prob": cv.get("dsr_prob"),
+                                "updated_at_utc": str(cv.get("updated_at_utc") or ""),
+                            }
+                    evo_summary["champions"] = compact_champs
+    except Exception:  # noqa: BLE001
+        pass
+
+    last_autopsies = list(
+        (asym.get("autopsy_reports") or asym.get("last_autopsy_reports") or [])
+    ) if isinstance(asym, dict) else []
+    payload = {
+        "ok": True,
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "paper_only": True,
+        "live_unlock_allowed": False,
+        "stage6_gates": {
+            "prefix_invariance_atol": 1e-10,
+            "purged_wf_folds": 5,
+            "slippage_stress_multiplier": 2.0,
+            "cpcv_pbo_max": 0.25,
+            "cpcv_min_benchmarks": 4,
+            "dsr_min_prob": 0.95,
+            "arena_min_lw_z": 1.65,
+            "arena_max_slots": 3,
+        },
+        "graveyard": {
+            "count": len(graveyard),
+            "total_blocked_hits": int(graveyard.total_hits),
+            "entries": graveyard.summary(limit=30),
+        },
+        "recent_autopsies": last_autopsies[-12:],
+        "evolution": evo_summary,
+        "arena": arena,
+    }
+    return _sanitize_json_numbers(payload)
+
+
 def _get_overview_safe(runs_path: Path, wh_path: Path) -> dict[str, Any]:
     """带短时快照与锁忙降级的 /api/research/overview 读取，避免后台 DuckDB 写锁拖死研究台与 LLM 调度台首屏。"""
     key = (str(runs_path), str(wh_path))
@@ -1291,6 +1463,32 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
                 200,
             )
         return True
+    if path == "/api/research/rigor/overview":
+        try:
+            out = _build_rigor_overview_payload(srv, wh_path)
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
+        return True
+    if path == "/api/research/arena/status":
+        try:
+            min_steps = _clamp_int((qs.get("min_steps") or ["10"])[0], 10, 2, 500)
+            max_slip = _clamp_finite_float((qs.get("max_slippage_budget_bps") or ["25.0"])[0], 25.0, 1.0, 500.0)
+            min_z = _clamp_finite_float((qs.get("min_lw_z") or ["1.65"])[0], 1.65, 0.0, 10.0)
+            rep = _shadow_for(srv).evaluate_arena_leaderboard(
+                min_steps=min_steps,
+                max_slippage_budget_bps=max_slip,
+                min_lw_z=min_z,
+                auto_promote=False,
+            )
+            out = _sanitize_json_numbers(dict(rep))
+            out["paper_only"] = True
+            out["shadow_only"] = True
+            out["live_unlock_allowed"] = False
+            handler._send_json(out, 200)
+        except Exception as err:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
+        return True
     return False
 
 
@@ -1367,6 +1565,17 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             return True
 
         if path == "/api/research/shadow/step":
+            forbidden_keys = [k for k in ("quotes_override", "panel_override", "fee_bps") if k in body]
+            if forbidden_keys:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "FORBIDDEN_STEP_OVERRIDE",
+                        "error": f"禁止外部请求覆盖影子盘计步参数: {', '.join(forbidden_keys)}",
+                    },
+                    400,
+                )
+                return True
             res = _shadow_for(srv).step_forward_paper()
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
@@ -1917,6 +2126,292 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                     },
                     200,
                 )
+            return True
+        if path == "/api/research/rigor/verify-formula":
+            import numpy as np
+            from quant_system.research_os.autopsy_synthesizer import (
+                canonical_ast_hash,
+                derive_gp2013_closed_form_tau,
+            )
+            from quant_system.research_os.factor_lab import compile_and_eval_panel_factor
+            from quant_system.research_os.panel_alpha_algebra import (
+                evaluate_panel_orthogonality_and_ic,
+                verify_formula_prefix_invariance,
+            )
+            from quant_system.research_os.purged_validation import check_anti_degeneracy
+
+            formula = str(body.get("formula") or "").strip()
+            if not formula:
+                handler._send_json({"ok": False, "error": "formula 不能为空"}, 400)
+                return True
+            market = _clean_market(body.get("market") or "tradfi")
+            interval = _clean_interval(body.get("interval") or "1h")
+            horizon = _clamp_int(body.get("horizon"), 1, 1, 24)
+            n_bars = _clamp_int(body.get("n_bars"), 180, 64, 500)
+            fee_bps = _clamp_finite_float(body.get("fee_bps"), 5.0, 0.0, 100.0)
+            raw_syms = body.get("symbols")
+            req_syms = [str(s) for s in raw_syms] if isinstance(raw_syms, list) else None
+
+            bundle, data_source, used_syms = _load_rigor_panel_bundle(
+                wh_path,
+                market=market,
+                interval=interval,
+                symbols=req_syms,
+                n_bars=n_bars,
+            )
+            sched = _load_asymmetric_scheduler(wh_path)
+            graveyard = sched.get_graveyard() if hasattr(sched, "get_graveyard") else None
+            canon_hash = canonical_ast_hash(formula)
+            graveyard_hit = bool(graveyard.is_buried(formula, count_hit=False)) if graveyard is not None else False
+            graveyard_entry = graveyard.get_entry(formula) if (graveyard is not None and graveyard_hit) else None
+
+            try:
+                prefix_res = verify_formula_prefix_invariance(formula, bundle, atol=1e-10)
+            except Exception as err:  # noqa: BLE001
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "formula": formula,
+                        "canonical_hash": canon_hash,
+                        "verdict": "COMPILE_ERROR",
+                        "error": sanitize_text(f"{type(err).__name__}: {err}"),
+                    },
+                    200,
+                )
+                return True
+
+            factor_mat = compile_and_eval_panel_factor(
+                formula,
+                bundle.fields,
+                tradable_mask=bundle.tradable_mask,
+                market=bundle.market,
+            )
+            ret_1 = np.asarray(bundle.get_field("ret_1"), dtype=np.float64)
+            fwd_ret = np.full_like(ret_1, np.nan)
+            if ret_1.shape[0] > horizon:
+                fwd_ret[:-horizon, :] = ret_1[horizon:, :]
+
+            ortho_raw = evaluate_panel_orthogonality_and_ic(
+                factor_mat,
+                elite_mats=[],
+                fwd_ret_mat=fwd_ret,
+                tradable_mask=bundle.tradable_mask,
+                horizon=horizon,
+            )
+            t_len = factor_mat.shape[0]
+            ls_ret = np.zeros(max(0, t_len - horizon), dtype=np.float64)
+            for t_idx in range(ls_ret.size):
+                row_f = factor_mat[t_idx]
+                row_r = fwd_ret[t_idx]
+                m_row = bundle.tradable_mask[t_idx] & np.isfinite(row_f) & np.isfinite(row_r)
+                if int(np.sum(m_row)) < 4:
+                    continue
+                xf = row_f[m_row]
+                xr = row_r[m_row]
+                xf = xf - float(np.mean(xf))
+                denom = float(np.sum(np.abs(xf)))
+                if denom > 1e-12:
+                    ls_ret[t_idx] = float(np.sum((xf / denom) * xr))
+            anti_deg = check_anti_degeneracy(
+                ls_ret,
+                periods_per_year=252.0 if market.startswith("tradfi") else 365.0 * 24.0,
+            )
+            gp_tau = derive_gp2013_closed_form_tau(factor_mat, fee_bps=fee_bps)
+
+            prefix_ok = bool(prefix_res.get("passed"))
+            if not prefix_ok:
+                verdict = "LEAKAGE_BLOCKED"
+            elif graveyard_hit:
+                verdict = "GRAVEYARD_HIT"
+            elif bool(anti_deg.get("passed")) and abs(float(ortho_raw.get("gross_hac_t") or 0.0)) >= 1.5:
+                verdict = "PASS"
+            else:
+                verdict = "WEAK_SIGNAL"
+
+            out = _sanitize_json_numbers(
+                {
+                    "ok": True,
+                    "formula": formula,
+                    "canonical_hash": canon_hash,
+                    "market": market,
+                    "interval": interval,
+                    "data_source": data_source,
+                    "symbols": used_syms,
+                    "bars_evaluated": int(factor_mat.shape[0]),
+                    "verdict": verdict,
+                    "prefix_invariance": prefix_res,
+                    "graveyard_hit": graveyard_hit,
+                    "graveyard_entry": graveyard_entry,
+                    "orthogonality": {
+                        "gross_ic_mean": ortho_raw.get("gross_ic_mean"),
+                        "gross_hac_t": ortho_raw.get("gross_hac_t"),
+                        "resid_ic_mean": ortho_raw.get("resid_ic_mean"),
+                        "resid_hac_t": ortho_raw.get("resid_hac_t"),
+                        "max_abs_corr": ortho_raw.get("max_abs_corr"),
+                        "orthogonal_passed": ortho_raw.get("orthogonal_passed"),
+                        "n_valid_ic_obs": ortho_raw.get("n_valid_ic_obs"),
+                    },
+                    "anti_degeneracy": anti_deg,
+                    "gp2013_tau": gp_tau,
+                }
+            )
+            handler._send_json(out, 200)
+            return True
+
+        if path == "/api/research/rigor/autopsy":
+            import numpy as np
+            from quant_system.research_os.autopsy_synthesizer import (
+                derive_gp2013_closed_form_tau,
+                diagnose_factor_autopsy,
+            )
+            from quant_system.research_os.factor_lab import compile_and_eval_panel_factor
+
+            formula = str(body.get("formula") or "").strip()
+            if not formula:
+                handler._send_json({"ok": False, "error": "formula 不能为空"}, 400)
+                return True
+            market = _clean_market(body.get("market") or "tradfi")
+            interval = _clean_interval(body.get("interval") or "1h")
+            fee_bps = _clamp_finite_float(body.get("fee_bps"), 5.0, 0.0, 100.0)
+            horizon = _clamp_int(body.get("horizon"), 1, 1, 24)
+            n_bars = _clamp_int(body.get("n_bars"), 180, 64, 500)
+            raw_syms = body.get("symbols")
+            req_syms = [str(s) for s in raw_syms] if isinstance(raw_syms, list) else None
+
+            bundle, data_source, used_syms = _load_rigor_panel_bundle(
+                wh_path,
+                market=market,
+                interval=interval,
+                symbols=req_syms,
+                n_bars=n_bars,
+            )
+            factor_mat = compile_and_eval_panel_factor(
+                formula,
+                bundle.fields,
+                tradable_mask=bundle.tradable_mask,
+                market=bundle.market,
+            )
+            ret_1 = np.asarray(bundle.get_field("ret_1"), dtype=np.float64)
+            fwd_ret = np.full_like(ret_1, np.nan)
+            if ret_1.shape[0] > horizon:
+                fwd_ret[:-horizon, :] = ret_1[horizon:, :]
+
+            is_end = max(32, int(factor_mat.shape[0] * 0.70))
+            report = diagnose_factor_autopsy(
+                formula,
+                factor_mat[:is_end],
+                fwd_ret[:is_end],
+                raw_1bar_ret_is=ret_1[:is_end],
+                tradable_mask_is=bundle.tradable_mask[:is_end],
+                fee_bps=fee_bps,
+                horizon=horizon,
+            )
+            gp_tau = derive_gp2013_closed_form_tau(factor_mat[:is_end], fee_bps=fee_bps)
+            out = _sanitize_json_numbers(
+                {
+                    "ok": True,
+                    "data_source": data_source,
+                    "symbols": used_syms,
+                    "is_bars_slice": is_end,
+                    "report": report,
+                    "gp2013_tau": gp_tau,
+                }
+            )
+            handler._send_json(out, 200)
+            return True
+
+        if path == "/api/research/arena/enroll":
+            from quant_system.research_os.panel_alpha_algebra import verify_formula_prefix_invariance
+
+            recipe_raw = body.get("recipe") if isinstance(body.get("recipe"), dict) else dict(body)
+            formula = str(recipe_raw.get("formula") or body.get("formula") or "").strip()
+            market = _clean_market(recipe_raw.get("market") or body.get("market") or "tradfi")
+            interval = _clean_interval(recipe_raw.get("interval") or body.get("interval") or "1h")
+            max_slots = _clamp_int(body.get("max_slots"), 3, 1, 3)
+
+            if formula:
+                recipe_raw.setdefault("strategy_type", "factor_ast")
+                recipe_raw["formula"] = formula
+                recipe_raw["market"] = market
+                recipe_raw["interval"] = interval
+                bundle, _, _ = _load_rigor_panel_bundle(wh_path, market=market, interval=interval, n_bars=96)
+                try:
+                    inv = verify_formula_prefix_invariance(formula, bundle, atol=1e-10)
+                except Exception as err:  # noqa: BLE001
+                    handler._send_json(
+                        {
+                            "ok": False,
+                            "code": "FORMULA_COMPILE_REJECTED",
+                            "error": sanitize_text(f"因子公式语法或算子校验未通过: {err}"),
+                        },
+                        200,
+                    )
+                    return True
+                if not inv.get("passed"):
+                    handler._send_json(
+                        _sanitize_json_numbers(
+                            {
+                                "ok": False,
+                                "code": "LOOKAHEAD_LEAKAGE_REJECTED",
+                                "error": "检测到前瞻/未来函数泄漏，严禁入驻影子盲测竞技场",
+                                "prefix_invariance": inv,
+                            }
+                        ),
+                        200,
+                    )
+                    return True
+
+            res = _shadow_for(srv).enroll_arena_challenger(recipe_raw, max_slots=max_slots)
+            out = _sanitize_json_numbers(dict(res))
+            out["paper_only"] = True
+            out["shadow_only"] = True
+            out["live_unlock_allowed"] = False
+            handler._send_json(out, 200)
+            return True
+
+        if path == "/api/research/arena/step":
+            forbidden_keys = [k for k in ("quotes_override", "panel_override") if k in body]
+            fee_override = "fee_bps" in body and (
+                isinstance(body.get("fee_bps"), bool)
+                or not isinstance(body.get("fee_bps"), (int, float))
+                or not math.isfinite(float(body["fee_bps"]))
+                or abs(float(body["fee_bps"]) - 4.0) > 1e-9
+            )
+            if fee_override:
+                forbidden_keys.append("fee_bps")
+            if forbidden_keys:
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "FORBIDDEN_STEP_OVERRIDE",
+                        "error": f"禁止外部请求覆盖竞技场计步参数: {', '.join(forbidden_keys)}",
+                    },
+                    400,
+                )
+                return True
+            res = _shadow_for(srv).step_arena_forward()
+            out = _sanitize_json_numbers(dict(res))
+            out["paper_only"] = True
+            out["shadow_only"] = True
+            out["live_unlock_allowed"] = False
+            handler._send_json(out, 200 if out.get("ok") else 400)
+            return True
+
+        if path == "/api/research/arena/evaluate":
+            min_steps = _clamp_int(body.get("min_steps"), 10, 2, 500)
+            max_slip = _clamp_finite_float(body.get("max_slippage_budget_bps"), 25.0, 1.0, 500.0)
+            min_z = _clamp_finite_float(body.get("min_lw_z"), 1.65, 0.0, 10.0)
+            res = _shadow_for(srv).evaluate_arena_leaderboard(
+                min_steps=min_steps,
+                max_slippage_budget_bps=max_slip,
+                min_lw_z=min_z,
+                auto_promote=False,
+            )
+            out = _sanitize_json_numbers(dict(res))
+            out["paper_only"] = True
+            out["shadow_only"] = True
+            out["live_unlock_allowed"] = False
+            handler._send_json(out, 200)
             return True
 
     except Exception as err:  # noqa: BLE001

@@ -91,11 +91,11 @@ public static class FontManagerService
 
     public static FontFamily ResolveAvaloniaFontFamily(string preset) => preset switch
     {
-        "misans" => new FontFamily("avares://PrismQuant/Assets/Fonts#MiSans, Microsoft YaHei UI, Segoe UI"),
-        "yahei_ui" => new FontFamily("Microsoft YaHei UI, Segoe UI"),
-        "yahei" => new FontFamily("Microsoft YaHei, Segoe UI"),
-        "noto_sc" => new FontFamily("Noto Sans SC, Microsoft YaHei UI, Segoe UI"),
-        _ => new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"),
+        "misans" => new FontFamily($"{ExternalFontCollection.FamilyUri}, Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI"),
+        "yahei_ui" => new FontFamily("Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI"),
+        "yahei" => new FontFamily("Microsoft YaHei, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI"),
+        "noto_sc" => new FontFamily("Noto Sans SC, Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI"),
+        _ => new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI"),
     };
 
     public static string Apply(string? fontPreset, string? renderMode = null, bool persist = true)

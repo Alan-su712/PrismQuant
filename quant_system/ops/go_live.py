@@ -170,10 +170,18 @@ def _reconcile_check(cfg: Any) -> Check:
     return Check("reconciliation", "周期持仓对账已开启", True, True, f"对账间隔 {interval:.0f}s，熔断联动开关已配置")
 
 
-def _kill_switch_check(app_dir: Path) -> Check:
+def _resolve_go_live_runtime_dir(app_dir: Path | str | None = None) -> Path:
+    if app_dir is None:
+        from quant_system.paths import ROOT, resolve_runtime_root
+
+        return resolve_runtime_root(ROOT)
+    return Path(app_dir) / ".runtime" / "quant_system"
+
+
+def _kill_switch_check(app_dir: Path | None) -> Check:
     from quant_system.engine.runner import is_kill_switch_active
 
-    drill_dir = app_dir / ".runtime" / "quant_system" / "go_live_drill"
+    drill_dir = _resolve_go_live_runtime_dir(app_dir) / "go_live_drill"
     drill_dir.mkdir(parents=True, exist_ok=True)
     path = drill_dir / "KILL_SWITCH"
     try:
@@ -188,7 +196,7 @@ def _kill_switch_check(app_dir: Path) -> Check:
     return Check("kill_switch_drill", "KILL_SWITCH 演练", True, False, f"演练失败：engaged={engaged}, cleared={cleared}")
 
 
-def _soak_check(app_dir: Path, min_soak_days: int, cfg: Any = None) -> Check:
+def _soak_check(app_dir: Path | None, min_soak_days: int, cfg: Any = None) -> Check:
     max_dd = float(DEFAULT_MAX_DRAWDOWN_PCT)
     if cfg is not None:
         cfg_dd = float(getattr(cfg, "crypto_live_max_dd_stop_pct", 0.0) or 0.0)
@@ -220,7 +228,8 @@ def run_go_live_check(
     credential_checker: Callable[[Any, Path | None], Check] | None = None,
 ) -> dict[str, Any]:
     """Run all go-live prerequisites and write an evidence snapshot."""
-    base = Path(app_dir) if app_dir else Path.cwd()
+    base: Path | None = Path(app_dir) if app_dir else None
+    rt_dir = _resolve_go_live_runtime_dir(base)
     cfg_path = Path(runtime_config_path) if runtime_config_path else Path(DEFAULT_RUNTIME_CONFIG_PATH)
     secrets = Path(secrets_path) if secrets_path else None
     cfg = load_runtime_config(cfg_path)
@@ -246,7 +255,7 @@ def run_go_live_check(
         "config": fingerprint,
         "checks": [c.as_dict() for c in checks],
     }
-    target = Path(output_path) if output_path else base / GO_LIVE_EVIDENCE_DIR / f"{ts.date().isoformat()}.json"
+    target = Path(output_path) if output_path else rt_dir / "go_live_evidence" / f"{ts.date().isoformat()}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".go-live-", suffix=".tmp", dir=str(target.parent))
     try:

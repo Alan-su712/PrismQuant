@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import inspect
+import json
 import logging
 import math
 import threading
@@ -43,7 +44,12 @@ from quant_system.venues.perps.base import (
 )
 from quant_system.venues.perps.registry import get_omni_adapter
 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tick_fresh
-from quant_system.runtime_config import MICRO_CHALLENGE_UNIVERSE, load_runtime_config, resolve_param_group
+from quant_system.runtime_config import (
+    DEFAULT_RUNTIME_CONFIG_PATH,
+    MICRO_CHALLENGE_UNIVERSE,
+    load_runtime_config,
+    resolve_param_group,
+)
 from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 from quant_system.security.api_scope_auditor import OrderVelocityBreaker
 from quant_system.security.audit_chain import TamperEvidentAuditChain
@@ -301,6 +307,9 @@ def crypto_paper_lock_path(venue_id: str, *, base_lock_path: Path | None = None)
     return anchor.parent / f"paper_{vid}.lock"
 
 
+_STOP_SYNC_MANAGERS: dict[str, Any] = {}
+
+
 def sync_live_fsm_events(
     ex: OmniExchangeAdapter,
     step_events: Sequence[dict[str, Any]],
@@ -309,12 +318,56 @@ def sync_live_fsm_events(
     vault: Any = None,
     live_executions: list[dict[str, Any]] | None = None,
     live_errors: list[str] | None = None,
+    positions: dict[str, dict[str, Any]] | None = None,
+    pre_positions: dict[str, dict[str, Any]] | None = None,
+    venue_id: str | None = None,
+    stop_sync_mgr: Any = None,
 ) -> bool:
-    """将 FSM 盯市产生的平仓(CLOSED)与分批止盈(PARTIAL_TP)事件同步下发至实盘交易所。"""
+    """将 FSM 盯市事件（平仓/分批止盈/HALF_RISK/BREAKEVEN/追踪止损更新）同步下发至实盘交易所。"""
     if not live_armed:
         return False
     exec_out = live_executions if live_executions is not None else []
     err_out = live_errors if live_errors is not None else []
+    vid_key = str(venue_id or getattr(getattr(ex, "profile", None), "venue_id", "") or "binance").strip().lower()
+    if stop_sync_mgr is None:
+        from quant_system.prism_core.realtime.ws_private_exec import PrivateExecutionSyncManager
+
+        mgr = _STOP_SYNC_MANAGERS.setdefault(vid_key, PrivateExecutionSyncManager(vid_key))
+    else:
+        mgr = stop_sync_mgr
+
+    closed_syms: set[str] = set()
+    stop_synced_syms: set[str] = set()
+
+    def _sync_stop(sym: str, ev_tag: str, *, pos_side: str, qty: float, new_stop: float, pos_ref: dict[str, Any] | None) -> None:
+        if qty <= 0.0 or new_stop <= 0.0:
+            return
+        if isinstance(pos_ref, dict):
+            old_oid = str(pos_ref.get("stop_order_id") or "").strip()
+            if old_oid and sym not in mgr.active_stop_orders:
+                mgr.active_stop_orders[sym] = {"symbol": sym, "order_id": old_oid}
+        res = mgr.sync_dynamic_stop_order(
+            ex,
+            symbol=sym,
+            position_side=pos_side,
+            quantity=qty,
+            new_stop_price=new_stop,
+        )
+        stop_synced_syms.add(sym)
+        if res.get("ok"):
+            if isinstance(pos_ref, dict) and res.get("new_order_id"):
+                pos_ref["stop_order_id"] = str(res["new_order_id"])
+            exec_out.append({"action": "UPDATE_STOP_ORDER", "symbol": sym, "event": ev_tag, **res})
+        elif res.get("error") == "adapter_missing_stop_order_method":
+            # 场馆适配器暂未实现原生止损改单 API：留痕告警，不误回滚已成交的 PARTIAL_TP/CLOSED。
+            logger.warning("stop_sync skipped on %s/%s: adapter_missing_stop_order_method", vid_key, sym)
+            exec_out.append({"action": "UPDATE_STOP_SKIPPED", "symbol": sym, "event": ev_tag, "reason": "adapter_missing_stop_order_method"})
+        else:
+            err_msg = f"stop_sync {sym} ({ev_tag}): {res.get('error')}"
+            err_out.append(err_msg)
+            if isinstance(pos_ref, dict):
+                pos_ref["last_stop_sync_error"] = err_msg
+
     for ev in step_events:
         if not isinstance(ev, dict):
             continue
@@ -328,7 +381,9 @@ def sync_live_fsm_events(
             if cur_vst.get("enrolled") and cur_vst.get("sealed"):
                 err_out.append("安全金库已封存，停止实盘平仓/减仓同步")
                 return False
+        pos_ref = positions.get(sym) if isinstance(positions, dict) and isinstance(positions.get(sym), dict) else None
         if ev_type == "CLOSED" or ev_status == "CLOSED":
+            closed_syms.add(sym)
             try:
                 flat_ack = ex.flatten_position(sym)
                 exec_out.append({"action": "FLATTEN", "symbol": sym, "ack": flat_ack})
@@ -338,7 +393,7 @@ def sync_live_fsm_events(
             trim_qty = float(ev.get("closed_quantity") or ev.get("quantity") or 0.0)
             if trim_qty <= 0.0:
                 continue
-            pos_side = str(ev.get("side") or "LONG").strip().upper()
+            pos_side = str(ev.get("side") or (pos_ref or {}).get("side") or "LONG").strip().upper()
             close_side = "SELL" if pos_side in {"LONG", "BUY"} else "BUY"
             if hasattr(ex, "reduce_position"):
                 try:
@@ -346,12 +401,48 @@ def sync_live_fsm_events(
                     exec_out.append(
                         {"action": "PARTIAL_TP", "symbol": sym, "side": close_side, "quantity": trim_qty, "ack": red_ack}
                     )
+                    rem_qty = float(ev.get("remaining_quantity") or (pos_ref or {}).get("quantity") or 0.0)
+                    rem_stop = float((pos_ref or {}).get("server_stop_price") or 0.0)
+                    if rem_qty > 0.0 and rem_stop > 0.0:
+                        _sync_stop(sym, ev_type, pos_side=pos_side, qty=rem_qty, new_stop=rem_stop, pos_ref=pos_ref)
                 except Exception as r_err:  # noqa: BLE001
                     err_out.append(f"partial_tp {sym}: {type(r_err).__name__}: {r_err}")
             else:
                 err_out.append(f"partial_tp {sym}: adapter missing reduce_position")
+        elif ev_type in {"HALF_RISK_ARMED", "BREAKEVEN_ARMED", "TRAILING_STOP_UPDATE"}:
+            if sym in closed_syms:
+                continue
+            pos_side = str(ev.get("side") or (pos_ref or {}).get("side") or "LONG").strip().upper()
+            qty_cur = float(ev.get("quantity") or (pos_ref or {}).get("quantity") or 0.0)
+            new_stop = float(ev.get("new_stop") or ev.get("stop_price") or (pos_ref or {}).get("server_stop_price") or 0.0)
+            _sync_stop(sym, ev_type, pos_side=pos_side, qty=qty_cur, new_stop=new_stop, pos_ref=pos_ref)
         elif ev_type.startswith("PYRAMID_ADD"):
             err_out.append(f"pyramid_add {sym}: live pyramid execution sync unsupported")
+
+    # 追踪止损静默推进（execution_fsm 更新 server_stop_price 但未单独 emit 事件）：比对 pre_positions 与 positions。
+    if isinstance(pre_positions, dict) and isinstance(positions, dict):
+        for sym, pos_ref in positions.items():
+            sym_u = str(sym).strip().upper()
+            if (not isinstance(pos_ref, dict)) or sym_u in closed_syms or sym_u in stop_synced_syms:
+                continue
+            pre_ref = pre_positions.get(sym) if sym in pre_positions else pre_positions.get(sym_u)
+            if not isinstance(pre_ref, dict):
+                continue
+            if vault is not None:
+                cur_vst = vault.status()
+                if cur_vst.get("enrolled") and cur_vst.get("sealed"):
+                    err_out.append("安全金库已封存，停止实盘动态止损同步")
+                    return False
+            old_stop = float(pre_ref.get("server_stop_price") or 0.0)
+            cur_stop = float(pos_ref.get("server_stop_price") or 0.0)
+            pos_side = str(pos_ref.get("side") or "LONG").strip().upper()
+            qty_cur = float(pos_ref.get("quantity") or 0.0)
+            improved = (
+                (pos_side in {"LONG", "BUY"} and cur_stop > old_stop + 1e-9)
+                or (pos_side in {"SHORT", "SELL"} and old_stop > 0.0 and 0.0 < cur_stop < old_stop - 1e-9)
+            )
+            if improved and qty_cur > 0.0:
+                _sync_stop(sym_u, "TRAILING_STOP_PROFIT", pos_side=pos_side, qty=qty_cur, new_stop=cur_stop, pos_ref=pos_ref)
     return True
 
 
@@ -400,7 +491,8 @@ def _recover_failed_live_sync_positions(
             action_events_by_sym.setdefault(sym, []).append(ev)
             failed_events_by_sym.setdefault(sym, []).append(ev)
 
-    if live_errors and not failed_events_by_sym:
+    non_stop_errors = [e for e in live_errors if not str(e).startswith("stop_sync ")]
+    if non_stop_errors and not failed_events_by_sym:
         failed_events_by_sym = dict(action_events_by_sym)
 
     if not failed_events_by_sym:
@@ -677,6 +769,9 @@ def step_ws_fast_positions(
             vault=vault,
             live_executions=live_execs,
             live_errors=live_errs,
+            positions=fsm_fast.state.get("positions"),
+            pre_positions=pre_positions_snap,
+            venue_id=vid,
         )
         if (not sync_ok) or live_errs:
             ref_ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
@@ -1340,28 +1435,8 @@ def _reconcile_crypto_pending_intent(
         return _keep_pending("同标的仓位相对基线有偏差但非本意图方向的增量，禁止清理或平仓")
     if filled_evidence <= tol:
         return _keep_pending(f"检测到疑似本意图增仓 {delta_dir:.10g} 但无成交数量正证据，保留未决")
+    # 适配器出口（查单/挂单/持仓）已统一为基础币数量，此处不得再乘 ct_val 或假设张数。
     close_qty = min(delta_dir, filled_evidence)
-    if str(intent.get("venue") or "").strip().lower() == "okx":
-        try:
-            meta = (getattr(ex, "_meta_cache", {}) or {}).get(sym_check) or {}
-            ct_val = float(meta.get("ct_val") or 0.0)
-        except (TypeError, ValueError, AttributeError):
-            ct_val = 0.0
-        if not math.isfinite(ct_val) or ct_val <= 0.0:
-            return _keep_pending("OKX 合约面值 ct_val 不可用，无法把归因张数换算为币数减仓")
-        acct_has_base_qty = any(
-            isinstance(r, dict)
-            and str(r.get("symbol") or "").strip().upper() == sym_check
-            and r.get("contracts") is not None
-            for r in (chk_acct.get("positions") or [])
-        )
-        if acct_has_base_qty:
-            # OKX account_summary 已将 quantity 换算为基础币数量，仅把张数型成交证据换算为币数。
-            filled_is_contracts = _crypto_record_filled_qty(st_res, status="", fallback_qty=0.0) > 0.0
-            filled_base = (filled_evidence * ct_val) if filled_is_contracts else filled_evidence
-            close_qty = min(delta_dir, filled_base)
-        else:
-            close_qty = close_qty * ct_val
     reduce_fn = getattr(ex, "reduce_position", None)
     if not callable(reduce_fn):
         return _keep_pending("适配器无 reduce_position，无法只减本意图归因增量，保留未决禁止整平")
@@ -1533,25 +1608,48 @@ def run_alpha_x_cycle(
 
     rt_cfg = load_runtime_config(runtime_config_path)
     crypto_strat = str(getattr(rt_cfg, "crypto_strategy_mode", "pure_math_cta") or "pure_math_cta").strip().lower()
-    if (
-        crypto_strat == "pure_math_cta"
-        and not allow_live_execution
-        and adapter is None
-    ):
-        from quant_system.prism_core.alpha_x.pure_math_cta_crypto import run_crypto_pure_math_cta_cycle
+    explicit_cta_mode = False
+    _cfg_raw_path = Path(runtime_config_path or DEFAULT_RUNTIME_CONFIG_PATH)
+    if _cfg_raw_path.is_file():
+        try:
+            _raw_cfg = json.loads(_cfg_raw_path.read_text(encoding="utf-8"))
+            if isinstance(_raw_cfg, dict) and "crypto_strategy_mode" in _raw_cfg:
+                explicit_cta_mode = str(_raw_cfg.get("crypto_strategy_mode") or "").strip().lower() == "pure_math_cta"
+        except Exception:  # noqa: BLE001
+            explicit_cta_mode = False
+    if crypto_strat == "pure_math_cta":
+        if explicit_cta_mode and allow_live_execution:
+            vid_blk = str(venue_id or (rt_cfg.venue if rt_cfg.active_domain == "crypto" else "binance")).strip().lower()
+            if not is_crypto_venue(vid_blk):
+                vid_blk = "binance"
+            return {
+                "ok": False,
+                "venue": vid_blk,
+                "strategy_mode": "pure_math_cta",
+                "execution_mode": "live" if str(rt_cfg.execution_mode).lower() == "live" else "paper",
+                "live_armed": False,
+                "error": "pure_math_cta_live_unsupported",
+                "live_executions": [],
+                "live_errors": ["pure_math_cta 暂不支持实盘下单，已 Fail-Closed 拦截（严禁静默回退五体制策略）"],
+                "state": {},
+                "step_events": [],
+                "opened": [],
+            }
+        if not allow_live_execution and adapter is None:
+            from quant_system.prism_core.alpha_x.pure_math_cta_crypto import run_crypto_pure_math_cta_cycle
 
-        return run_crypto_pure_math_cta_cycle(
-            venue_id=venue_id,
-            symbols=symbols,
-            capital_usd=capital_usd,
-            risk_profile=risk_profile,
-            leverage_override=leverage_override,
-            runtime_config_path=runtime_config_path,
-            kill_switch_path=kill_switch_path,
-            state_path=state_path,
-            attribution_path=attribution_path,
-            now=now,
-        )
+            return run_crypto_pure_math_cta_cycle(
+                venue_id=venue_id,
+                symbols=symbols,
+                capital_usd=capital_usd,
+                risk_profile=risk_profile,
+                leverage_override=leverage_override,
+                runtime_config_path=runtime_config_path,
+                kill_switch_path=kill_switch_path,
+                state_path=state_path,
+                attribution_path=attribution_path,
+                now=now,
+            )
 
     vid = str(venue_id or (rt_cfg.venue if rt_cfg.active_domain == "crypto" else "binance")).strip().lower()
     if not is_crypto_venue(vid):
@@ -1682,6 +1780,7 @@ def run_alpha_x_cycle(
             leverage_mode=leverage_mode,
             adapter=adapter,
             secrets_path=secrets_path,
+            explicit_cta_mode=explicit_cta_mode,
         )
 
 
@@ -2127,6 +2226,9 @@ def _run_meta_carry_4h_cycle_locked(
             vault=vault,
             live_executions=live_executions,
             live_errors=live_errors,
+            positions=fsm.state.get("positions"),
+            pre_positions=pre_positions_snap,
+            venue_id=vid,
         )
         if (not sync_ok) or (len(live_errors) > errs_before):
             rec_syms = _recover_failed_live_sync_positions(
@@ -2755,6 +2857,7 @@ def _run_alpha_x_cycle_locked(
     leverage_mode: str | None,
     adapter: OmniExchangeAdapter | None,
     secrets_path: Path | None,
+    explicit_cta_mode: bool = False,
 ) -> dict[str, Any]:
     fsm = ConvexityExecutionFSM(
         vid,
@@ -2825,6 +2928,20 @@ def _run_alpha_x_cycle_locked(
     # 周期伊始先基于现有净值重算实时回撤 current_drawdown_pct，确保旧版状态文件也能立即解冻
     fsm._recompute()
     crypto_strat_mode = str(getattr(rt_cfg, "crypto_strategy_mode", "pure_math_cta") or "pure_math_cta").strip().lower()
+    if explicit_cta_mode and live_requested:
+        return {
+            "ok": False,
+            "venue": vid,
+            "strategy_mode": "pure_math_cta",
+            "execution_mode": "live" if live_requested else "paper",
+            "live_armed": False,
+            "error": "pure_math_cta_live_unsupported",
+            "live_executions": live_executions,
+            "live_errors": [*live_errors, "pure_math_cta 严禁经五体制通道执行，已 Fail-Closed 拦截"],
+            "state": fsm.state,
+            "step_events": [],
+            "opened": [],
+        }
     if crypto_strat_mode == "meta_carry_4h":
         return _run_meta_carry_4h_cycle_locked(
             fsm=fsm,
@@ -3096,6 +3213,9 @@ def _run_alpha_x_cycle_locked(
             vault=vault,
             live_executions=live_executions,
             live_errors=live_errors,
+            positions=fsm.state.get("positions"),
+            pre_positions=pre_positions_snap,
+            venue_id=vid,
         )
         if (not sync_ok) or (len(live_errors) > errs_before):
             rec_syms = _recover_failed_live_sync_positions(

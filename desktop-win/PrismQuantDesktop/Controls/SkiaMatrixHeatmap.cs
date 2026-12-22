@@ -54,7 +54,13 @@ public sealed class SkiaMatrixHeatmap : Control
     public SkiaMatrixHeatmap()
     {
         ClipToBounds = true;
-        GlobalFontChanged += OnFontChanged;
+        AttachedToVisualTree += (_, _) =>
+        {
+            GlobalFontChanged -= OnFontChanged;
+            GlobalFontChanged += OnFontChanged;
+            InvalidateVisual();
+        };
+        DetachedFromVisualTree += (_, _) => GlobalFontChanged -= OnFontChanged;
     }
 
     private void OnFontChanged() => Dispatcher.UIThread.Post(InvalidateVisual);
@@ -121,6 +127,7 @@ public sealed class SkiaMatrixHeatmap : Control
             var c = lease.SkCanvas;
             float w = (float)bounds.Width;
             float h = (float)bounds.Height;
+            if (w < 24f || h < 24f) return;
 
             SKColor txtP = isLight ? new SKColor(0x1E, 0x29, 0x3B) : new SKColor(0xE2, 0xE8, 0xF0);
             SKColor txtM = isLight ? new SKColor(0x64, 0x74, 0x8B) : new SKColor(0x94, 0xA3, 0xB8);

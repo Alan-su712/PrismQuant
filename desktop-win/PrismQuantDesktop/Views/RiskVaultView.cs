@@ -252,13 +252,15 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
             }
         }
 
-        var tR = _host.Api.GetAsync("/api/risk/overview");
-        var tV = _host.Api.GetAsync("/api/security/status");
-        var tS = _host.Api.GetAsync("/api/survival/discipline");
-        var tC = _host.Api.GetAsync("/api/crypto/omni");
-        var tSt = _host.Api.GetAsync("/api/status");
-        var tPa = _host.Api.GetAsync("/api/risk/portfolio-analytics", suppressAuthEvent: true, timeoutSec: 20);
-        var tRec = _host.Api.GetAsync("/api/reconcile/status", suppressAuthEvent: true, timeoutSec: 15);
+        bool forceNet = !silent;
+        var ttl = TimeSpan.FromSeconds(20);
+        var tR = _host.Api.GetSwrAsync("/api/risk/overview", ttl, forceNet);
+        var tV = _host.Api.GetSwrAsync("/api/security/status", TimeSpan.FromSeconds(30), forceNet);
+        var tS = _host.Api.GetSwrAsync("/api/survival/discipline", TimeSpan.FromSeconds(30), forceNet);
+        var tC = _host.Api.GetSwrAsync("/api/crypto/omni", ttl, forceNet);
+        var tSt = _host.Api.GetSwrAsync("/api/status", ttl, forceNet);
+        var tPa = _host.Api.GetSwrAsync("/api/risk/portfolio-analytics", TimeSpan.FromSeconds(30), forceNet, suppressAuthEvent: true, timeoutSec: 20);
+        var tRec = _host.Api.GetSwrAsync("/api/reconcile/status", TimeSpan.FromSeconds(30), forceNet, suppressAuthEvent: true, timeoutSec: 15);
         await Task.WhenAll(tR, tV, tS, tC, tSt, tPa, tRec);
 
         if (tR.Result.Ok) DesktopCacheService.Set("rv_overview_v1", tR.Result.Data);
@@ -411,11 +413,13 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
             var meters = r.GetObj("meters");
             var layers = r.GetObj("layers");
             bool ks = ov.GetBool("kill_switch");
-            double score = ov.GetNum("score", 100);
-            _hdrTitle.Text = ks ? "紧急停止已激活 · 新开仓已冻结" : $"系统安全 · 综合评分 {score:0} 分";
+            double? score = ov.GetDouble("score");
+            _hdrTitle.Text = ks
+                ? "紧急停止已激活 · 新开仓已冻结"
+                : (score.HasValue ? $"系统安全 · 综合评分 {score.Value:0} 分" : "系统状态 · 评分待同步");
             _hdrSub.Text = ov.GetStrOr("venue_label", "六道硬风控防线正常护航");
-            _kScore.Text = $"{score:0} / 100";
-            _kScore.Foreground = new SolidColorBrush(Color.Parse(ks || score < 60 ? "#EF4444" : "#22C55E"));
+            _kScore.Text = score.HasValue ? $"{score.Value:0} / 100" : "--";
+            _kScore.Foreground = new SolidColorBrush(Color.Parse(ks || (score.HasValue && score.Value < 60) ? "#EF4444" : (score.HasValue ? "#22C55E" : "#94A3B8")));
 
             double maxWt = Math.Max(meters.GetObj("concentration").GetNum("max_weight_pct", 0), expRows.Count > 0 ? expRows[0].RawWeight : 0);
             _kConc.Text = $"{maxWt:F1}%";
@@ -441,9 +445,9 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
             var s = tS.Data;
             var obs = s.GetObj("observation_window");
             var bb = s.GetObj("barbell");
-            double survScore = s.GetNum("room_for_error_score", 100);
-            double corePct = bb.GetNum("core_share_pct", s.GetNum("survival_floor_pct", 89.8));
-            _defSub[3].Text = $"生存评分 {survScore:0} 分 · 底仓 {corePct:F1}% · 活跃敞口 {expRows.Count} 项";
+            double? survScore = s.GetDouble("room_for_error_score");
+            double? corePct = bb.GetDouble("core_share_pct") ?? s.GetDouble("survival_floor_pct");
+            _defSub[3].Text = $"生存评分 {(survScore.HasValue ? $"{survScore.Value:0} 分" : "--")} · 底仓 {(corePct.HasValue ? $"{corePct.Value:F1}%" : "--")} · 活跃敞口 {expRows.Count} 项";
             if (obs.ValueKind == JsonValueKind.Object)
             {
                 bool active = obs.GetBool("active");
@@ -474,11 +478,25 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
             var rm = pa.GetObj("risk_metrics");
             var ex = pa.GetObj("exposure");
             var pe = pa.GetObj("pnl_explain");
+            bool modelReady = pa.GetBool("risk_model_available", false) && rm.GetBool("available", false);
 
-            _kVar95.Text = $"{JsonExt.FmtUsd(rm.GetDouble("var_95_1d_usd"))} ({rm.GetNum("var_95_1d_pct"):F2}%)";
-            _kCvar95.Text = $"{JsonExt.FmtUsd(rm.GetDouble("cvar_95_1d_usd"))} ({rm.GetNum("cvar_95_1d_pct"):F2}%)";
-            _kGrossNet.Text = $"{ex.GetNum("gross_leverage"):F2}× / {ex.GetNum("net_leverage"):+0.00;-0.00;0.00}×";
-            _kPortBeta.Text = $"β={ex.GetNum("portfolio_beta"):F2} · DR={ex.GetNum("diversification_ratio", 1.0):F2}×";
+            var varUsd = modelReady ? rm.GetDouble("var_95_1d_usd") : null;
+            var varPct = modelReady ? rm.GetDouble("var_95_1d_pct") : null;
+            var cvarUsd = modelReady ? rm.GetDouble("cvar_95_1d_usd") : null;
+            var cvarPct = modelReady ? rm.GetDouble("cvar_95_1d_pct") : null;
+            var grossLev = ex.GetDouble("gross_leverage");
+            var netLev = ex.GetDouble("net_leverage");
+            var portBeta = ex.GetDouble("portfolio_beta");
+            var divRatio = ex.GetDouble("diversification_ratio");
+
+            _kVar95.Text = varUsd.HasValue && varPct.HasValue ? $"{JsonExt.FmtUsd(varUsd)} ({varPct.Value:F2}%)" : "--";
+            _kCvar95.Text = cvarUsd.HasValue && cvarPct.HasValue ? $"{JsonExt.FmtUsd(cvarUsd)} ({cvarPct.Value:F2}%)" : "--";
+            _kGrossNet.Text = grossLev.HasValue && netLev.HasValue
+                ? $"{grossLev.Value:F2}× / {netLev.Value:+0.00;-0.00;0.00}×"
+                : "--";
+            _kPortBeta.Text = portBeta.HasValue && divRatio.HasValue
+                ? $"β={portBeta.Value:F2} · DR={divRatio.Value:F2}×"
+                : "--";
             _txtPnlExplain.Text = $"PnL Explain · 价格 Delta {JsonExt.FmtUsd(pe.GetDouble("price_delta_usd"))} · 资金费率/Carry {JsonExt.FmtUsd(pe.GetDouble("funding_carry_usd"))} · 手续费 {JsonExt.FmtUsd(pe.GetDouble("fees_usd"))} · 预估滑点 {JsonExt.FmtUsd(pe.GetDouble("est_slippage_usd"))} · 净合计 {JsonExt.FmtUsd(pe.GetDouble("net_total_usd"))}";
 
             var euler = pa.GetArr("euler_risk_contributions");
@@ -488,8 +506,10 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
                 {
                     string sym = item.GetStr("symbol");
                     double wt = item.GetNum("weight_pct");
-                    double rc = item.GetNum("risk_contribution_pct");
-                    return new MetricBarItem(sym, wt, $"{wt:F1}% / {rc:F1}%", Math.Max(0, rc));
+                    double? rc = item.GetDouble("risk_contribution_pct");
+                    return rc.HasValue
+                        ? new MetricBarItem(sym, wt, $"{wt:F1}% / {rc.Value:F1}%", Math.Max(0, rc.Value))
+                        : new MetricBarItem(sym, wt, $"{wt:F1}% / --", 0);
                 }));
                 eulerRendered = true;
             }
@@ -525,6 +545,14 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
             }).ToList();
             _gridStress.SetRows(stressRows, r => [r.Scenario, r.ImpactUsd, r.ImpactPct, r.Severity], r => (0, r.RawPct >= -5.0 ? 1 : -1));
         }
+        else
+        {
+            _kVar95.Text = "--";
+            _kCvar95.Text = "--";
+            _kGrossNet.Text = "--";
+            _kPortBeta.Text = "--";
+            _txtPnlExplain.Text = "PnL Explain · 组合风控接口暂不可用";
+        }
 
         if (!eulerRendered)
         {
@@ -533,16 +561,27 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
 
         if (tRec.Ok) RenderReconcile(tRec.Data);
 
-        double ovScore = tR.Ok ? tR.Data.GetObj("overall").GetNum("score", 100) : 100;
-        double sScore = tS.Ok ? tS.Data.GetNum("room_for_error_score", 100) : 100;
-        double health = Math.Clamp((ovScore + sScore) * 0.5, 0, 100);
-        var hSlices = new List<DonutSlice>
+        double? ovScore = tR.Ok ? tR.Data.GetObj("overall").GetDouble("score") : null;
+        double? sScore = tS.Ok ? tS.Data.GetDouble("room_for_error_score") : null;
+        if (!ovScore.HasValue && !sScore.HasValue)
         {
-            new("安全余量", Math.Max(1, health), $"{health:0} 分", Color.Parse(health >= 75 ? "#22C55E" : health >= 50 ? "#F59E0B" : "#EF4444")),
-        };
-        if (100 - health > 0.5)
-            hSlices.Add(new("风险消耗", 100 - health, $"{100 - health:0} 分", Color.Parse("#475569")));
-        _healthGauge.SetData(hSlices, $"{health:0}%", "风控健康度");
+            _hdrTitle.Text = "风控状态未知 · 接口暂不可用";
+            _kScore.Text = "--";
+            _healthGauge.SetData([new("状态未知", 1, "--", Color.Parse("#64748B"))], "--", "风控健康度");
+        }
+        else
+        {
+            double health = Math.Clamp(
+                ovScore.HasValue && sScore.HasValue ? (ovScore.Value + sScore.Value) * 0.5 : (ovScore ?? sScore)!.Value,
+                0, 100);
+            var hSlices = new List<DonutSlice>
+            {
+                new("安全余量", Math.Max(1, health), $"{health:0} 分", Color.Parse(health >= 75 ? "#22C55E" : health >= 50 ? "#F59E0B" : "#EF4444")),
+            };
+            if (100 - health > 0.5)
+                hSlices.Add(new("风险消耗", 100 - health, $"{100 - health:0} 分", Color.Parse("#475569")));
+            _healthGauge.SetData(hSlices, $"{health:0}%", "风控健康度");
+        }
     }
 
     private void RenderReconcile(JsonElement d)
@@ -586,7 +625,13 @@ public sealed class RiskVaultView : UserControl, IWorkstationView
     private async Task VerifyAuditAsync()
     {
         var res = await _host.Api.PostAsync("/api/security/audit-verify");
-        _host.Notify(res.Ok && res.Data.GetBool(true, "valid", "ok") ? "防篡改审计链校验通过" : res.Error, !res.Ok);
+        bool valid = res.Ok && res.Data.GetPathBool(false, "audit_chain", "verify", "valid");
+        string msg = valid
+            ? "防篡改审计链校验通过"
+            : (!res.Ok
+                ? (string.IsNullOrWhiteSpace(res.Error) ? "审计链校验请求失败" : res.Error)
+                : $"防篡改审计链校验失败：{res.Data.GetPathStr("链校验未通过或缺少 audit_chain.verify.valid", "audit_chain", "verify", "error")}");
+        _host.Notify(msg, !valid);
     }
 
     private async Task UnsealVaultAsync()

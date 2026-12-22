@@ -1,3 +1,4 @@
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Avalonia;
@@ -40,6 +41,17 @@ internal static class Program
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            .ConfigureFonts(fm =>
+            {
+                // 外置 MiSans（不嵌入 DLL，仅磁盘单份 + 按字重懒加载）；缺失时 FontFamily 链自动回落微软雅黑 UI
+                try
+                {
+                    string dir = Path.Combine(AppContext.BaseDirectory, "Assets", "Fonts");
+                    if (Services.ExternalFontCollection.IsAvailable(dir))
+                        fm.AddFontCollection(new Services.ExternalFontCollection(dir));
+                }
+                catch { }
+            })
             .With(new Win32PlatformOptions
             {
                 RenderingMode =

@@ -16,6 +16,7 @@ public static class MemoryRazorService
     private static readonly List<string> Milestones = [];
     private static readonly object LogLock = new();
     private static CancellationTokenSource? _trimCts;
+    private static CancellationTokenSource? _idleGcCts;
 
     [DllImport("psapi.dll", SetLastError = true)]
     private static extern bool EmptyWorkingSet(IntPtr hProcess);
@@ -77,6 +78,26 @@ public static class MemoryRazorService
     {
         try { _trimCts?.Cancel(); _trimCts?.Dispose(); } catch { }
         _trimCts = null;
+    }
+
+    /// <summary>非活跃重型视图 LRU 淘汰后防抖触发一次非阻塞 GC，避免切页连点时反复回收。</summary>
+    public static void ScheduleIdleGc(string reason = "view_evict")
+    {
+        try { _idleGcCts?.Cancel(); _idleGcCts?.Dispose(); } catch { }
+        var cts = new CancellationTokenSource();
+        _idleGcCts = cts;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1500, cts.Token).ConfigureAwait(false);
+                if (cts.IsCancellationRequested) return;
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, cts.Token);
     }
 
     public static void TrimWorkingSetNow(string reason = "manual")

@@ -8,6 +8,7 @@ import socket
 import threading
 import time
 import urllib.parse
+from collections import OrderedDict
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -42,11 +43,29 @@ from quant_system.secrets_store import (
 from quant_system.symbol_names import SYMBOL_NAMES_CN
 
 _CACHE_LOCK = threading.RLock()
-_OPTIONS_SUMMARY_CACHE: dict[tuple, dict] = {}
-_SPY_SPOTS_CACHE: dict[tuple, dict[str, float]] = {}
-_JSON_FILE_CACHE: dict[Path, tuple[int, int, dict]] = {}
-_OLLAMA_PROBE_CACHE: dict[str, tuple[float, bool]] = {}
+_OPTIONS_SUMMARY_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_SPY_SPOTS_CACHE: OrderedDict[tuple, dict[str, float]] = OrderedDict()
+_JSON_FILE_CACHE: OrderedDict[Path, tuple[int, int, dict]] = OrderedDict()
+_OLLAMA_PROBE_CACHE: OrderedDict[str, tuple[float, bool]] = OrderedDict()
 _OLLAMA_PROBE_TTL_SEC = 3.0
+_MAX_OPTIONS_SUMMARY_CACHE_ENTRIES = 64
+_MAX_SPY_SPOTS_CACHE_ENTRIES = 64
+_MAX_JSON_FILE_CACHE_ENTRIES = 64
+_MAX_OLLAMA_PROBE_CACHE_ENTRIES = 64
+
+
+def _lru_get_locked(cache: OrderedDict, key: Any) -> Any:
+    val = cache.get(key)
+    if val is not None:
+        cache.move_to_end(key)
+    return val
+
+
+def _lru_set_locked(cache: OrderedDict, key: Any, value: Any, max_entries: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > max_entries:
+        cache.popitem(last=False)
 
 
 def _check_local_ollama_reachable(
@@ -65,7 +84,7 @@ def _check_local_ollama_reachable(
     now_mono = time.monotonic()
     if use_cache:
         with _CACHE_LOCK:
-            cached = _OLLAMA_PROBE_CACHE.get(cache_key)
+            cached = _lru_get_locked(_OLLAMA_PROBE_CACHE, cache_key)
             if cached is not None and (now_mono - cached[0]) < _OLLAMA_PROBE_TTL_SEC:
                 return cached[1]
     reachable = False
@@ -75,7 +94,7 @@ def _check_local_ollama_reachable(
     except OSError:
         reachable = False
     with _CACHE_LOCK:
-        _OLLAMA_PROBE_CACHE[cache_key] = (now_mono, reachable)
+        _lru_set_locked(_OLLAMA_PROBE_CACHE, cache_key, (now_mono, reachable), _MAX_OLLAMA_PROBE_CACHE_ENTRIES)
     return reachable
 
 
@@ -156,15 +175,13 @@ def _read_json_cached_ro(path: Path) -> dict | None:
     if not path.is_file():
         return None
     with _CACHE_LOCK:
-        cached = _JSON_FILE_CACHE.get(path)
+        cached = _lru_get_locked(_JSON_FILE_CACHE, path)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
             return cached[2]
     data = _read_json(path)
     if data is not None:
         with _CACHE_LOCK:
-            if len(_JSON_FILE_CACHE) > 32:
-                _JSON_FILE_CACHE.clear()
-            _JSON_FILE_CACHE[path] = (st.st_mtime_ns, st.st_size, data)
+            _lru_set_locked(_JSON_FILE_CACHE, path, (st.st_mtime_ns, st.st_size, data), _MAX_JSON_FILE_CACHE_ENTRIES)
     return data
 
 
@@ -188,7 +205,7 @@ def _latest_options_summary(options_dir: Path) -> dict | None:
     parquets = sorted(latest_dir.glob("*.parquet"))
     sig = (str(options_dir), len(day_dirs), latest_dir.name, tuple((p.name, p.stat().st_mtime_ns) for p in parquets))
     with _CACHE_LOCK:
-        cached = _OPTIONS_SUMMARY_CACHE.get(sig)
+        cached = _lru_get_locked(_OPTIONS_SUMMARY_CACHE, sig)
         if cached is not None:
             return {**cached, "symbols": [dict(r) for r in (cached.get("symbols") or [])]}
 
@@ -222,8 +239,7 @@ def _latest_options_summary(options_dir: Path) -> dict | None:
         "symbols": rows,
     }
     with _CACHE_LOCK:
-        _OPTIONS_SUMMARY_CACHE.clear()
-        _OPTIONS_SUMMARY_CACHE[sig] = deepcopy(summary)
+        _lru_set_locked(_OPTIONS_SUMMARY_CACHE, sig, deepcopy(summary), _MAX_OPTIONS_SUMMARY_CACHE_ENTRIES)
     return summary
 
 
@@ -375,8 +391,8 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "0.40.0",
-        "version_display": "v0.40.0",
+        "version": "0.41.0",
+        "version_display": "v0.41.0",
         "ui_mode": rt_cfg.ui_mode,
         "language": rt_cfg.language,
         "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,
@@ -575,7 +591,7 @@ def _spy_spots_from_options(options_dir: Path) -> dict[str, float]:
 
     sig = (str(options_dir), tuple((d, p.name, mt) for d, p, mt in day_entries))
     with _CACHE_LOCK:
-        cached = _SPY_SPOTS_CACHE.get(sig)
+        cached = _lru_get_locked(_SPY_SPOTS_CACHE, sig)
         if cached is not None:
             return dict(cached)
 
@@ -607,8 +623,7 @@ def _spy_spots_from_options(options_dir: Path) -> dict[str, float]:
                         out[day_name] = spot
 
     with _CACHE_LOCK:
-        _SPY_SPOTS_CACHE.clear()
-        _SPY_SPOTS_CACHE[sig] = dict(out)
+        _lru_set_locked(_SPY_SPOTS_CACHE, sig, dict(out), _MAX_SPY_SPOTS_CACHE_ENTRIES)
     return out
 
 

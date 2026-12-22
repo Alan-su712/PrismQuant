@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -5,29 +6,68 @@ using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using SkiaSharp;
 
 namespace PrismQuantDesktop.Services;
 
+public sealed record LanguageOption(string Code, string NativeLabel, string ShortTag);
+
 /// <summary>
-/// 全局无损中英双语服务 v2：
+/// 全局无损 8 国语言引擎 v3（对齐 README 声明：zh-CN / zh-TW / en-US / ja-JP / ko-KR / de-DE / fr-FR / es-ES）：
+/// - 外置按需懒加载 Assets\Locales\{lang}.json（zero-DLL 膨胀；zh-CN 零 IO 零额外内存）
 /// - 支持 Avalonia 控件树 + 全量 Skia 自绘控件实时热切换（自动持久化至 desktop_locale.json）
-/// - 通过 ConditionalWeakTable 原值缓存实现 简体中文 ⇄ English 双向无损切换
-/// - 严禁短单字盲替换（彻底根治 "点击" → "pts击" 误伤），对数字单位使用正则安全替换
+/// - 通过 OriginalText + LastAppliedText 双表缓存彻底修复 CJK 互切（如 zh-CN ⇄ zh-TW ⇄ ja-JP）原值污染问题
+/// - 日/韩/繁中 Skia 字体智能回退（Yu Gothic UI / Malgun Gothic / Microsoft JhengHei UI），零豆腐块方框
 /// </summary>
 public static class LocaleService
 {
     private const string ConfigFileName = "desktop_locale.json";
 
+    public static readonly LanguageOption[] SupportedLanguages =
+    [
+        new("zh-CN", "简体中文", "简"),
+        new("zh-TW", "繁體中文", "繁"),
+        new("en-US", "English", "EN"),
+        new("ja-JP", "日本語", "JA"),
+        new("ko-KR", "한국어", "KO"),
+        new("de-DE", "Deutsch", "DE"),
+        new("fr-FR", "Français", "FR"),
+        new("es-ES", "Español", "ES"),
+    ];
+
+    private static readonly HashSet<string> NativeLangLabels = new(
+        SupportedLanguages.Select(x => x.NativeLabel).Concat(SupportedLanguages.Select(x => x.Code)),
+        StringComparer.OrdinalIgnoreCase);
+
     public static string CurrentLanguage { get; private set; } = "zh-CN";
+    public static bool IsDefaultChinese => string.Equals(CurrentLanguage, "zh-CN", StringComparison.OrdinalIgnoreCase);
+    public static bool IsTraditionalChinese => string.Equals(CurrentLanguage, "zh-TW", StringComparison.OrdinalIgnoreCase);
     public static bool IsEnglish => CurrentLanguage.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+    public static bool IsJapanese => CurrentLanguage.StartsWith("ja", StringComparison.OrdinalIgnoreCase);
+    public static bool IsKorean => CurrentLanguage.StartsWith("ko", StringComparison.OrdinalIgnoreCase);
 
     public static event Action<bool>? LocaleChanged;
+    public static event Action<string>? LanguageChanged;
+
+    private sealed class ExternalPack
+    {
+        public required Dictionary<string, string> Exact { get; init; }
+        public required List<(string Src, string Dst)> Phrases { get; init; }
+        public required List<(string Src, string Dst)> EnBridge { get; init; }
+        public Dictionary<char, char>? CharMap { get; init; }
+    }
+
+    private static readonly ConcurrentDictionary<string, ExternalPack?> LoadedPacks = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, SKTypeface?> FallbackFaces = new(StringComparer.OrdinalIgnoreCase);
 
     private static readonly ConditionalWeakTable<object, string> OriginalText = new();
+    private static readonly ConditionalWeakTable<object, string> LastAppliedText = new();
     private static readonly ConditionalWeakTable<TextBox, string> OriginalWatermark = new();
+    private static readonly ConditionalWeakTable<TextBox, string> LastAppliedWatermark = new();
     private static readonly ConditionalWeakTable<ToggleSwitch, string> OriginalToggleOn = new();
     private static readonly ConditionalWeakTable<ToggleSwitch, string> OriginalToggleOff = new();
     private static readonly ConditionalWeakTable<AvaloniaObject, string> OriginalToolTip = new();
+    private static readonly ConditionalWeakTable<AvaloniaObject, string> LastAppliedToolTip = new();
 
     private static readonly Regex RxNumPts = new(@"(\d+)\s*点", RegexOptions.Compiled);
     private static readonly Regex RxNumBars = new(@"(\d+(?:\.\d+)?)\s*根", RegexOptions.Compiled);
@@ -48,9 +88,150 @@ public static class LocaleService
     private static readonly Regex RxFwdHorizon = new(@"前瞻\s*(\d+)\s*期", RegexOptions.Compiled);
     private static readonly Regex RxCryptoTradfiPos = new(@"\((\d+)加密/(\d+)传统\)", RegexOptions.Compiled);
     private static readonly Regex RxAnnualFund = new(@"%/年\)", RegexOptions.Compiled);
+    private static readonly Regex RxPingMs = new(@"^心跳\s+(\d+(?:\.\d+)?)\s*ms$", RegexOptions.Compiled);
+    private static readonly Regex RxGainLossCount = new(@"盈利\s*(\d+)\s*·\s*亏损\s*(\d+)", RegexOptions.Compiled);
+    private static readonly Regex RxDisplayCount = new(@"当前显示\s*(\d+)\s*/\s*(\d+)\s*笔", RegexOptions.Compiled);
 
     private static Dictionary<string, string>? _mergedExactDict;
     private static Dictionary<string, string>? _reverseExactDict;
+    private static readonly ConcurrentDictionary<string, string> SegmentCache = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, (HashSet<string> Values, Dictionary<string, string> Reverse)> LocaleIndex = new(StringComparer.OrdinalIgnoreCase);
+    private static int _runtimeHooksInstalled;
+    [ThreadStatic] private static bool _liveApplyGuard;
+    [ThreadStatic] private static string? _lastTrSrc;
+    [ThreadStatic] private static string? _lastTrDst;
+    [ThreadStatic] private static string? _lastTrLang;
+
+    public static string NormalizeLanguageCode(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "zh-CN";
+        string s = raw.Trim().Replace('_', '-').ToLowerInvariant();
+        if (s is "zh-tw" or "zh-hk" or "zh-mo" or "zh-hant" or "tw" or "hant") return "zh-TW";
+        if (s.StartsWith("en")) return "en-US";
+        if (s.StartsWith("ja")) return "ja-JP";
+        if (s.StartsWith("ko")) return "ko-KR";
+        if (s.StartsWith("de")) return "de-DE";
+        if (s.StartsWith("fr")) return "fr-FR";
+        if (s.StartsWith("es")) return "es-ES";
+        return "zh-CN";
+    }
+
+    public static string GetLanguageNativeLabel(string? code)
+    {
+        string norm = NormalizeLanguageCode(code);
+        return SupportedLanguages.FirstOrDefault(x => string.Equals(x.Code, norm, StringComparison.OrdinalIgnoreCase))?.NativeLabel ?? "简体中文";
+    }
+
+    public static SKTypeface ResolveSkiaTypeface(bool bold, SKTypeface fallback)
+    {
+        string[] candidates = CurrentLanguage switch
+        {
+            "ja-JP" => ["Yu Gothic UI", "Meiryo UI", "Meiryo"],
+            "ko-KR" => ["Malgun Gothic", "NanumGothic"],
+            "zh-TW" => ["Microsoft JhengHei UI", "Microsoft JhengHei"],
+            _ => [],
+        };
+        if (candidates.Length == 0) return fallback;
+
+        string key = $"{CurrentLanguage}|{(bold ? "B" : "R")}";
+        var face = FallbackFaces.GetOrAdd(key, _ =>
+        {
+            var wt = bold ? SKFontStyleWeight.SemiBold : SKFontStyleWeight.Normal;
+            foreach (var name in candidates)
+            {
+                try
+                {
+                    var tf = SKTypeface.FromFamilyName(name, wt, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+                    if (tf != null && tf.FamilyName.Contains(name.Split(' ')[0], StringComparison.OrdinalIgnoreCase))
+                        return tf;
+                }
+                catch { }
+            }
+            return null;
+        });
+        return face ?? fallback;
+    }
+
+    private static string ResolveLocalesDir()
+    {
+        string baseDir = Path.Combine(AppContext.BaseDirectory, "Assets", "Locales");
+        if (Directory.Exists(baseDir)) return baseDir;
+        string dev = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "Assets", "Locales"));
+        return dev;
+    }
+
+    private static ExternalPack? GetPack(string lang)
+    {
+        if (string.Equals(lang, "zh-CN", StringComparison.OrdinalIgnoreCase)) return null;
+        return LoadedPacks.GetOrAdd(lang, static code =>
+        {
+            try
+            {
+                string file = Path.Combine(ResolveLocalesDir(), $"{code}.json");
+                if (!File.Exists(file)) return null;
+                using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                var root = doc.RootElement;
+
+                var exact = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (root.TryGetProperty("exact", out var exEl) && exEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var p in exEl.EnumerateObject())
+                    {
+                        string? v = p.Value.GetString();
+                        if (!string.IsNullOrEmpty(v)) exact[p.Name] = v;
+                    }
+                }
+
+                var phrases = new List<(string Src, string Dst)>();
+                if (root.TryGetProperty("phrases", out var phEl) && phEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in phEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.Array && item.GetArrayLength() >= 2)
+                        {
+                            string? a = item[0].GetString();
+                            string? b = item[1].GetString();
+                            if (!string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b))
+                                phrases.Add((a, b));
+                        }
+                    }
+                }
+
+                var enBridge = new List<(string Src, string Dst)>();
+                if (root.TryGetProperty("en_bridge", out var ebEl) && ebEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in ebEl.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.Array && item.GetArrayLength() >= 2)
+                        {
+                            string? a = item[0].GetString();
+                            string? b = item[1].GetString();
+                            if (!string.IsNullOrEmpty(a) && !string.IsNullOrEmpty(b))
+                                enBridge.Add((a, b));
+                        }
+                    }
+                }
+
+                Dictionary<char, char>? charMap = null;
+                if (root.TryGetProperty("char_map", out var cmEl) && cmEl.ValueKind == JsonValueKind.Object)
+                {
+                    charMap = new Dictionary<char, char>();
+                    foreach (var p in cmEl.EnumerateObject())
+                    {
+                        string? v = p.Value.GetString();
+                        if (p.Name.Length == 1 && v is { Length: 1 })
+                            charMap[p.Name[0]] = v[0];
+                    }
+                }
+
+                return new ExternalPack { Exact = exact, Phrases = phrases, EnBridge = enBridge, CharMap = charMap };
+            }
+            catch
+            {
+                return null;
+            }
+        });
+    }
 
     private static Dictionary<string, string> GetMergedExactDict()
     {
@@ -59,6 +240,12 @@ public static class LocaleService
             var dict = new Dictionary<string, string>(ExactDict, StringComparer.Ordinal);
             foreach (var kv in LocaleDictionary.ExtraExact)
                 dict[kv.Key] = kv.Value;
+            var enPack = GetPack("en-US");
+            if (enPack != null)
+            {
+                foreach (var kv in enPack.Exact)
+                    dict[kv.Key] = kv.Value;
+            }
             _mergedExactDict = dict;
         }
         return _mergedExactDict;
@@ -81,7 +268,6 @@ public static class LocaleService
     {
         if (string.IsNullOrWhiteSpace(cur) || ContainsCjk(cur)) return cur;
         string trimmed = cur.Trim();
-        // 股票/合约代码（如 AMD / NVDA / SPY / BTCUSDT）及 K 线周期简写（1m/5m/15m/1h/4h/1d）绝不可被反向翻译
         if (LooksLikeTickerSymbol(trimmed)) return cur;
         if (trimmed is "1m" or "5m" or "15m" or "30m" or "1h" or "4h" or "1d" or "1w") return cur;
         if (_reverseExactDict == null)
@@ -99,24 +285,40 @@ public static class LocaleService
         return _reverseExactDict.TryGetValue(trimmed, out var zh) ? zh : cur;
     }
 
-    public static string T(string zh, string en) => IsEnglish ? en : zh;
-
-    /// <summary>供所有 Skia 自绘控件与动态文本实时调用的高速翻译入口（中文模式零开销直返）。</summary>
-    public static string Tr(string? text)
+    /// <summary>向后兼容二元文案 helper（非简体中文时返回 en，若 en 对应外语词典命中则进一步本地化）。</summary>
+    public static string T(string zh, string en)
     {
-        if (string.IsNullOrEmpty(text) || !IsEnglish) return text ?? "";
-        return TranslateString(text);
+        if (IsDefaultChinese) return zh;
+        if (IsEnglish)
+        {
+            _lastTrSrc = zh; _lastTrDst = en; _lastTrLang = CurrentLanguage;
+            return en;
+        }
+        string mapped = TranslateString(zh);
+        string result = (!string.Equals(mapped, zh, StringComparison.Ordinal) || IsTraditionalChinese) ? mapped : en;
+        _lastTrSrc = zh; _lastTrDst = result; _lastTrLang = CurrentLanguage;
+        return result;
     }
 
-    /// <summary>专门翻译接口返回与 .NET 本地化系统异常（如中文 Windows 下的连接被拒绝/超时文本）。</summary>
+    /// <summary>供所有 Skia 自绘控件与动态文本实时调用的高速翻译入口（简体中文模式零开销直返）。</summary>
+    public static string Tr(string? text)
+    {
+        if (string.IsNullOrEmpty(text) || IsDefaultChinese) return text ?? "";
+        string result = TranslateString(text);
+        _lastTrSrc = text; _lastTrDst = result; _lastTrLang = CurrentLanguage;
+        return result;
+    }
+
+    /// <summary>专门翻译接口返回与 .NET 本地化系统异常。</summary>
     public static string TranslateError(string? text)
     {
-        if (string.IsNullOrWhiteSpace(text) || !IsEnglish) return text ?? "";
+        if (string.IsNullOrWhiteSpace(text) || IsDefaultChinese) return text ?? "";
         return TranslateString(text);
     }
 
     public static void LoadPrefs()
     {
+        InstallRuntimeHooks();
         try
         {
             string? raw = DesktopPaths.TryReadConfigText(ConfigFileName);
@@ -125,8 +327,7 @@ public static class LocaleService
                 using var doc = JsonDocument.Parse(raw);
                 if (doc.RootElement.TryGetProperty("language", out var lp))
                 {
-                    string rawLang = (lp.GetString() ?? "zh-CN").Trim();
-                    CurrentLanguage = rawLang.StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en-US" : "zh-CN";
+                    CurrentLanguage = NormalizeLanguageCode(lp.GetString());
                 }
             }
         }
@@ -135,120 +336,300 @@ public static class LocaleService
 
     public static void SetLanguage(string? lang, bool persist = true)
     {
-        string norm = (lang ?? "zh-CN").Trim().StartsWith("en", StringComparison.OrdinalIgnoreCase) ? "en-US" : "zh-CN";
+        string norm = NormalizeLanguageCode(lang);
         bool changed = !string.Equals(CurrentLanguage, norm, StringComparison.OrdinalIgnoreCase);
         CurrentLanguage = norm;
         if (persist)
             DesktopPaths.WriteJsonAtomic(ConfigFileName, new { language = CurrentLanguage }, indented: false);
-        if (changed) LocaleChanged?.Invoke(IsEnglish);
+        if (changed)
+        {
+            LanguageChanged?.Invoke(CurrentLanguage);
+            LocaleChanged?.Invoke(!IsDefaultChinese);
+        }
     }
 
     public static void ApplyToTree(Visual? root)
     {
         if (root == null) return;
-        Visit(root, new HashSet<Visual>(ReferenceEqualityComparer.Instance), 0);
+        bool prev = _liveApplyGuard;
+        _liveApplyGuard = true;
+        try
+        {
+            Visit(root, new HashSet<Visual>(ReferenceEqualityComparer.Instance), 0);
+        }
+        finally
+        {
+            _liveApplyGuard = prev;
+        }
+    }
+
+    /// <summary>注册动态文本实时翻译钩子：业务代码刷新数据后写入的新文案也会立即按当前语言翻译，而非等下一个小版本。</summary>
+    public static void InstallRuntimeHooks()
+    {
+        if (Interlocked.Exchange(ref _runtimeHooksInstalled, 1) == 1) return;
+        try
+        {
+            TextBlock.TextProperty.Changed.AddClassHandler<TextBlock>((tb, _) =>
+            {
+                if (string.Equals(tb.Tag?.ToString(), "keep_locale", StringComparison.Ordinal)) return;
+                HandleLiveText(tb, tb.Text, OriginalText, LastAppliedText, v => tb.Text = v);
+            });
+            ContentControl.ContentProperty.Changed.AddClassHandler<ContentControl>((cc, _) =>
+            {
+                if (cc is Control c && string.Equals(c.Tag?.ToString(), "keep_locale", StringComparison.Ordinal)) return;
+                if (cc.Content is string s)
+                    HandleLiveText(cc, s, OriginalText, LastAppliedText, v => cc.Content = v);
+            });
+            TextBox.WatermarkProperty.Changed.AddClassHandler<TextBox>((box, _) =>
+            {
+                if (box.Watermark is string s)
+                    HandleLiveText(box, s, OriginalWatermark, LastAppliedWatermark, v => box.Watermark = v);
+            });
+            Window.TitleProperty.Changed.AddClassHandler<Window>((win, _) =>
+            {
+                HandleLiveText(win, win.Title, OriginalText, LastAppliedText, v => win.Title = v);
+            });
+        }
+        catch { }
+    }
+
+    private static void HandleLiveText<T>(T control, string? current, ConditionalWeakTable<T, string> origTable,
+        ConditionalWeakTable<T, string> lastTable, Action<string> assign) where T : class
+    {
+        if (_liveApplyGuard || IsDefaultChinese || string.IsNullOrWhiteSpace(current)) return;
+        string trimmed = current.Trim();
+        if (NativeLangLabels.Contains(trimmed)) return;
+        if (lastTable.TryGetValue(control, out var last) && string.Equals(last, current, StringComparison.Ordinal)) return;
+
+        string next = current;
+        string? source = null;
+        if (_lastTrDst != null && string.Equals(_lastTrDst, current, StringComparison.Ordinal)
+            && string.Equals(_lastTrLang, CurrentLanguage, StringComparison.Ordinal) && _lastTrSrc != null)
+        {
+            source = _lastTrSrc;
+            _lastTrSrc = null; _lastTrDst = null; _lastTrLang = null;
+        }
+        else if (TryRecoverSource(current, out var knownSource))
+        {
+            source = knownSource;
+        }
+        else if (ContainsCjk(current))
+        {
+            // 若控件已有源文案且本次写入正是它的目标语言译文（部分动态拼接场景），保留旧源避免语言互切污染。
+            if (origTable.TryGetValue(control, out var oldOrig) && string.Equals(TranslateString(oldOrig), current, StringComparison.Ordinal))
+            {
+                source = oldOrig;
+            }
+            else if (IsLikelyLocalizedCjk(current))
+            {
+                if (origTable.TryGetValue(control, out var keep))
+                    source = keep;
+            }
+            else
+            {
+                source = current;
+                next = TranslateString(current);
+            }
+        }
+        else
+        {
+            origTable.Remove(control);
+        }
+
+        if (source != null)
+        {
+            origTable.Remove(control);
+            origTable.Add(control, source);
+        }
+        lastTable.Remove(control);
+        lastTable.Add(control, next);
+        if (!string.Equals(next, current, StringComparison.Ordinal))
+        {
+            _liveApplyGuard = true;
+            try { assign(next); }
+            catch { }
+            finally { _liveApplyGuard = false; }
+        }
+    }
+
+    private static bool IsLikelyLocalizedCjk(string text)
+    {
+        string lang = CurrentLanguage;
+        if (lang == "ja-JP")
+        {
+            foreach (char ch in text)
+                if (ch >= 0x3040 && ch <= 0x30FF) return true;
+        }
+        if (lang == "ko-KR")
+        {
+            foreach (char ch in text)
+                if (ch >= 0xAC00 && ch <= 0xD7A3) return true;
+        }
+        if (lang == "zh-TW")
+        {
+            var pack = GetPack("zh-TW");
+            if (pack != null && pack.Exact.TryGetValue(text.Trim(), out _)) return true;
+        }
+        var idx = GetLocaleIndex(lang);
+        return idx.Values.Contains(text.Trim());
+    }
+
+    private static (HashSet<string> Values, Dictionary<string, string> Reverse) BuildLocaleIndex(string lang)
+    {
+        var values = new HashSet<string>(StringComparer.Ordinal);
+        var reverse = new Dictionary<string, string>(StringComparer.Ordinal);
+        void Add(string src, string dst)
+        {
+            if (string.IsNullOrWhiteSpace(dst)) return;
+            values.Add(dst);
+            string t = dst.Trim();
+            if (t.Length > 0 && !reverse.ContainsKey(t)) reverse[t] = src;
+        }
+        if (lang == "en-US")
+        {
+            foreach (var kv in GetMergedExactDict()) Add(kv.Key, kv.Value);
+            return (values, reverse);
+        }
+        var pack = GetPack(lang);
+        if (pack != null)
+        {
+            foreach (var kv in pack.Exact) Add(kv.Key, kv.Value);
+            foreach (var (s, d) in pack.EnBridge) Add(s, d);
+            foreach (var (s, d) in pack.Phrases) Add(s, d);
+        }
+        return (values, reverse);
+    }
+
+    private static (HashSet<string> Values, Dictionary<string, string> Reverse) GetLocaleIndex(string lang) =>
+        LocaleIndex.GetOrAdd(lang, BuildLocaleIndex);
+
+    private static bool TryRecoverSource(string current, out string source)
+    {
+        source = current;
+        string trimmed = current.Trim();
+        if (NativeLangLabels.Contains(trimmed)) return false;
+        var idx = GetLocaleIndex(CurrentLanguage);
+        if (idx.Reverse.TryGetValue(trimmed, out var src))
+        {
+            source = src;
+            return true;
+        }
+        return false;
+    }
+
+    private static string ResolveTargetText(object keyObj, string currentVal, ConditionalWeakTable<object, string> origTable, ConditionalWeakTable<object, string> lastTable)
+    {
+        bool hasOrig = origTable.TryGetValue(keyObj, out var orig);
+        bool hasLast = lastTable.TryGetValue(keyObj, out var lastApplied);
+        bool changedByApp = !hasLast || !string.Equals(currentVal, lastApplied, StringComparison.Ordinal);
+
+        if (changedByApp && !string.IsNullOrWhiteSpace(currentVal))
+        {
+            string trimmed = currentVal.Trim();
+            if (NativeLangLabels.Contains(trimmed))
+            {
+                // 语言自名条目永远不翻译
+            }
+            else if (IsDefaultChinese)
+            {
+                if (ContainsCjk(currentVal))
+                {
+                    orig = currentVal;
+                    origTable.Remove(keyObj);
+                    origTable.Add(keyObj, orig);
+                    hasOrig = true;
+                }
+            }
+            else if (TryRecoverSource(currentVal, out var knownSrc))
+            {
+                orig = knownSrc;
+                origTable.Remove(keyObj);
+                origTable.Add(keyObj, orig);
+                hasOrig = true;
+            }
+            else if (ContainsCjk(currentVal))
+            {
+                if (hasOrig && orig != null && string.Equals(TranslateString(orig), currentVal, StringComparison.Ordinal))
+                {
+                    // 本次写入就是旧源的目标语言译文，保持旧源。
+                }
+                else if (IsLikelyLocalizedCjk(currentVal) && hasOrig)
+                {
+                    // 已是目标语言动态译文，保留旧源。
+                }
+                else
+                {
+                    orig = currentVal;
+                    origTable.Remove(keyObj);
+                    origTable.Add(keyObj, orig);
+                    hasOrig = true;
+                }
+            }
+            else
+            {
+                origTable.Remove(keyObj);
+                hasOrig = false;
+            }
+        }
+
+        string next = currentVal;
+        if (hasOrig && orig != null)
+        {
+            next = IsDefaultChinese ? orig : TranslateString(orig);
+        }
+        else if (IsDefaultChinese && !string.IsNullOrWhiteSpace(currentVal))
+        {
+            string back = RestoreToChinese(currentVal);
+            if (!string.Equals(currentVal, back, StringComparison.Ordinal))
+            {
+                origTable.Remove(keyObj);
+                origTable.Add(keyObj, back);
+                next = back;
+            }
+        }
+
+        lastTable.Remove(keyObj);
+        lastTable.Add(keyObj, next);
+        return next;
     }
 
     private static void Visit(Visual node, HashSet<Visual> visited, int depth)
     {
-        // 防循环引用与超深递归保护（杜绝 StackOverflowException / 无法创建新的堆栈防护页面）
+        // 防循环引用与超深递归保护（杜绝 StackOverflowException）
         if (depth > 64 || !visited.Add(node)) return;
-        // 语言选择器本身免疫翻译，永远保持 "简体中文" / "English" 原貌
+        // 语言选择器本身免疫翻译，永远保持母语自名
         if (node is Control tagCtrl && string.Equals(tagCtrl.Tag?.ToString(), "keep_locale", StringComparison.Ordinal))
             return;
 
         if (node is TextBlock tb)
         {
             string cur = tb.Text ?? "";
-            if (!OriginalText.TryGetValue(tb, out var orig))
+            if (!NativeLangLabels.Contains(cur.Trim()))
             {
-                if (!string.IsNullOrWhiteSpace(cur) && ContainsCjk(cur))
-                {
-                    orig = cur;
-                    OriginalText.Add(tb, orig);
-                }
-            }
-            else if (!string.IsNullOrWhiteSpace(cur) && ContainsCjk(cur) && !string.Equals(cur, orig, StringComparison.Ordinal))
-            {
-                OriginalText.Remove(tb);
-                OriginalText.Add(tb, cur);
-                orig = cur;
-            }
-            if (orig != null)
-            {
-                string next = IsEnglish ? TranslateString(orig) : orig;
+                string next = ResolveTargetText(tb, cur, OriginalText, LastAppliedText);
                 if (!string.Equals(tb.Text, next, StringComparison.Ordinal))
                     tb.Text = next;
-            }
-            else if (!IsEnglish && !string.IsNullOrWhiteSpace(cur))
-            {
-                string back = RestoreToChinese(cur);
-                if (!string.Equals(cur, back, StringComparison.Ordinal))
-                {
-                    OriginalText.Add(tb, back);
-                    tb.Text = back;
-                }
             }
         }
         else if (node is Button btn && btn.Content is string s)
         {
-            if (!OriginalText.TryGetValue(btn, out var orig))
+            if (!NativeLangLabels.Contains(s.Trim()))
             {
-                if (!string.IsNullOrWhiteSpace(s) && ContainsCjk(s))
-                {
-                    orig = s;
-                    OriginalText.Add(btn, orig);
-                }
-            }
-            else if (!string.IsNullOrWhiteSpace(s) && ContainsCjk(s) && !string.Equals(s, orig, StringComparison.Ordinal))
-            {
-                OriginalText.Remove(btn);
-                OriginalText.Add(btn, s);
-                orig = s;
-            }
-            if (orig != null)
-            {
-                string next = IsEnglish ? TranslateString(orig) : orig;
+                string next = ResolveTargetText(btn, s, OriginalText, LastAppliedText);
                 if (!string.Equals(s, next, StringComparison.Ordinal))
                     btn.Content = next;
-            }
-            else if (!IsEnglish && !string.IsNullOrWhiteSpace(s))
-            {
-                string back = RestoreToChinese(s);
-                if (!string.Equals(s, back, StringComparison.Ordinal))
-                {
-                    OriginalText.Add(btn, back);
-                    btn.Content = back;
-                }
             }
         }
         else if (node is ComboBoxItem cbi && cbi.Content is string cs)
         {
             string? ctag = cbi.Tag?.ToString();
-            if (ctag is "zh-CN" or "en-US") return;
-
-            if (!OriginalText.TryGetValue(cbi, out var orig))
+            if (ctag != null && SupportedLanguages.Any(l => string.Equals(l.Code, ctag, StringComparison.OrdinalIgnoreCase)))
+                return;
+            if (!NativeLangLabels.Contains(cs.Trim()))
             {
-                if (!string.IsNullOrWhiteSpace(cs) && ContainsCjk(cs))
-                {
-                    orig = cs;
-                    OriginalText.Add(cbi, orig);
-                }
-            }
-            if (orig != null)
-            {
-                string next = IsEnglish ? TranslateString(orig) : orig;
+                string next = ResolveTargetText(cbi, cs, OriginalText, LastAppliedText);
                 if (!string.Equals(cs, next, StringComparison.Ordinal))
                     cbi.Content = next;
-            }
-            else if (!IsEnglish && !string.IsNullOrWhiteSpace(cs))
-            {
-                string back = RestoreToChinese(cs);
-                if (!string.Equals(cs, back, StringComparison.Ordinal))
-                {
-                    OriginalText.Add(cbi, back);
-                    cbi.Content = back;
-                }
             }
         }
         else if (node is ToggleSwitch ts)
@@ -262,7 +643,7 @@ public static class LocaleService
                 }
                 if (origOn != null)
                 {
-                    string next = IsEnglish ? TranslateString(origOn) : origOn;
+                    string next = IsDefaultChinese ? origOn : TranslateString(origOn);
                     if (!string.Equals(onS, next, StringComparison.Ordinal)) ts.OnContent = next;
                 }
             }
@@ -275,44 +656,39 @@ public static class LocaleService
                 }
                 if (origOff != null)
                 {
-                    string next = IsEnglish ? TranslateString(origOff) : origOff;
+                    string next = IsDefaultChinese ? origOff : TranslateString(origOff);
                     if (!string.Equals(offS, next, StringComparison.Ordinal)) ts.OffContent = next;
                 }
             }
         }
         else if (node is CheckBox chk && chk.Content is string chks)
         {
-            if (!OriginalText.TryGetValue(chk, out var orig))
-            {
-                if (!string.IsNullOrWhiteSpace(chks) && ContainsCjk(chks))
-                {
-                    orig = chks;
-                    OriginalText.Add(chk, orig);
-                }
-            }
-            if (orig != null)
-            {
-                string next = IsEnglish ? TranslateString(orig) : orig;
-                if (!string.Equals(chks, next, StringComparison.Ordinal))
-                    chk.Content = next;
-            }
+            string next = ResolveTargetText(chk, chks, OriginalText, LastAppliedText);
+            if (!string.Equals(chks, next, StringComparison.Ordinal))
+                chk.Content = next;
         }
         else if (node is TextBox tbox)
         {
             string wm = tbox.Watermark ?? "";
-            if (!OriginalWatermark.TryGetValue(tbox, out var origWm))
+            if (!string.IsNullOrWhiteSpace(wm))
             {
-                if (!string.IsNullOrWhiteSpace(wm) && ContainsCjk(wm))
+                bool hasOrig = OriginalWatermark.TryGetValue(tbox, out var origWm);
+                bool hasLast = LastAppliedWatermark.TryGetValue(tbox, out var lastWm);
+                if ((!hasLast || !string.Equals(wm, lastWm, StringComparison.Ordinal)) && ContainsCjk(wm) && (IsDefaultChinese || !hasOrig))
                 {
                     origWm = wm;
+                    OriginalWatermark.Remove(tbox);
                     OriginalWatermark.Add(tbox, origWm);
+                    hasOrig = true;
                 }
-            }
-            if (origWm != null)
-            {
-                string next = IsEnglish ? TranslateString(origWm) : origWm;
-                if (!string.Equals(tbox.Watermark, next, StringComparison.Ordinal))
-                    tbox.Watermark = next;
+                if (hasOrig && origWm != null)
+                {
+                    string next = IsDefaultChinese ? origWm : TranslateString(origWm);
+                    if (!string.Equals(tbox.Watermark, next, StringComparison.Ordinal))
+                        tbox.Watermark = next;
+                    LastAppliedWatermark.Remove(tbox);
+                    LastAppliedWatermark.Add(tbox, next);
+                }
             }
         }
 
@@ -321,15 +697,8 @@ public static class LocaleService
             if (exp.Header is Visual hv) Visit(hv, visited, depth + 1);
             else if (exp.Header is string hs && !string.IsNullOrWhiteSpace(hs))
             {
-                if (!OriginalText.TryGetValue(exp, out var orig))
-                {
-                    if (ContainsCjk(hs)) { orig = hs; OriginalText.Add(exp, orig); }
-                }
-                if (orig != null)
-                {
-                    string next = IsEnglish ? TranslateString(orig) : orig;
-                    if (!string.Equals(hs, next, StringComparison.Ordinal)) exp.Header = next;
-                }
+                string next = ResolveTargetText(exp, hs, OriginalText, LastAppliedText);
+                if (!string.Equals(hs, next, StringComparison.Ordinal)) exp.Header = next;
             }
             if (exp.Content is Visual cv) Visit(cv, visited, depth + 1);
         }
@@ -349,35 +718,26 @@ public static class LocaleService
             }
         }
 
-        // 同步翻译任意控件的 ToolTip 悬浮提示（双向无损）
         if (node is Control tipCtrl && ToolTip.GetTip(tipCtrl) is string tipStr && !string.IsNullOrWhiteSpace(tipStr))
         {
-            if (!OriginalToolTip.TryGetValue(tipCtrl, out var origTip))
+            bool hasOrig = OriginalToolTip.TryGetValue(tipCtrl, out var origTip);
+            bool hasLast = LastAppliedToolTip.TryGetValue(tipCtrl, out var lastTip);
+            if ((!hasLast || !string.Equals(tipStr, lastTip, StringComparison.Ordinal)) && ContainsCjk(tipStr) && (IsDefaultChinese || !hasOrig))
             {
-                if (ContainsCjk(tipStr))
-                {
-                    origTip = tipStr;
-                    OriginalToolTip.Add(tipCtrl, origTip);
-                }
+                origTip = tipStr;
+                OriginalToolTip.Remove(tipCtrl);
+                OriginalToolTip.Add(tipCtrl, origTip);
+                hasOrig = true;
             }
-            if (origTip != null)
-            {
-                string nextTip = IsEnglish ? TranslateString(origTip) : origTip;
-                if (!string.Equals(tipStr, nextTip, StringComparison.Ordinal))
-                    ToolTip.SetTip(tipCtrl, nextTip);
-            }
-            else if (!IsEnglish)
-            {
-                string backTip = RestoreToChinese(tipStr);
-                if (!string.Equals(tipStr, backTip, StringComparison.Ordinal))
-                {
-                    OriginalToolTip.Add(tipCtrl, backTip);
-                    ToolTip.SetTip(tipCtrl, backTip);
-                }
-            }
+            string nextTip = hasOrig && origTip != null
+                ? (IsDefaultChinese ? origTip : TranslateString(origTip))
+                : (IsDefaultChinese ? RestoreToChinese(tipStr) : tipStr);
+            if (!string.Equals(tipStr, nextTip, StringComparison.Ordinal))
+                ToolTip.SetTip(tipCtrl, nextTip);
+            LastAppliedToolTip.Remove(tipCtrl);
+            LastAppliedToolTip.Add(tipCtrl, nextTip);
         }
 
-        // 强制触发所有自定义 Skia 控件重绘以即时反映新语言
         if (node is Control ctrl && ctrl.GetType().Namespace == "PrismQuantDesktop.Controls")
             ctrl.InvalidateVisual();
 
@@ -396,50 +756,222 @@ public static class LocaleService
 
     public static string TranslateString(string zh)
     {
-        if (string.IsNullOrEmpty(zh)) return zh;
+        if (string.IsNullOrEmpty(zh) || IsDefaultChinese) return zh;
         string trimmed = zh.Trim();
-        var merged = GetMergedExactDict();
-        if (merged.TryGetValue(trimmed, out var exact)) return exact;
+        if (NativeLangLabels.Contains(trimmed)) return zh;
 
-        string s = zh;
-        // 先跑 ExtraPhrases（长完整短语优先），再跑 PhraseReplacements，杜绝短词误伤长句
-        foreach (var (k, v) in LocaleDictionary.ExtraPhrases)
+        string lang = CurrentLanguage;
+        var pack = GetPack(lang);
+
+        // 精确词条命中优先（zh-TW 直接返回繁体原词条）
+        if (pack != null && pack.Exact.TryGetValue(trimmed, out var exactTarget)) return exactTarget;
+
+        var mergedEn = GetMergedExactDict();
+        if (lang != "zh-TW" && mergedEn.TryGetValue(trimmed, out var exactEn))
         {
-            if (s.Contains(k, StringComparison.Ordinal))
-                s = s.Replace(k, v, StringComparison.Ordinal);
-        }
-        if (ContainsCjk(s))
-        {
-            foreach (var (k, v) in PhraseReplacements)
+            if (lang == "en-US") return exactEn;
+            if (pack != null && pack.EnBridge.Count > 0)
             {
-                if (s.Contains(k, StringComparison.Ordinal))
-                    s = s.Replace(k, v, StringComparison.Ordinal);
+                foreach (var (srcEn, dstLoc) in pack.EnBridge)
+                {
+                    if (string.Equals(exactEn, srcEn, StringComparison.OrdinalIgnoreCase))
+                        return dstLoc;
+                }
             }
+            return exactEn;
         }
 
+        if (lang != "zh-TW" && RxPingMs.IsMatch(trimmed))
+        {
+            string tpl = lang switch
+            {
+                "ja-JP" => "応答 $1ms",
+                "ko-KR" => "핑 $1ms",
+                _ => "Ping $1ms",
+            };
+            return RxPingMs.Replace(trimmed, tpl);
+        }
+
+        // 动态数量/单位模板（英文/目标语言/繁体分别按本地语序输出）
+        string s = zh;
         if (ContainsCjk(s))
         {
-            s = RxUpDown.Replace(s, "Up $1 / Dn $2");
+            s = RxDisplayCount.Replace(s, lang switch
+            {
+                "zh-TW" => "顯示 $1 / $2 筆",
+                "ja-JP" => "表示 $1 / $2 件",
+                "ko-KR" => "표시 $1 / $2건",
+                "de-DE" => "$1 / $2 Pos.",
+                "fr-FR" => "$1 / $2 pos.",
+                "es-ES" => "$1 / $2 pos.",
+                _ => "Showing $1 / $2",
+            });
+            s = RxGainLossCount.Replace(s, lang switch
+            {
+                "zh-TW" => "獲利 $1 · 虧損 $2",
+                "ja-JP" => "益 $1 · 損 $2",
+                "ko-KR" => "수익 $1 · 손실 $2",
+                "de-DE" => "Gew. $1 · Verl. $2",
+                "fr-FR" => "Gag. $1 · Per. $2",
+                "es-ES" => "Gan. $1 · Pér. $2",
+                _ => "Win $1 · Loss $2",
+            });
+            s = RxUpDown.Replace(s, lang switch
+            {
+                "zh-TW" => "漲 $1 / 跌 $2",
+                "ja-JP" => "上 $1 / 下 $2",
+                "ko-KR" => "상승 $1 / 하락 $2",
+                _ => "Up $1 / Dn $2",
+            });
             s = RxNumGen.Replace(s, "Gen $1");
             s = RxWfFold.Replace(s, "WF Fold $1");
             s = RxFold.Replace(s, "Fold $1");
             s = RxFwdHorizon.Replace(s, "Fwd $1");
             s = RxCryptoTradfiPos.Replace(s, "($1 Crypto/$2 TradFi)");
             s = RxAnnualFund.Replace(s, "%/yr)");
-            s = RxNumDays.Replace(s, "$1d");
-            s = RxNumPts.Replace(s, "$1 pts");
-            s = RxNumBars.Replace(s, "$1 bars");
-            s = RxNumItems.Replace(s, "$1 items");
-            s = RxNumPos.Replace(s, "$1 fills");
-            s = RxNumStocks.Replace(s, "$1 shs");
-            s = RxNumEntries.Replace(s, "$1 entries");
+            s = RxNumDays.Replace(s, lang == "zh-TW" ? "$1天" : "$1d");
+            s = RxNumPts.Replace(s, lang == "zh-TW" ? "$1點" : "$1 pts");
+            s = RxNumBars.Replace(s, lang == "ja-JP" ? "$1 本" : (lang == "zh-TW" ? "$1 根" : "$1 bars"));
+            s = RxNumItems.Replace(s, lang == "ja-JP" ? "$1 件" : (lang == "ko-KR" ? "$1개" : (lang == "zh-TW" ? "$1 項" : "$1 items")));
+            s = RxNumPos.Replace(s, lang == "ja-JP" ? "$1 件" : (lang == "ko-KR" ? "$1건" : (lang == "zh-TW" ? "$1 筆" : "$1 pos")));
+            s = RxNumStocks.Replace(s, lang == "ja-JP" ? "$1 株" : (lang == "ko-KR" ? "$1주" : (lang == "zh-TW" ? "$1 股" : "$1 shs")));
+            s = RxNumEntries.Replace(s, lang == "ja-JP" ? "$1 件" : (lang == "zh-TW" ? "$1 條" : "$1 entries"));
             s = RxNumCycles.Replace(s, "$1 cycles");
             s = RxNumTasks.Replace(s, "$1 tasks");
             s = RxNumHoldings.Replace(s, "$1 pos");
             s = RxNumMarkets.Replace(s, "$1 mkts");
             s = RxNumSymbols.Replace(s, "$1 syms");
         }
+
+        if (ContainsCjk(s))
+            s = TranslateSegmentsCached(s, lang);
+
+        if (lang == "zh-TW" && pack != null)
+        {
+            if (ContainsCjk(s) && pack.CharMap != null)
+            {
+                var chars = s.ToCharArray();
+                for (int i = 0; i < chars.Length; i++)
+                    if (pack.CharMap.TryGetValue(chars[i], out var rep)) chars[i] = rep;
+                s = new string(chars);
+            }
+        }
         return s;
+    }
+
+    private static string TranslateSegmentsCached(string text, string lang)
+    {
+        string cacheKey = lang + "|" + text;
+        if (SegmentCache.TryGetValue(cacheKey, out var cached)) return cached;
+        string result = TranslateSegments(text, lang);
+        if (SegmentCache.Count > 8192) SegmentCache.Clear();
+        SegmentCache[cacheKey] = result;
+        return result;
+    }
+
+    /// <summary>按完整词典做最长匹配分段翻译，兼容拼接数字/代码的动态中文串；目标语言缺失词条时回退英文，绝不回吐中文残片。</summary>
+    private static string TranslateSegments(string text, string lang)
+    {
+        var (target, fallback, lengths) = GetSegmentDic(lang);
+        if (target == null && fallback == null) return text;
+        var sb = new System.Text.StringBuilder(text.Length + 16);
+        int i = 0;
+        while (i < text.Length)
+        {
+            string? targetVal = null;
+            int targetLen = 0;
+            string? fallbackVal = null;
+            int fallbackLen = 0;
+            foreach (int len in lengths)
+            {
+                if (len > text.Length - i) continue;
+                string sub = text.Substring(i, len);
+                if (targetLen == 0 && target != null && target.TryGetValue(sub, out var tv))
+                {
+                    targetVal = tv; targetLen = len;
+                }
+                if (fallbackLen == 0 && fallback != null && fallback.TryGetValue(sub, out var fv))
+                {
+                    fallbackVal = fv; fallbackLen = len;
+                }
+                if (targetLen > 0 && fallbackLen > 0) break;
+                if (targetLen >= len && len == lengths[^1]) break;
+            }
+            string? bestVal;
+            int bestLen;
+            if (targetLen > 0 && (targetLen + 1 >= fallbackLen || fallbackLen == 0))
+            {
+                bestVal = targetVal; bestLen = targetLen;
+            }
+            else if (fallbackLen > 0)
+            {
+                bestVal = fallbackVal; bestLen = fallbackLen;
+            }
+            else
+            {
+                bestVal = null; bestLen = 0;
+            }
+            if (bestLen > 0 && bestVal != null)
+            {
+                sb.Append(bestVal);
+                i += bestLen;
+            }
+            else
+            {
+                sb.Append(text[i]);
+                i++;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static (Dictionary<string, string>? Target, Dictionary<string, string>? Fallback, int[] Lengths) GetSegmentDic(string lang)
+    {
+        if (SegmentRuleData.TryGetValue(lang, out var set)) return (set.Target, set.Fallback, set.Lengths);
+        return BuildAndCacheSegmentDic(lang);
+    }
+
+    private sealed record SegmentRuleSet(Dictionary<string, string>? Target, Dictionary<string, string>? Fallback, int[] Lengths);
+    private static readonly ConcurrentDictionary<string, SegmentRuleSet> SegmentRuleData = new(StringComparer.OrdinalIgnoreCase);
+
+    private static (Dictionary<string, string>? Target, Dictionary<string, string>? Fallback, int[] Lengths) BuildAndCacheSegmentDic(string lang)
+    {
+        var target = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fallback = new Dictionary<string, string>(StringComparer.Ordinal);
+        var en = GetMergedExactDict();
+        if (lang == "en-US")
+        {
+            foreach (var kv in en)
+                if (kv.Key.Length >= 2 && kv.Key.Length <= 80) target[kv.Key] = kv.Value;
+            foreach (var (src, dst) in LocaleDictionary.ExtraPhrases)
+                if (src.Length >= 2 && src.Length <= 80) target.TryAdd(src, dst);
+            foreach (var (src, dst) in PhraseReplacements)
+                if (src.Length >= 2 && src.Length <= 80) target.TryAdd(src, dst);
+        }
+        else
+        {
+            var pack = GetPack(lang);
+            if (pack != null)
+            {
+                foreach (var kv in pack.Exact)
+                    if (kv.Key.Length >= 2 && kv.Key.Length <= 80) target[kv.Key] = kv.Value;
+                foreach (var (src, dst) in pack.Phrases)
+                    if (src.Length >= 2 && src.Length <= 80) target[src] = dst;
+            }
+            if (lang != "zh-TW")
+            {
+                foreach (var kv in en)
+                    if (kv.Key.Length >= 2 && kv.Key.Length <= 80 && !target.ContainsKey(kv.Key)) fallback[kv.Key] = kv.Value;
+                foreach (var (src, dst) in LocaleDictionary.ExtraPhrases)
+                    if (src.Length >= 2 && src.Length <= 80 && !target.ContainsKey(src) && !fallback.ContainsKey(src)) fallback[src] = dst;
+                foreach (var (src, dst) in PhraseReplacements)
+                    if (src.Length >= 2 && src.Length <= 80 && !target.ContainsKey(src) && !fallback.ContainsKey(src)) fallback[src] = dst;
+            }
+        }
+        var lens = target.Keys.Concat(fallback.Keys).Select(k => k.Length).Distinct().OrderByDescending(x => x).ToArray();
+        var set = new SegmentRuleSet(target, fallback, lens);
+        SegmentRuleData[lang] = set;
+        return (target, fallback, lens);
     }
 
     private static readonly Dictionary<string, string> ExactDict = new(StringComparer.Ordinal)
@@ -1296,6 +1828,6 @@ public static class LocaleService
         ("已熔断", "HALTED"),
         ("已紧急停止", "STOPPED"),
         (" 行 ", " rows "),
-        (" 线…", " K-Line..."),
+        ("K 线…", "K-Line..."),
     ];
 }

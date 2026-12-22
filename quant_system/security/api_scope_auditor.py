@@ -684,9 +684,14 @@ class OrderVelocityBreaker:
         *,
         now: float | None = None,
         venue: str | None = None,
+        side: str = "BUY",
     ) -> tuple[bool, str]:
-        """校验肥手指价格偏离度与 60 秒滑动窗口下单频率，超限即阻断或拉闸 KILL_SWITCH。"""
+        """校验肥手指价格偏离度与 60 秒滑动窗口下单频率，超限即阻断或拉闸 KILL_SWITCH。
+
+        保护性减仓/止损 SELL 豁免流速熔断与肥手指偏离拦截，绝不因暴跌连续止损拉闸自毁金库。
+        """
         clean_sym = str(symbol or "").strip().upper()
+        norm_side = str(side or "BUY").strip().upper()
         px = float(limit_price)
         ref = float(ref_mid_price)
         channel = str(venue or self.venue).strip().lower() or self.venue
@@ -696,6 +701,8 @@ class OrderVelocityBreaker:
             return False, "INVALID_LIMIT_PRICE"
         if not math.isfinite(ref) or ref <= 0.0:
             return False, "INVALID_REF_MID_PRICE"
+        if norm_side == "SELL":
+            return True, "OK"
 
         deviation_pct = abs(px - ref) / ref * 100.0
         if deviation_pct > self.max_deviation_pct:

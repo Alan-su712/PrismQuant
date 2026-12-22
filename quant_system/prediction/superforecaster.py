@@ -750,11 +750,28 @@ def evaluate_prediction_market(
     def _valid_clob_book(bk: dict[str, Any] | None) -> bool:
         if not isinstance(bk, dict):
             return False
-        bb = float(bk.get("best_bid") or 0.0)
-        ba = float(bk.get("best_ask") or 1.0)
-        if bb > 0.0 and ba < 1.0 and ba < bb - 0.005:
-            return False  # 拒绝异常倒挂交叉盘口
-        return bool((bk.get("bids") or []) or (bk.get("asks") or []))
+        bids = bk.get("bids") or []
+        asks = bk.get("asks") or []
+        if not bids and not asks:
+            return False
+
+        def _top_px(levels: list[Any], *, is_bid: bool) -> float:
+            vals: list[float] = []
+            for lv in levels:
+                raw = lv.get("price") if isinstance(lv, dict) else (lv[0] if isinstance(lv, (list, tuple)) and lv else None)
+                try:
+                    fv = float(raw)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(fv) and 0.0 < fv < 1.0:
+                    vals.append(fv)
+            return (max(vals) if is_bid else min(vals)) if vals else 0.0
+
+        bb = _top_px(bids, is_bid=True) if bids else float(bk.get("best_bid") or 0.0)
+        ba = _top_px(asks, is_bid=False) if asks else float(bk.get("best_ask") or 0.0)
+        if bb > 0.0 and ba > 0.0 and bb >= ba:
+            return False  # 拒绝锁盘与交叉盘口
+        return bool(bids or asks)
 
     if not _valid_clob_book(bk_yes):
         bk_yes = None

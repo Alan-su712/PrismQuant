@@ -8330,6 +8330,26 @@ html[data-theme="light"] #settingsDrawer .ah-plugin-card .pill-info {
   border-radius: var(--r-md);
   background: var(--sub-bg);
   border: 1px solid var(--border);
+  transition: border-color 0.16s ease, background-color 0.16s ease, opacity 0.16s ease;
+}
+.ros-saved-row.is-active {
+  border-color: var(--brand);
+  box-shadow: inset 3px 0 0 var(--brand), 0 0 0 1px var(--brand-bd);
+}
+.ros-saved-row.is-deleting {
+  opacity: 0.48;
+  pointer-events: none;
+}
+.ros-saved-active-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--brand);
+  background: var(--brand-bg);
+  border: 1px solid var(--brand-bd);
 }
 .ros-saved-main {
   min-width: 0;
@@ -8365,8 +8385,23 @@ html[data-theme="light"] #settingsDrawer .ah-plugin-card .pill-info {
 }
 .ros-saved-acts {
   display: flex;
-  gap: 5px;
+  gap: 6px;
   flex-shrink: 0;
+}
+.ros-saved-acts .ros-saved-load-btn {
+  background: var(--brand-bg);
+  border-color: var(--brand-bd);
+  color: var(--brand);
+}
+.ros-saved-acts .ros-saved-load-btn:hover:not(:disabled) {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+.ros-saved-acts .ros-saved-del-btn:hover:not(:disabled) {
+  background: var(--loss-bg);
+  border-color: var(--loss-bd);
+  color: var(--loss);
 }
 .ros-regime-cards {
   display: grid;
@@ -10952,7 +10987,12 @@ body::after {
 }
 .pq-loading-overlay.is-tall {
   justify-content: flex-start;
-  padding-top: 120px;
+  padding-top: 96px;
+  overflow: clip;
+}
+.pq-loading-overlay.is-tall .pq-loading-box {
+  position: sticky;
+  top: 38vh;
 }
 .pq-loading-box {
   display: flex;

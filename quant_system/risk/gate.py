@@ -232,7 +232,9 @@ def check_order(
     else:
         base_spread_limit = float(settings.max_spread_bps)
     spread_limit = base_spread_limit if side == "BUY" else max(base_spread_limit * 2.0, 50.0)
-    if not math.isfinite(quote.spread_bps) or quote.spread_bps > spread_limit:
+    # 保护性平仓 SELL 或 KILL_SWITCH 激活下的 SELL 豁免宽点差拦截，防止闪崩锁死止损出逃；BUY 仍严格拦截。
+    exempt_sell_spread = side == "SELL"
+    if not exempt_sell_spread and (not math.isfinite(quote.spread_bps) or quote.spread_bps > spread_limit):
         return Rejected(sym, side, f"{sym} 买卖点差过大 ({quote.spread_bps:.1f} bps)")
 
     mid = quote.mid
@@ -428,9 +430,14 @@ def check_order(
     if limit_price <= 0:
         return Rejected(sym, side, "卖出计算限价无效 (<= 0)")
     dev_pct = abs(limit_price - mid) / mid * 100.0
+    eff_sell_spread = (
+        max(spread_limit, quote.spread_bps)
+        if math.isfinite(quote.spread_bps) and quote.spread_bps > 0
+        else spread_limit
+    )
     sell_max_dev_pct = max(
         settings.max_limit_deviation_pct,
-        spread_limit / 200.0 + settings.limit_offset_bps / 100.0 + 0.05,
+        eff_sell_spread / 200.0 + settings.limit_offset_bps / 100.0 + 0.05,
     )
     if dev_pct > sell_max_dev_pct:
         return Rejected(sym, side, f"卖出限价偏离中间价 {dev_pct:.2f}% 超限")

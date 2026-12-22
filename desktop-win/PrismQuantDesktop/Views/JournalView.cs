@@ -227,10 +227,20 @@ public sealed class JournalView : UserControl, IWorkstationView
             if (hit) _jnlHydratedOnce = true;
         }
 
-        var tLed = _host.Api.GetAsync("/api/evidence/ledger", suppressAuthEvent: true);
-        var tSt = _host.Api.GetAsync("/api/status", suppressAuthEvent: true);
-        var tAudit = _host.Api.PostAsync("/api/security/audit-verify", new { check_network_clock = false }, suppressAuthEvent: true);
+        bool forceNet = !silent;
+        var tLed = _host.Api.GetSwrAsync("/api/evidence/ledger", TimeSpan.FromSeconds(30), forceNet, suppressAuthEvent: true);
+        var tSt = _host.Api.GetSwrAsync("/api/status", TimeSpan.FromSeconds(20), forceNet, suppressAuthEvent: true);
+        Task<ApiResult> tAudit;
+        if (!forceNet && DesktopCacheService.TryGetMemoryOnly("jnl_audit_v1", out var cAud, out _, TimeSpan.FromMinutes(3)))
+        {
+            tAudit = Task.FromResult(new ApiResult { Ok = true, StatusCode = 200, Data = cAud, FromCache = true });
+        }
+        else
+        {
+            tAudit = _host.Api.PostAsync("/api/security/audit-verify", new { check_network_clock = false }, suppressAuthEvent: true);
+        }
         await Task.WhenAll(tLed, tSt, tAudit);
+        if (tAudit.Result.Ok && !tAudit.Result.FromCache) DesktopCacheService.Set("jnl_audit_v1", tAudit.Result.Data);
 
         if (tLed.Result.Ok)
         {

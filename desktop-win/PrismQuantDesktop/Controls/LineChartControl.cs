@@ -56,6 +56,7 @@ public sealed class LineChartControl : Control
     private string _loadingText = "正在加载数据…";
     private readonly DispatcherTimer _spinTimer;
     private readonly Stopwatch _spinWatch = Stopwatch.StartNew();
+    private double _spinStartSec;
 
     private bool _isHovering;
     private Point _hoverPt;
@@ -78,12 +79,17 @@ public sealed class LineChartControl : Control
     {
         ClipToBounds = true;
         Cursor = new Cursor(StandardCursorType.Cross);
-        _spinTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, OnSpinTick);
+        _spinTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, OnSpinTick);
 
-        GlobalFontChanged += OnGlobalFontChanged;
-        DetachedFromVisualTree += (_, _) => _spinTimer.Stop();
+        DetachedFromVisualTree += (_, _) =>
+        {
+            GlobalFontChanged -= OnGlobalFontChanged;
+            _spinTimer.Stop();
+        };
         AttachedToVisualTree += (_, _) =>
         {
+            GlobalFontChanged -= OnGlobalFontChanged;
+            GlobalFontChanged += OnGlobalFontChanged;
             if (_loading) _spinTimer.Start();
             InvalidateVisual();
         };
@@ -91,8 +97,11 @@ public sealed class LineChartControl : Control
 
     private void OnSpinTick(object? sender, EventArgs e)
     {
-        if (_loading) InvalidateVisual();
-        else _spinTimer.Stop();
+        if (!_loading) { _spinTimer.Stop(); return; }
+        // 门禁：不可见 / 窗口失焦 / 最小化时不重绘并降到 300ms 休眠节拍；加载超过 90s 视为悬挂自动熄火
+        if (_spinWatch.Elapsed.TotalSeconds - _spinStartSec > 90) { _loading = false; _spinTimer.Stop(); InvalidateVisual(); return; }
+        if (!UiActivityGate.Pass(this, _spinTimer, 33)) return;
+        InvalidateVisual();
     }
 
     private void OnGlobalFontChanged() => Dispatcher.UIThread.Post(InvalidateVisual);
@@ -103,7 +112,7 @@ public sealed class LineChartControl : Control
     {
         _loading = loading;
         if (!string.IsNullOrWhiteSpace(text)) _loadingText = text;
-        if (_loading) _spinTimer.Start();
+        if (_loading) { _spinStartSec = _spinWatch.Elapsed.TotalSeconds; _spinTimer.Start(); }
         else _spinTimer.Stop();
         InvalidateVisual();
     }
@@ -187,10 +196,11 @@ public sealed class LineChartControl : Control
 
         public void Render(ImmediateDrawingContext context)
         {
+            if (s.Bounds.Width < 16 || s.Bounds.Height < 16) return;
             var leaseFeature = context.TryGetFeature<ISkiaSharpApiLeaseFeature>();
             if (leaseFeature == null) return;
             using var lease = leaseFeature.Lease();
-            DrawAll(lease.SkCanvas, s);
+            try { DrawAll(lease.SkCanvas, s); } catch { }
         }
     }
 
@@ -502,3 +512,7 @@ public sealed class LineChartControl : Control
         return $"{prefix}{num}{suffix}";
     }
 }
+
+
+
+

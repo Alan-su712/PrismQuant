@@ -9,14 +9,20 @@
 
 from __future__ import annotations
 
+import ast
+import copy
 import hashlib
 import json
+import math
+import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
-from quant_system.llm.provider_gateway import call_chat_completion
-from quant_system.runtime_config import load_runtime_config
+from quant_system.llm.provider_gateway import call_chat_completion, resolve_llm_runtime
+from quant_system.research_os.autopsy_synthesizer import canonical_ast_hash
+from quant_system.research_os.hmm_regime import canonicalize_market
+from quant_system.runtime_config import LLM_PROVIDER_PRESETS, UserRuntimeConfig, load_runtime_config
 
 _SYSTEM_PROMPT = """你是一位冷酷无情的量化「红队审讯官」（Red-Team Quant Interrogator）兼脏活累活副驾驶（绝不充当网格调参机器，更严禁喊单）。
 你会收到一份由纯数学量化系统计算出的真实科研诊断快照（JSON），包含：
@@ -56,30 +62,72 @@ _SYSTEM_PROMPT = """你是一位冷酷无情的量化「红队审讯官」（Red
 }
 """
 
-_FACTOR_MINING_SYSTEM_PROMPT = """你是一位机构级量化 Alpha 因子研发科学家（只输出严格合法 JSON，绝不输出 Markdown 解释）。
-你的任务是：基于当前市场、周期、HMM 体制和历史已淘汰因子的缺陷，提出 2~3 条具有清晰经济学逻辑（非过拟合）、与现有精英因子低相关的新候选 AST 公式，供下游纯数学 PSI 漂移 + 相关性去重 + 80% 样本内验毒引擎冷酷检验。
+_CRYPTO_ONLY_MINING_FIELDS: frozenset[str] = frozenset({
+    "funding_pressure",
+    "funding_carry_ir",
+    "oi_change_z",
+    "oi_price_div",
+    "funding_rate",
+    "oi",
+    "oi_change",
+    "taker_ls_ratio",
+    "taker_ls_z",
+})
 
-严格允许使用的 AST 白名单算子：
-- 时序算子：ts_zscore(x, w), ts_ema(x, w), ts_mean(x, w), ts_std(x, w), ts_ret(x, w), ts_delta(x, w), ts_rank(x, w), ts_recency(x, w)
-- 数学算子：s_log1p(x), clip(x, lo, hi), winsorize(x, k), abs(x) 以及 + - * /
-严格允许使用的特征字段（禁止编造字段名）：
-- close, volume, rv_14, ret_1, vwap_dist, kaufman_er, rsi, orderflow_imbalance, buy_ratio, trade_count, amihud_illiq, np_entropy, funding_pressure, oi_change_z
-（注：美股 tradfi 市场严禁使用 funding_pressure 与 oi_change_z）
+_COMMON_MINING_FIELDS_STR = (
+    "close, open, high, low, volume, rv_14, ret_1, ret_5, vwap_dist, kaufman_er, "
+    "orderflow_imbalance, buy_ratio, trade_count, amihud_illiq, np_entropy, "
+    "mkt_ret, resid_ret_20, amihud_shock"
+)
+_CRYPTO_EXTRA_FIELDS_STR = "funding_pressure, funding_carry_ir, oi_change_z, oi_price_div"
 
-必须严格返回合法 JSON 对象：
-{
-  "candidates": [
-    {
-      "id": "llm_alpha_short_slug",
-      "name_cn": "简短中文因子名（≤14字）",
-      "name_en": "Short English Factor Name",
-      "formula": "合法单行 AST 表达式",
-      "rationale_cn": "一句话经济学逻辑（≤32字）",
-      "rationale_en": "One-sentence economic rationale"
-    }
-  ]
-}
-"""
+
+def _build_factor_mining_system_prompt(*, is_tradfi: bool) -> str:
+    """按资产域严格隔离构造因子挖掘系统提示词：美股域严禁出现加密衍生品字段名。"""
+    if is_tradfi:
+        fields_section = (
+            f"- 通用与跨模态特征字段（仅限以下字段，严禁编造）：{_COMMON_MINING_FIELDS_STR}\n"
+            "- 市场域硬约束：当前为美股/传统金融（TradFi）市场，严禁使用任何加密货币衍生品、永续资金费率或持仓量相关字段。"
+        )
+    else:
+        fields_section = (
+            f"- 通用与跨模态特征字段：{_COMMON_MINING_FIELDS_STR}\n"
+            f"- 加密衍生品跨模态专属字段：{_CRYPTO_EXTRA_FIELDS_STR}"
+        )
+    return (
+        "你是一位机构级量化 Alpha 因子研发科学家（只输出严格合法 JSON，绝不输出 Markdown 解释）。\n"
+        "你的任务是：基于当前市场、周期、HMM 体制、法医尸检死因摘要（autopsy_reports）以及历史淘汰缺陷，"
+        "提出 2~3 条具有清晰经济学逻辑（非窗口微调过拟合）、与现有精英因子（elite_formulas）正交回避、"
+        "且绝不克隆墓地（graveyard_hashes）同构拓扑的新候选 2D 面板 AST 公式。\n\n"
+        "严格允许使用的 AST 白名单算子：\n"
+        "- 横截面算子：cs_rank(x), cs_zscore(x), cs_demean(x), cs_winsorize(x), cs_neutralize(x, risk)\n"
+        "- 时序算子：ts_zscore(x, w), ts_ema(x, w), ts_mean(x, w), ts_std(x, w), ts_ret(x, w), "
+        "ts_delta(x, w), ts_rank(x, w), ts_recency(x, w), ts_concentration(x, w), ts_corr(x, y, w), "
+        "ts_slope(x, w), delay(x, d), kaufman_er(x, w), rsi(x, w)\n"
+        "- 数学算子：s_log1p(x), log(x), clip(x, lo, hi), winsorize(x, k), abs(x), sign(x) 以及 + - * /\n"
+        "严格允许使用的特征字段（禁止编造字段名）：\n"
+        f"{fields_section}\n\n"
+        "红队硬约束：\n"
+        "1. 禁止仅通过微调均线或滚动窗口数字（如把 18 改为 22）来克隆墓地或历史已淘汰拓扑；\n"
+        "2. 必须主动回避与 elite_formulas 高度共线的结构，优先组合横截面算子与跨模态相对特征（如 resid_ret_20, amihud_shock）；\n"
+        "3. 针对 autopsy_reports 中标注 FRICTION_KILLED / REGIME_INVERTED / TAIL_CROWDED 的教训，显式控制换手、体制门控或波动阻尼。\n\n"
+        "必须严格返回合法 JSON 对象：\n"
+        "{\n"
+        '  "candidates": [\n'
+        "    {\n"
+        '      "id": "llm_alpha_short_slug",\n'
+        '      "name_cn": "简短中文因子名（≤14字）",\n'
+        '      "name_en": "Short English Factor Name",\n'
+        '      "formula": "合法单行 2D 面板 AST 表达式",\n'
+        '      "rationale_cn": "一句话经济学逻辑（≤32字）",\n'
+        '      "rationale_en": "One-sentence economic rationale"\n'
+        "    }\n"
+        "  ]\n"
+        "}\n"
+    )
+
+
+_FACTOR_MINING_SYSTEM_PROMPT = _build_factor_mining_system_prompt(is_tradfi=False)
 
 
 def sanitize_llm_experiment_directive(raw: Any) -> dict[str, Any] | None:
@@ -143,6 +191,542 @@ def sanitize_llm_experiment_directive(raw: Any) -> dict[str, Any] | None:
     }
 
 
+def _extract_formula_identifiers(formula: str) -> set[str]:
+    """解析 AST 提取表达式中引用的全部标识符（小写），用于美股域加密字段精准拦截。"""
+    tree = ast.parse(formula, mode="eval")
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id.strip().lower())
+    return names
+
+
+def _is_local_url(url: str) -> bool:
+    low = str(url or "").strip().lower()
+    return any(host in low for host in ("127.0.0.1", "localhost", "0.0.0.0", "::1"))
+
+
+def _infer_provider_from_url(base_url: str, fallback: str = "custom") -> str:
+    low = str(base_url or "").strip().lower()
+    if not low:
+        return fallback
+    if "api.deepseek.com" in low:
+        return "deepseek"
+    if "api.openai.com" in low:
+        return "openai"
+    if "openrouter.ai" in low:
+        return "openrouter"
+    if "generativelanguage.googleapis.com" in low:
+        return "gemini"
+    if "dashscope.aliyuncs.com" in low:
+        return "qwen"
+    if "siliconflow" in low:
+        return "siliconflow"
+    if ":11434" in low or "ollama" in low:
+        return "ollama"
+    return fallback
+
+
+def _read_raw_runtime_config_dict(runtime_config_path: Path | None) -> dict[str, Any]:
+    if runtime_config_path is None:
+        return {}
+    try:
+        p = Path(runtime_config_path)
+        if not p.is_file():
+            return {}
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        return raw if isinstance(raw, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _clone_runtime_cfg(
+    cfg: UserRuntimeConfig,
+    *,
+    provider: str,
+    model: str = "",
+    base_url: str = "",
+) -> UserRuntimeConfig:
+    cloned = copy.copy(cfg)
+    prov = str(provider or "custom").strip().lower()
+    if prov not in LLM_PROVIDER_PRESETS:
+        prov = "custom"
+    cloned.llm_provider = prov
+    preset = LLM_PROVIDER_PRESETS[prov]
+    cloned.llm_model = str(model or preset.get("default_model") or "").strip()[:128]
+    cloned.llm_base_url = str(base_url or "").strip()
+    return cloned
+
+
+def _resolve_research_llm_routes(
+    cfg: UserRuntimeConfig,
+    *,
+    runtime_config_path: Path | None,
+    secrets_path: Path | None,
+    eff_timeout: float,
+    http_post: Any,
+) -> list[dict[str, Any]]:
+    """构建配置化大小脑双轨路由链：高阶大脑（Heavy） -> 主配置 -> 本地 Ollama 小脑。"""
+    raw_json = _read_raw_runtime_config_dict(runtime_config_path)
+    plug = cfg.plugin_overrides if isinstance(getattr(cfg, "plugin_overrides", None), Mapping) else {}
+
+    def _pick_opt(key: str, env_key: str) -> Any:
+        val = getattr(cfg, key, None)
+        if val not in (None, ""):
+            return val
+        if key in plug and plug[key] not in (None, ""):
+            return plug[key]
+        if key in raw_json and raw_json[key] not in (None, ""):
+            return raw_json[key]
+        env_v = os.environ.get(env_key)
+        if env_v not in (None, ""):
+            return env_v
+        return None
+
+    heavy_enabled_raw = _pick_opt("research_heavy_llm_enabled", "PRISMQUANT_RESEARCH_HEAVY_LLM_ENABLED")
+    heavy_enabled = True if heavy_enabled_raw is None else (
+        str(heavy_enabled_raw).strip().lower() not in {"0", "false", "no", "off"}
+    )
+    heavy_url = str(_pick_opt("research_heavy_llm_base_url", "PRISMQUANT_RESEARCH_HEAVY_LLM_BASE_URL") or "").strip()
+    heavy_model = str(_pick_opt("research_heavy_llm_model", "PRISMQUANT_RESEARCH_HEAVY_LLM_MODEL") or "").strip()
+    heavy_provider = str(
+        _pick_opt("research_heavy_llm_provider", "PRISMQUANT_RESEARCH_HEAVY_LLM_PROVIDER") or ""
+    ).strip().lower()
+    heavy_budget_exhausted = bool(getattr(cfg, "research_heavy_llm_budget_exhausted", False)) or bool(
+        raw_json.get("research_heavy_llm_budget_exhausted", False)
+    )
+    cost_cap = float(getattr(cfg, "llm_cost_cap_usd", 10.0) or 0.0)
+    heavy_within_budget = (cost_cap > 0.0) and (not heavy_budget_exhausted)
+
+    routes: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str]] = set()
+
+    def _append_route(tier: str, route_cfg: UserRuntimeConfig, timeout_s: float) -> None:
+        prov = str(route_cfg.llm_provider or "").strip().lower()
+        url = route_cfg.resolved_llm_base_url()
+        model = route_cfg.resolved_llm_model()
+        sig = (prov, url, model)
+        if not url or not model or sig in seen_keys:
+            return
+        # 无 mock http_post 时提前做零开销密钥就绪检查，避免无 Key 云端路由无谓抛错
+        if http_post is None and prov != "ollama":
+            try:
+                rt = resolve_llm_runtime(cfg=route_cfg, secrets_path=secrets_path)
+                if not rt.get("ready"):
+                    return
+            except Exception:  # noqa: BLE001
+                return
+        seen_keys.add(sig)
+        routes.append({
+            "tier": tier,
+            "cfg": route_cfg,
+            "timeout": float(timeout_s),
+            "provider": prov,
+            "model": model,
+            "url": url,
+        })
+
+    # 1) 显式配置的独立高阶大脑（research_heavy_llm_base_url / research_heavy_llm_model）优先路由
+    if heavy_enabled and heavy_within_budget and (heavy_url or heavy_model):
+        inferred_prov = heavy_provider or _infer_provider_from_url(
+            heavy_url,
+            fallback=(cfg.llm_provider if cfg.llm_provider != "ollama" else "custom"),
+        )
+        heavy_cfg = _clone_runtime_cfg(
+            cfg,
+            provider=inferred_prov,
+            model=heavy_model or (cfg.resolved_llm_model() if inferred_prov == cfg.llm_provider else ""),
+            base_url=heavy_url,
+        )
+        _append_route("heavy_brain", heavy_cfg, eff_timeout)
+
+    # 2) 当前主配置路由（非本地云端旗舰 API 归类 heavy_brain，本地归类 local_ollama）
+    if getattr(cfg, "llm_enabled", True):
+        primary_url = cfg.resolved_llm_base_url()
+        primary_is_cloud = (cfg.llm_provider != "ollama") and (not _is_local_url(primary_url))
+        if (not primary_is_cloud) or heavy_within_budget:
+            primary_tier = "heavy_brain" if primary_is_cloud else "local_ollama"
+            _append_route(primary_tier, cfg, eff_timeout)
+
+    # 3) 本地 Ollama 小脑无感兜底（当重脑离线/无 Key/超时时自动承接）
+    ollama_cfg = _clone_runtime_cfg(cfg, provider="ollama", model="", base_url="")
+    # 离线兜底场景收紧超时，避免本机未启动 Ollama 时阻塞主链路
+    ollama_timeout = eff_timeout if http_post is not None else min(eff_timeout, 2.5)
+    _append_route("local_ollama", ollama_cfg, ollama_timeout)
+
+    return routes
+
+
+def _build_panel_probe_context(*, market: str, interval: str, is_tradfi: bool) -> dict[str, Any]:
+    """构造确定性 (48, 6) 2D 面板预检探针（含两段真实停牌掩码、跨模态与按域隔离特征）。"""
+    import numpy as np
+
+    rng = np.random.default_rng(202604)
+    t_len, n_assets = 48, 6
+    symbols = (
+        ["AAPL", "MSFT", "NVDA", "AMZN", "META", "GOOGL"]
+        if is_tradfi
+        else ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "AVAXUSDT", "LINKUSDT"]
+    )
+    timestamps = [1_700_000_000 + i * 3600 for i in range(t_len)]
+
+    listed_mask = np.ones((t_len, n_assets), dtype=bool)
+    tradable_mask = np.ones((t_len, n_assets), dtype=bool)
+    # 注入两段真实停牌/零成交量缺口（任意时刻仍保留 >=5 个可交易资产，用于实测停牌隔离）
+    tradable_mask[10:14, 1] = False
+    tradable_mask[28:32, 4] = False
+
+    mkt_shock = rng.normal(0.0, 0.008, size=(t_len, 1))
+    betas = np.array([0.85, 1.05, 1.35, 0.95, 1.20, 0.90], dtype=np.float64)[None, :]
+    idio = rng.normal(0.0, 0.011, size=(t_len, n_assets))
+    step_log_ret = mkt_shock * betas + idio
+    step_log_ret[0, :] = 0.0
+
+    # 停牌期价格因果前向沿用最后真实收盘价（严禁 bfill），微结构/交易字段置 NaN
+    close = np.zeros((t_len, n_assets), dtype=np.float64)
+    base_px = np.array([100.0, 140.0, 80.0, 120.0, 65.0, 180.0], dtype=np.float64)
+    close[0] = base_px
+    for t in range(1, t_len):
+        for j in range(n_assets):
+            if tradable_mask[t, j]:
+                close[t, j] = close[t - 1, j] * math.exp(float(step_log_ret[t, j]))
+            else:
+                close[t, j] = close[t - 1, j]
+
+    open_px = close * np.exp(rng.normal(0.0, 0.003, size=(t_len, n_assets)))
+    high_px = np.maximum(open_px, close) * (1.0 + rng.uniform(0.001, 0.009, size=(t_len, n_assets)))
+    low_px = np.minimum(open_px, close) * (1.0 - rng.uniform(0.001, 0.009, size=(t_len, n_assets)))
+    open_px[~tradable_mask] = close[~tradable_mask]
+    high_px[~tradable_mask] = close[~tradable_mask]
+    low_px[~tradable_mask] = close[~tradable_mask]
+
+    volume = rng.uniform(500.0, 5000.0, size=(t_len, n_assets))
+    volume[~tradable_mask] = 0.0
+
+    ret_1 = np.zeros((t_len, n_assets), dtype=np.float64)
+    ret_1[1:] = (close[1:] - close[:-1]) / np.maximum(close[:-1], 1e-6)
+    ret_5 = np.full((t_len, n_assets), np.nan, dtype=np.float64)
+    ret_5[5:] = (close[5:] - close[:-5]) / np.maximum(close[:-5], 1e-6)
+
+    rv_14 = rng.uniform(0.005, 0.028, size=(t_len, n_assets))
+    vwap_dist = rng.normal(0.0, 0.012, size=(t_len, n_assets))
+    kaufman_er = rng.uniform(0.12, 0.88, size=(t_len, n_assets))
+    rsi_arr = rng.uniform(25.0, 75.0, size=(t_len, n_assets))
+    ofi = rng.normal(0.0, 0.35, size=(t_len, n_assets))
+    buy_ratio = rng.uniform(0.35, 0.65, size=(t_len, n_assets))
+    trade_count = rng.uniform(50.0, 900.0, size=(t_len, n_assets))
+    amihud_illiq = rng.uniform(0.01, 0.50, size=(t_len, n_assets))
+    np_entropy = rng.uniform(0.20, 1.45, size=(t_len, n_assets))
+    parkinson_vol = rng.uniform(0.004, 0.025, size=(t_len, n_assets))
+
+    # 严格因果跨模态特征：当期 tradable 等权 mkt_ret、残差收益 resid_ret_20 与流动性冲击 amihud_shock
+    mkt_ret_1d = np.zeros(t_len, dtype=np.float64)
+    for t in range(t_len):
+        vt = tradable_mask[t] & np.isfinite(ret_1[t])
+        mkt_ret_1d[t] = float(np.mean(ret_1[t, vt])) if np.any(vt) else 0.0
+    mkt_ret = np.repeat(mkt_ret_1d[:, None], n_assets, axis=1)
+    resid_ret_20 = ret_1 - mkt_ret * betas
+    amihud_shock = rng.uniform(0.4, 2.6, size=(t_len, n_assets))
+
+    fields: dict[str, np.ndarray] = {
+        "close": close,
+        "open": open_px,
+        "high": high_px,
+        "low": low_px,
+        "volume": volume,
+        "ret_1": ret_1,
+        "ret_5": ret_5,
+        "rv_14": rv_14,
+        "vwap_dist": vwap_dist,
+        "kaufman_er": kaufman_er,
+        "rsi": rsi_arr,
+        "orderflow_imbalance": ofi,
+        "buy_ratio": buy_ratio,
+        "trade_count": trade_count,
+        "amihud_illiq": amihud_illiq,
+        "np_entropy": np_entropy,
+        "parkinson_vol": parkinson_vol,
+        "mkt_ret": mkt_ret,
+        "resid_ret_20": resid_ret_20,
+        "amihud_shock": amihud_shock,
+    }
+
+    if not is_tradfi:
+        fields["funding_pressure"] = rng.normal(0.0, 1.0, size=(t_len, n_assets))
+        fields["funding_carry_ir"] = rng.normal(0.0, 0.8, size=(t_len, n_assets))
+        fields["oi_change_z"] = rng.normal(0.0, 1.0, size=(t_len, n_assets))
+        fields["oi_price_div"] = rng.normal(0.0, 1.0, size=(t_len, n_assets))
+
+    # 停牌位置屏蔽微观结构/跨模态/衍生品字段为 NaN（与真实 PanelFeatureBundle 契约一致）
+    tradable_only = {
+        "orderflow_imbalance",
+        "buy_ratio",
+        "trade_count",
+        "amihud_illiq",
+        "resid_ret_20",
+        "amihud_shock",
+        "funding_pressure",
+        "funding_carry_ir",
+        "oi_change_z",
+        "oi_price_div",
+    }
+    for fn in tradable_only:
+        if fn in fields:
+            fields[fn][~tradable_mask] = np.nan
+
+    bundle_obj: Any = None
+    try:
+        from quant_system.research_os.panel_alpha_algebra import PanelFeatureBundle
+
+        bundle_obj = PanelFeatureBundle(
+            symbols=symbols,
+            timestamps=timestamps,
+            fields=fields,
+            listed_mask=listed_mask,
+            tradable_mask=tradable_mask,
+            active_mask=tradable_mask.copy(),
+            market="tradfi" if is_tradfi else "crypto",
+            interval=str(interval or "1h"),
+        )
+    except Exception:  # noqa: BLE001
+        bundle_obj = None
+
+    return {
+        "shape": (t_len, n_assets),
+        "symbols": symbols,
+        "timestamps": timestamps,
+        "fields": fields,
+        "listed_mask": listed_mask,
+        "tradable_mask": tradable_mask,
+        "bundle": bundle_obj,
+        "market": "tradfi" if is_tradfi else "crypto",
+    }
+
+
+def _eval_panel_formula_safe(
+    formula: str,
+    fields: Mapping[str, Any],
+    tradable_mask: Any,
+) -> Any:
+    """安全调用 2D 面板求值器；若 `compile_and_eval_panel_factor` 尚未就绪则退化为列级 2D 求值。"""
+    import numpy as np
+
+    try:
+        from quant_system.research_os.factor_lab import compile_and_eval_panel_factor
+
+        return compile_and_eval_panel_factor(formula, fields, tradable_mask=tradable_mask)
+    except ImportError:
+        from quant_system.research_os.factor_lab import compile_and_eval_factor
+
+        sample = next(iter(fields.values()))
+        t_len, n_assets = sample.shape
+        out = np.full((t_len, n_assets), np.nan, dtype=np.float64)
+        for j in range(n_assets):
+            col_fields = {k: v[:, j] for k, v in fields.items()}
+            out[:, j] = compile_and_eval_factor(formula, col_fields)
+        out[~np.asarray(tradable_mask, dtype=bool)] = np.nan
+        return out
+
+
+def _check_prefix_invariance_safe(
+    formula: str,
+    probe_ctx: Mapping[str, Any],
+    *,
+    check_points: tuple[int, ...] = (20, 36),
+    atol: float = 1e-12,
+) -> bool:
+    """优先调用 `panel_alpha_algebra.verify_formula_prefix_invariance` 校验严格前缀因果不变性。"""
+    import numpy as np
+
+    bundle = probe_ctx.get("bundle")
+    if bundle is not None:
+        try:
+            from quant_system.research_os.factor_lab import compile_and_eval_panel_factor as _panel_fn  # noqa: F401
+            from quant_system.research_os.panel_alpha_algebra import verify_formula_prefix_invariance
+
+            res = verify_formula_prefix_invariance(formula, bundle, check_points=check_points, atol=atol)
+            return bool(res.get("passed", res.get("prefix_invariant", False)))
+        except ImportError:
+            pass
+
+    # 若 panel 引擎尚未导入完成，内置同口径前缀篡改校验（1e7 / 1e-7 / NaN）绝不放行前视泄漏
+    fields = probe_ctx["fields"]
+    tmask = probe_ctx["tradable_mask"]
+    base_out = _eval_panel_formula_safe(formula, fields, tmask)
+    for cp in check_points:
+        if cp < 1 or cp >= base_out.shape[0] - 1:
+            continue
+        prefix_base = base_out[: cp + 1]
+        for fill_val in (1e7, 1e-7, math.nan):
+            mut_fields = {}
+            for k, mat in fields.items():
+                copied = np.asarray(mat, dtype=np.float64).copy()
+                copied[cp + 1 :, :] = fill_val
+                mut_fields[k] = copied
+            mut_out = _eval_panel_formula_safe(formula, mut_fields, tmask)
+            if not bool(np.allclose(prefix_base, mut_out[: cp + 1], rtol=0.0, atol=atol, equal_nan=True)):
+                return False
+    return True
+
+
+def _validate_candidate_on_2d_probe(
+    formula: str,
+    *,
+    probe_ctx: Mapping[str, Any],
+    is_tradfi: bool,
+    existing_set: set[str],
+    graveyard_hash_set: set[str],
+    seen_hashes: set[str],
+) -> tuple[bool, str, str]:
+    """在 (48, 6) 2D 面板探针上执行全套当场闸口：AST 安全 + 市场隔离 + 墓地拦截 + 有限方差 + 前缀因果不变性。"""
+    import numpy as np
+
+    clean = str(formula or "").strip()
+    if not clean or len(clean) > 240 or clean in existing_set:
+        return False, "", "empty_too_long_or_duplicate"
+
+    try:
+        idents = _extract_formula_identifiers(clean)
+    except SyntaxError:
+        return False, "", "syntax_error"
+
+    if is_tradfi and (idents & _CRYPTO_ONLY_MINING_FIELDS):
+        return False, "", "tradfi_crypto_field_forbidden"
+
+    canon_hash = canonical_ast_hash(clean)
+    if canon_hash in graveyard_hash_set or canon_hash in seen_hashes:
+        return False, canon_hash, "graveyard_or_isomorphic_clone"
+
+    try:
+        mat = np.asarray(
+            _eval_panel_formula_safe(clean, probe_ctx["fields"], probe_ctx["tradable_mask"]),
+            dtype=np.float64,
+        )
+    except Exception:  # noqa: BLE001
+        return False, canon_hash, "ast_or_eval_error"
+
+    expected_shape = probe_ctx["shape"]
+    if mat.shape != expected_shape:
+        return False, canon_hash, "invalid_panel_shape"
+    if bool(np.any(np.isinf(mat))):
+        return False, canon_hash, "non_finite_inf"
+
+    tmask = np.asarray(probe_ctx["tradable_mask"], dtype=bool)
+    tradable_vals = mat[tmask]
+    fin_vals = tradable_vals[np.isfinite(tradable_vals)]
+    if fin_vals.size < 18 or float(np.std(fin_vals)) <= 1e-12:
+        return False, canon_hash, "degenerate_or_insufficient_finite"
+
+    try:
+        causal_ok = _check_prefix_invariance_safe(clean, probe_ctx, check_points=(20, 36), atol=1e-12)
+    except Exception:  # noqa: BLE001
+        return False, canon_hash, "causal_check_error"
+    if not causal_ok:
+        return False, canon_hash, "prefix_invariance_failed"
+
+    return True, canon_hash, "ok"
+
+
+def _deterministic_factor_blueprints(*, is_tradfi: bool, current_regime: str) -> list[dict[str, Any]]:
+    """离线/无 Key/超时时的确定性经济学候选因子模板库（严格按资产域与体制排序）。"""
+    reg = str(current_regime or "range").strip().lower()
+    is_range = any(k in reg for k in ("range", "chop", "high_vol"))
+
+    common_trend = [
+        {
+            "id": "tpl_resid_vol_mom",
+            "name_cn": "特质残差风险调节动量",
+            "name_en": "Idiosyncratic Residual Vol-Mom",
+            "formula": "cs_zscore(ts_ema(resid_ret_20, 12) / (rv_14 + 0.001))",
+            "rationale_cn": "剥离大盘共同 Beta 后用波动率标准化慢速特质趋势，降低系统性拥挤回撤。",
+            "rationale_en": "Vol-normalized slow idiosyncratic momentum after stripping market beta.",
+            "origin": "deterministic_template",
+        },
+        {
+            "id": "tpl_ofi_steady_flow",
+            "name_cn": "持续型订单流截面动量",
+            "name_en": "Steady Order-Flow CS Momentum",
+            "formula": "cs_zscore(ts_ema(orderflow_imbalance, 8) * (1.0 - ts_concentration(volume, 6)))",
+            "rationale_cn": "用成交集中度过滤单根脉冲假突破，仅奖励持续平滑推进的主动买压。",
+            "rationale_en": "Rewards smooth order-flow imbalance while filtering single-bar volume spikes.",
+            "origin": "deterministic_template",
+        },
+    ]
+    common_defensive = [
+        {
+            "id": "tpl_vwap_range_revert",
+            "name_cn": "震荡态 VWAP 截面回归",
+            "name_en": "Range-Gated VWAP CS Reversion",
+            "formula": "-cs_zscore(ts_ema(vwap_dist, 6)) * (1.0 - kaufman_er(close, 16))",
+            "rationale_cn": "使用因果效率比门控，在低效率震荡阶段做均价偏离横截面均值回归。",
+            "rationale_en": "Applies causal Kaufman ER gating to harvest VWAP reversion in range regimes.",
+            "origin": "deterministic_template",
+        },
+        {
+            "id": "tpl_amihud_shock_rev",
+            "name_cn": "波动中性化流动性冲击反转",
+            "name_en": "Vol-Neutral Amihud Shock Reversal",
+            "formula": "cs_neutralize(-cs_rank(amihud_shock) * cs_zscore(ret_5), rv_14)",
+            "rationale_cn": "捕捉短期非流动性飙升引发的过度冲击错杀，并对实现波动率做横截面中性化。",
+            "rationale_en": "Captures short-term illiquidity shock overreaction neutralized against volatility.",
+            "origin": "deterministic_template",
+        },
+        {
+            "id": "tpl_entropy_recency_cs",
+            "name_cn": "低熵压缩量能近期度截面",
+            "name_en": "Low-Entropy Volume Recency CS",
+            "formula": "cs_zscore(-ts_zscore(np_entropy, 20) * (ts_recency(volume, 5) - 2.0))",
+            "rationale_cn": "在收益分布熵压缩蓄势后捕捉资金重心向近期前移的横截面启动。",
+            "rationale_en": "Detects cross-sectional ignition when volume recency rises out of low entropy.",
+            "origin": "deterministic_template",
+        },
+    ]
+    crypto_extra = [
+        {
+            "id": "tpl_funding_carry_slow",
+            "name_cn": "慢周期资金费率套息拥挤反转",
+            "name_en": "Slow Funding Carry Crowding Reversal",
+            "formula": "cs_zscore(-ts_ema(funding_carry_ir, 12))",
+            "rationale_cn": "平滑资金费率风险调整套息拥挤度，回避过度正费率透支并获取低换手顺风。",
+            "rationale_en": "Fades crowded positive funding carry smoothly with low-turnover carry tailwind.",
+            "origin": "deterministic_template",
+        },
+        {
+            "id": "tpl_oi_div_vol_neutral",
+            "name_cn": "波动中性化 OI 杠杆背离",
+            "name_en": "Vol-Neutral OI-Price Divergence",
+            "formula": "cs_neutralize(cs_zscore(ts_ema(oi_price_div, 10)), rv_14)",
+            "rationale_cn": "识别健康趋势与滞涨堆杠杆背离，并通过波动率中性化控制高波尾部暴露。",
+            "rationale_en": "Separates healthy trends from crowded leverage buildup, neutralized by rv_14.",
+            "origin": "deterministic_template",
+        },
+    ]
+
+    if is_range:
+        ordered = list(common_defensive) + ([] if is_tradfi else list(crypto_extra)) + list(common_trend)
+    else:
+        ordered = list(common_trend) + ([] if is_tradfi else list(crypto_extra)) + list(common_defensive)
+    return ordered
+
+
+def _compact_autopsy_reports_for_prompt(autopsy_reports: Sequence[Mapping[str, Any]] | None) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for rep in (autopsy_reports or [])[:8]:
+        if not isinstance(rep, Mapping):
+            continue
+        out.append({
+            "formula": str(rep.get("formula") or "")[:140],
+            "cause": str(rep.get("cause") or ""),
+            "canonical_hash": str(rep.get("canonical_hash") or ""),
+            "gross_hac_t": rep.get("gross_hac_t"),
+            "ar1": rep.get("ar1"),
+            "net_sharpe_is": rep.get("net_sharpe_is"),
+            "dominant_regime": rep.get("dominant_regime"),
+            "summary_cn": str(rep.get("summary_cn") or "")[:140],
+        })
+    return out
+
+
 def propose_llm_factor_blueprints(
     *,
     market: str,
@@ -156,127 +740,173 @@ def propose_llm_factor_blueprints(
     use_llm: bool = True,
     http_post: Any = None,
     llm_timeout_seconds: float | None = None,
+    autopsy_reports: list[dict[str, Any]] | None = None,
+    elite_formulas: list[str] | None = None,
+    graveyard_hashes: set[str] | list[str] | None = None,
 ) -> dict[str, Any]:
-    """真正调用已配置 LLM 提出 2~3 条新 AST 因子蓝图，并立即执行 AST 安全白名单与数值健壮性预检。"""
+    """调用大小脑双轨 LLM（重脑优先 -> 本地 Ollama -> 确定性模板）提出新 AST 因子蓝图，并执行 (48, 6) 2D 面板严格预检。"""
     if not use_llm:
         return {"ok": False, "mode": "disabled", "blueprints": [], "rejected": 0}
 
-    import numpy as np
-
-    from quant_system.research_os.factor_lab import compile_and_eval_factor
-
     t0 = time.perf_counter()
-    try:
-        cfg = load_runtime_config(runtime_config_path) if runtime_config_path else load_runtime_config()
-        eff_timeout = (
-            float(llm_timeout_seconds)
-            if llm_timeout_seconds is not None and float(llm_timeout_seconds) > 0
-            else min(float(getattr(cfg, "llm_timeout_seconds", 18.0) or 18.0), 18.0)
-        )
-        is_tradfi = str(market or "").lower().startswith("tradfi")
-        ctx_payload = {
-            "market": market,
-            "interval": interval,
-            "current_hmm_regime": current_regime,
-            "forbid_crypto_deriv_fields": is_tradfi,
-            "existing_formulas": [str(f) for f in (existing_formulas or [])[:12]],
-            "recent_pruned_or_weak": (pruned_summary or [])[:6],
-            "target_count": max(1, min(4, int(max_candidates))),
-        }
-        user_prompt = "请基于以下研究上下文生成新的经济学假设 AST 因子公式（JSON）：\n" + json.dumps(ctx_payload, ensure_ascii=False)
-        res = call_chat_completion(
-            messages=[
-                {"role": "system", "content": _FACTOR_MINING_SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            cfg=cfg,
-            secrets_path=secrets_path,
-            max_tokens=560,
-            temperature=0.45,
-            timeout_seconds=eff_timeout,
-            http_post=http_post,
-        )
-        parsed = res.get("parsed")
-        raw_cands = parsed.get("candidates") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
-        if not isinstance(raw_cands, list):
-            raw_cands = []
+    target_n = max(1, min(4, int(max_candidates)))
+    is_tradfi = canonicalize_market(market) == "tradfi"
 
-        # 构造轻量 48-bar 确定性探针验证 AST 语法合法、无非法算子、输出有限数值
-        rng = np.random.default_rng(2026)
-        n_probe = 48
-        px = 100.0 * np.exp(np.cumsum(rng.normal(0.0, 0.01, size=n_probe)))
-        probe_fields: dict[str, np.ndarray] = {
-            "close": px,
-            "volume": rng.uniform(500.0, 5000.0, size=n_probe),
-            "rv_14": rng.uniform(0.005, 0.025, size=n_probe),
-            "ret_1": np.diff(px, prepend=px[0]) / np.maximum(px, 1e-6),
-            "vwap_dist": rng.normal(0.0, 0.01, size=n_probe),
-            "kaufman_er": rng.uniform(0.1, 0.9, size=n_probe),
-            "rsi": rng.uniform(25.0, 75.0, size=n_probe),
-            "orderflow_imbalance": rng.normal(0.0, 0.3, size=n_probe),
-            "buy_ratio": rng.uniform(0.35, 0.65, size=n_probe),
-            "trade_count": rng.uniform(50.0, 800.0, size=n_probe),
-            "amihud_illiq": rng.uniform(0.01, 0.5, size=n_probe),
-            "np_entropy": rng.uniform(0.2, 1.5, size=n_probe),
-            "funding_pressure": np.zeros(n_probe) if is_tradfi else rng.normal(0.0, 1.0, size=n_probe),
-            "oi_change_z": np.zeros(n_probe) if is_tradfi else rng.normal(0.0, 1.0, size=n_probe),
-        }
+    probe_ctx = _build_panel_probe_context(market=market, interval=interval, is_tradfi=is_tradfi)
+    existing_set = {str(x).strip() for x in (existing_formulas or []) if str(x).strip()}
+    graveyard_hash_set = {str(h).strip().lower() for h in (graveyard_hashes or []) if str(h).strip()}
+    elite_list = [str(f).strip() for f in (elite_formulas or []) if str(f).strip()][:12]
+    compact_autopsy = _compact_autopsy_reports_for_prompt(autopsy_reports)
 
-        existing_set = {str(x).strip() for x in (existing_formulas or [])}
+    def _filter_candidates(raw_cands: Sequence[Any], *, default_origin: str) -> tuple[list[dict[str, Any]], int, int, int]:
         accepted: list[dict[str, Any]] = []
         rejected = 0
+        graveyard_blocked = 0
+        causal_rejected = 0
+        seen_hashes: set[str] = set()
         for idx, item in enumerate(raw_cands):
-            if len(accepted) >= max(1, min(4, int(max_candidates))):
+            if len(accepted) >= target_n:
                 break
-            if not isinstance(item, dict):
+            if not isinstance(item, Mapping):
                 rejected += 1
                 continue
             formula = str(item.get("formula") or "").strip()
-            if not formula or len(formula) > 180 or formula in existing_set:
+            ok_probe, canon_hash, reason_code = _validate_candidate_on_2d_probe(
+                formula,
+                probe_ctx=probe_ctx,
+                is_tradfi=is_tradfi,
+                existing_set=existing_set,
+                graveyard_hash_set=graveyard_hash_set,
+                seen_hashes=seen_hashes,
+            )
+            if not ok_probe:
                 rejected += 1
-                continue
-            if is_tradfi and ("funding_pressure" in formula or "oi_change_z" in formula):
-                rejected += 1
-                continue
-            try:
-                vals = compile_and_eval_factor(formula, probe_fields)
-                if vals.size != n_probe or not bool(np.any(np.isfinite(vals))) or float(np.nanstd(vals)) <= 1e-12:
-                    rejected += 1
-                    continue
-            except Exception:  # noqa: BLE001
-                rejected += 1
+                if reason_code == "graveyard_or_isomorphic_clone":
+                    graveyard_blocked += 1
+                elif reason_code in {"prefix_invariance_failed", "causal_check_error"}:
+                    causal_rejected += 1
                 continue
 
             existing_set.add(formula)
+            seen_hashes.add(canon_hash)
             slug = hashlib.sha256(formula.encode("utf-8")).hexdigest()[:6]
             accepted.append({
-                "id": f"llm_gen_{slug}",
+                "id": str(item.get("id") or f"llm_gen_{slug}").strip()[:36] if default_origin != "llm_generated" else f"llm_gen_{slug}",
                 "name_cn": str(item.get("name_cn") or f"LLM假设因子#{idx + 1}").strip()[:24],
                 "name_en": str(item.get("name_en") or f"LLM Alpha #{idx + 1}").strip()[:36],
                 "formula": formula,
                 "rationale_cn": str(item.get("rationale_cn") or "LLM 基于体制与历史失败教训现造的 AST 候选假设").strip()[:100],
                 "rationale_en": str(item.get("rationale_en") or "LLM-synthesized AST alpha hypothesis").strip()[:120],
-                "origin": "llm_generated",
+                "origin": str(item.get("origin") or default_origin),
+                "canonical_hash": canon_hash,
+                "probe_verified": True,
             })
+        return accepted, rejected, graveyard_blocked, causal_rejected
 
-        return {
-            "ok": bool(accepted),
-            "mode": "llm",
-            "provider": str(res.get("provider") or ""),
-            "model": str(res.get("model") or ""),
-            "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
-            "blueprints": accepted,
-            "rejected": rejected,
-        }
+    route_errors: list[str] = []
+    try:
+        cfg = load_runtime_config(runtime_config_path) if runtime_config_path else load_runtime_config()
     except Exception as err:  # noqa: BLE001
-        return {
-            "ok": False,
-            "mode": "fallback_static",
-            "reason": f"{type(err).__name__}: {err}",
-            "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
-            "blueprints": [],
-            "rejected": 0,
-        }
+        cfg = UserRuntimeConfig()
+        route_errors.append(f"load_cfg:{type(err).__name__}")
+
+    eff_timeout = (
+        float(llm_timeout_seconds)
+        if llm_timeout_seconds is not None and float(llm_timeout_seconds) > 0
+        else min(float(getattr(cfg, "llm_timeout_seconds", 18.0) or 18.0), 18.0)
+    )
+
+    system_prompt = _build_factor_mining_system_prompt(is_tradfi=is_tradfi)
+    ctx_payload: dict[str, Any] = {
+        "market": "tradfi" if is_tradfi else str(market),
+        "interval": interval,
+        "current_hmm_regime": current_regime,
+        "existing_formulas": [str(f) for f in (existing_formulas or [])[:12]],
+        "elite_formulas_avoid_collinearity": elite_list,
+        "autopsy_reports": compact_autopsy,
+        "graveyard_blocked_hashes": sorted(graveyard_hash_set)[:24],
+        "graveyard_instruction": "严禁通过微调窗口常数克隆已埋葬拓扑结构",
+        "recent_pruned_or_weak": (pruned_summary or [])[:6],
+        "target_count": target_n,
+    }
+    if is_tradfi:
+        ctx_payload["market_domain_guard"] = "tradfi_only_no_crypto_derivatives"
+
+    user_prompt = "请基于以下研究上下文生成新的经济学假设 2D 面板 AST 因子公式（JSON）：\n" + json.dumps(
+        ctx_payload, ensure_ascii=False
+    )
+
+    routes = _resolve_research_llm_routes(
+        cfg,
+        runtime_config_path=runtime_config_path,
+        secrets_path=secrets_path,
+        eff_timeout=eff_timeout,
+        http_post=http_post,
+    )
+
+    attempted_tiers: list[str] = []
+    for route in routes:
+        tier = str(route["tier"])
+        attempted_tiers.append(tier)
+        try:
+            res = call_chat_completion(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                cfg=route["cfg"],
+                secrets_path=secrets_path,
+                max_tokens=640,
+                temperature=0.45,
+                timeout_seconds=float(route["timeout"]),
+                http_post=http_post,
+            )
+            parsed = res.get("parsed")
+            raw_cands = parsed.get("candidates") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+            if not isinstance(raw_cands, list):
+                raw_cands = []
+
+            accepted, rejected, graveyard_blocked, causal_rejected = _filter_candidates(
+                raw_cands, default_origin="llm_generated"
+            )
+            return {
+                "ok": bool(accepted),
+                "mode": "llm",
+                "brain_tier": tier,
+                "fallback_from": attempted_tiers[0] if len(attempted_tiers) > 1 else None,
+                "provider": str(res.get("provider") or route["provider"]),
+                "model": str(res.get("model") or route["model"]),
+                "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
+                "blueprints": accepted,
+                "rejected": rejected,
+                "graveyard_blocked": graveyard_blocked,
+                "causal_rejected": causal_rejected,
+                "probe_shape": list(probe_ctx["shape"]),
+            }
+        except Exception as err:  # noqa: BLE001
+            route_errors.append(f"{tier}({route['provider']}): {type(err).__name__}: {err}")
+            continue
+
+    # 重脑与本地 Ollama 均不可用/超时/无 Key：100% 无感回退至经过同口径 2D 面板 + 因果校验的确定性模板
+    tpl_cands = _deterministic_factor_blueprints(is_tradfi=is_tradfi, current_regime=current_regime)
+    tpl_accepted, tpl_rejected, tpl_gy_blocked, tpl_causal_rejected = _filter_candidates(
+        tpl_cands, default_origin="deterministic_template"
+    )
+    return {
+        "ok": bool(tpl_accepted),
+        "mode": "fallback_deterministic",
+        "brain_tier": "deterministic_template",
+        "fallback_from": attempted_tiers[0] if attempted_tiers else None,
+        "provider": "deterministic_template",
+        "model": "alpha_template_v2",
+        "reason": "; ".join(route_errors) if route_errors else "no_llm_route_ready",
+        "elapsed_ms": int(round((time.perf_counter() - t0) * 1000)),
+        "blueprints": tpl_accepted,
+        "rejected": tpl_rejected,
+        "graveyard_blocked": tpl_gy_blocked,
+        "causal_rejected": tpl_causal_rejected,
+        "probe_shape": list(probe_ctx["shape"]),
+    }
 
 
 def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
@@ -284,6 +914,24 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
     cta = snapshot.get("cta_summary") or {}
     rich = snapshot.get("data_richness") or {}
     cumulative_trials = int(snapshot.get("cumulative_trials") or cta.get("n_trials_dsr") or 12)
+    raw_eff_trials = snapshot.get("effective_trials")
+    try:
+        effective_trials = float(raw_eff_trials) if raw_eff_trials is not None else None
+    except (TypeError, ValueError):
+        effective_trials = None
+    if effective_trials is not None and (not math.isfinite(effective_trials) or effective_trials <= 0.0):
+        effective_trials = None
+
+    sci_gates = snapshot.get("scientific_validation_gates")
+    if not isinstance(sci_gates, dict):
+        sci_gates = cta.get("scientific_validation_gates") if isinstance(cta.get("scientific_validation_gates"), dict) else None
+    sci_gates_blocked = bool(isinstance(sci_gates, dict) and sci_gates.get("all_passed") is False)
+    sci_block_reasons: list[str] = []
+    if sci_gates_blocked and isinstance(sci_gates, dict):
+        sci_block_reasons = [str(r).strip() for r in (sci_gates.get("block_reasons") or []) if str(r).strip()]
+        if not sci_block_reasons:
+            sci_block_reasons = ["SCIENTIFIC_VALIDATION_GATES_FAILED"]
+
     full_m = cta.get("stage_b_hifi_full") or {}
     oos_m = cta.get("stage_b_oos_20") or {}
     dsr_prob = float(full_m.get("dsr_prob") or 0.0)
@@ -299,18 +947,31 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
     kill_reasons_cn: list[str] = []
     kill_reasons_en: list[str] = []
 
-    # 1) 多重检验与统计窥探审讯
+    # 1) 多重检验、统计窥探与四重科学硬门禁审讯
+    eff_txt_cn = f"（有效试验 {effective_trials:.1f} 次）" if effective_trials is not None else ""
+    eff_txt_en = f" (effective trials {effective_trials:.1f})" if effective_trials is not None else ""
     if cumulative_trials >= 30 and dsr_prob < 0.50:
         s1 = "WARN" if dsr_prob >= 0.30 else "KILL"
-        d1_cn = f"累计回测试验已达 {cumulative_trials} 次，DSR 置信仅 {dsr_prob*100:.0f}%（< 50%），警惕“抛 1000 次硬币挑正面最多那次”的统计偷看。"
-        d1_en = f"{cumulative_trials} cumulative trials analyzed; DSR confidence only {dsr_prob*100:.0f}% (<50%) — high multiple-testing snooping risk."
+        d1_cn = f"累计回测试验已达 {cumulative_trials} 次{eff_txt_cn}，DSR 置信仅 {dsr_prob*100:.0f}%（< 50%），警惕“抛 1000 次硬币挑正面最多那次”的统计偷看。"
+        d1_en = f"{cumulative_trials} cumulative trials{eff_txt_en} analyzed; DSR confidence only {dsr_prob*100:.0f}% (<50%) — high multiple-testing snooping risk."
         if s1 == "KILL":
             kill_reasons_cn.append("多重检验 DSR 过低")
             kill_reasons_en.append("Failed multiple-testing DSR gate")
     else:
         s1 = "PASS" if dsr_prob >= 0.55 else "WARN"
-        d1_cn = f"累计计入 DSR 惩罚试验 {cumulative_trials} 次，当前 DSR 置信 {dsr_prob*100:.0f}%。"
-        d1_en = f"Cumulative DSR trial count: {cumulative_trials}; deflated Sharpe confidence {dsr_prob*100:.0f}%."
+        d1_cn = f"累计计入 DSR 惩罚试验 {cumulative_trials} 次{eff_txt_cn}，当前 DSR 置信 {dsr_prob*100:.0f}%。"
+        d1_en = f"Cumulative DSR trial count: {cumulative_trials}{eff_txt_en}; deflated Sharpe confidence {dsr_prob*100:.0f}%."
+
+    if sci_gates_blocked:
+        s1 = "KILL"
+        reason_joined = ", ".join(sci_block_reasons[:6])
+        d1_cn += f" 科学验证四重硬门禁未通过（拦截项：{reason_joined}），一票否决！"
+        d1_en += f" Blocked by scientific validation gates ({reason_joined}) — automatic KILL."
+        kill_reasons_cn.append(f"科学验证硬门禁未通过({', '.join(sci_block_reasons[:4])})")
+        kill_reasons_en.append(f"Failed scientific validation gates ({', '.join(sci_block_reasons[:4])})")
+    elif isinstance(sci_gates, dict) and sci_gates.get("all_passed") is True:
+        d1_cn += " 已通过反退化 / Purged WF / CPCV-PBO / DSR-HLZ 四重科学硬门禁。"
+        d1_en += " Passed anti-degeneracy, Purged WF, CPCV-PBO, and DSR-HLZ scientific gates."
     items.append({
         "id": "multiple_testing_snooping",
         "title_cn": "1. 多重检验与统计偷看审讯",
@@ -439,6 +1100,9 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
         "kill_reasons_cn": kill_reasons_cn,
         "kill_reasons_en": kill_reasons_en,
         "cumulative_trials": cumulative_trials,
+        "effective_trials": effective_trials,
+        "scientific_gates_blocked": sci_gates_blocked,
+        "scientific_gate_block_reasons": sci_block_reasons,
         "sample_bars": n_bars,
         "oos_sharpe": oos_sr,
     }
@@ -516,8 +1180,15 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
         if exec_opt
         else ""
     )
+    sci_gates_blocked = bool(red_team.get("scientific_gates_blocked", False))
+    sci_reasons_txt = (
+        f" 科学验证硬门禁拦截：{', '.join(red_team.get('scientific_gate_block_reasons') or [])}。"
+        if sci_gates_blocked
+        else ""
+    )
     overfit_and_cost = (
         f"80% 样本内夏普 {is_sr:.2f} → 20% 硬锁样本外夏普 {oos_sr:.2f}（保持率 {retention:.1f}% · DSR 累计试验 {red_team['cumulative_trials']} 次），样本外最大回撤 {oos_mdd:.2f}%。"
+        + sci_reasons_txt
         + cost_txt
         + saved_txt
     )
@@ -566,6 +1237,9 @@ def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
     fac = snapshot.get("factor_summary") if isinstance(snapshot.get("factor_summary"), dict) else {}
     cross = snapshot.get("cross_market_blind") or cta.get("cross_market_blind")
     parity = snapshot.get("parity_audit") or cta.get("parity_audit")
+    sci_gates = snapshot.get("scientific_validation_gates")
+    if not isinstance(sci_gates, dict):
+        sci_gates = cta.get("scientific_validation_gates") if isinstance(cta.get("scientific_validation_gates"), dict) else None
 
     def _pick(d: Any, keys: tuple[str, ...]) -> dict[str, Any]:
         if not isinstance(d, dict):
@@ -588,10 +1262,26 @@ def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
         for c in (cta.get("cost_breakdown") or [])[:4]
         if isinstance(c, dict)
     ]
+    sci_gates_brief = (
+        {
+            "all_passed": bool(sci_gates.get("all_passed", False)),
+            "block_reasons": [str(r) for r in (sci_gates.get("block_reasons") or [])[:8]],
+            "anti_degeneracy_passed": bool((sci_gates.get("anti_degeneracy") or {}).get("passed", False)),
+            "purged_wf_passed": bool((sci_gates.get("purged_walk_forward") or {}).get("passed", False)),
+            "cpcv_pbo_passed": bool((sci_gates.get("cpcv_pbo") or {}).get("passed", False)),
+            "pbo": (sci_gates.get("cpcv_pbo") or {}).get("pbo"),
+            "multiple_testing_passed": bool((sci_gates.get("multiple_testing") or {}).get("passed", False)),
+            "dsr_prob": (sci_gates.get("multiple_testing") or {}).get("dsr_prob"),
+        }
+        if isinstance(sci_gates, dict)
+        else None
+    )
     return {
         "market": snapshot.get("market"),
         "interval": snapshot.get("interval"),
         "cumulative_trials": snapshot.get("cumulative_trials") or cta.get("n_trials_dsr") or 12,
+        "effective_trials": snapshot.get("effective_trials"),
+        "scientific_validation_gates": sci_gates_brief,
         "data_richness": _pick(rich, ("level", "bar_count", "is_naked_k", "symbols_count")),
         "cross_sectional": _pick(cs, ("oos_mean_ic", "oos_icir", "ls_sharpe_is", "ls_sharpe_oos")),
         "factor": _pick(fac, ("oos_ic", "oos_icir", "neff_tstat", "score")),
@@ -629,6 +1319,8 @@ def diagnose_research_snapshot(
         "market": snapshot.get("market"),
         "interval": snapshot.get("interval"),
         "cumulative_trials": snapshot.get("cumulative_trials"),
+        "effective_trials": snapshot.get("effective_trials"),
+        "scientific_validation_gates": snapshot.get("scientific_validation_gates"),
         "cross_market_blind": snapshot.get("cross_market_blind"),
         "parity_audit": snapshot.get("parity_audit"),
         "data_richness": snapshot.get("data_richness"),
@@ -684,6 +1376,8 @@ def diagnose_research_snapshot(
                     "llm_raw_grade": raw_llm_grade,
                     "final_grade": final_grade,
                     "downgraded_by_rule": grade_order[final_grade] < grade_order[raw_llm_grade],
+                    "scientific_gates_blocked": bool(red_team.get("scientific_gates_blocked", False)),
+                    "scientific_gate_block_reasons": list(red_team.get("scientific_gate_block_reasons") or []),
                     "model_id": str(res.get("model") or ""),
                     "prompt_sha256": prompt_sha256,
                     "response_sha256": response_sha256,
@@ -716,6 +1410,8 @@ def diagnose_research_snapshot(
                 "llm_raw_grade": None,
                 "final_grade": rule_grade,
                 "downgraded_by_rule": False,
+                "scientific_gates_blocked": bool(red_team.get("scientific_gates_blocked", False)),
+                "scientific_gate_block_reasons": list(red_team.get("scientific_gate_block_reasons") or []),
                 "model_id": "red_team_engine_v3",
                 "prompt_sha256": None,
                 "response_sha256": None,
@@ -738,6 +1434,8 @@ def diagnose_research_snapshot(
         "llm_raw_grade": None,
         "final_grade": rule_grade,
         "downgraded_by_rule": False,
+        "scientific_gates_blocked": bool(red_team.get("scientific_gates_blocked", False)),
+        "scientific_gate_block_reasons": list(red_team.get("scientific_gate_block_reasons") or []),
         "model_id": "red_team_engine_v3",
         "prompt_sha256": None,
         "response_sha256": None,

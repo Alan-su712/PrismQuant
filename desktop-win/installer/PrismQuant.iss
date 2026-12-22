@@ -2,10 +2,10 @@
 ; Builds a self-contained, zero-prerequisite Setup .exe for PrismQuant Desktop Preview.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.40.0-preview"
+  #define MyAppVersion "0.41.0-preview"
 #endif
 #ifndef MyAppTag
-  #define MyAppTag "v0.40.0"
+  #define MyAppTag "v0.41.0"
 #endif
 #ifndef MySourceDir
   #define MySourceDir "..\publish-selfcontained"
@@ -14,7 +14,7 @@
   #define MyOutputDir "out"
 #endif
 #ifndef MyOutputName
-  #define MyOutputName "PrismQuant-Setup-v0.40.0-Preview-win-x64"
+  #define MyOutputName "PrismQuant-Setup-v0.41.0-Preview-win-x64"
 #endif
 
 #define MyAppName "PrismQuant"
@@ -50,7 +50,7 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 CloseApplications=force
 RestartApplications=no
-VersionInfoVersion=0.40.0.0
+VersionInfoVersion=0.41.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=PrismQuant Native Windows 11 Quant Workstation Installer (Preview)
 VersionInfoProductName={#MyAppDisplayName}

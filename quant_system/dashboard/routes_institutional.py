@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -39,9 +40,11 @@ INSTITUTIONAL_POST_PATHS: frozenset[str] = frozenset(
 )
 
 _OPT_CHAIN_CACHE_LOCK = threading.Lock()
-_OPT_CHAIN_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
+_OPT_CHAIN_CACHE: OrderedDict[tuple[str, int, str], tuple[float, dict[str, Any]]] = OrderedDict()
 _OPT_CHAIN_TTL_SEC = 120.0
+_MAX_OPT_CHAIN_CACHE_ENTRIES = 64
 _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_OPTION_SYMBOL_RE = re.compile(r"^[A-Z0-9._^-]{1,16}$")
 _THINK_TAG_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 
 
@@ -67,14 +70,66 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return default
 
 
+def _resolve_runtime_file(srv: Any, attr_name: str, default_path: Path) -> Path:
+    """读取 DashboardServer 上的显式路径；生产默认 None 时回落到标准运行时文件。"""
+    val = getattr(srv, attr_name, None)
+    if isinstance(val, (str, Path)):
+        return Path(val)
+    return default_path
+
+
+def _resolve_radar_path(srv: Any) -> Path | None:
+    """解析嘉信理财 (Charles Schwab) 真实实盘只读快照路径（显式路径优先以保留测试隔离；生产默认优先读 risk_radar.json，避免主渠道为 binance 时读到空的 risk_radar_binance.json）。"""
+    explicit = getattr(srv, "risk_radar_path", None)
+    if isinstance(explicit, (str, Path)):
+        return Path(explicit)
+    try:
+        from quant_system.paths import RISK_RADAR_PATH
+
+        if RISK_RADAR_PATH.is_file():
+            doc = _read_json_safe(RISK_RADAR_PATH)
+            raw_acct = doc.get("account")
+            acct: dict[str, Any] = raw_acct if isinstance(raw_acct, dict) else {}
+            if _safe_float(acct.get("liquidation_value_usd"), 0.0) > 0.0 or bool(doc.get("positions")):
+                return RISK_RADAR_PATH
+    except Exception:  # noqa: BLE001
+        pass
+    resolver = getattr(srv, "resolved_risk_radar_path", None)
+    if callable(resolver):
+        try:
+            raw_p = resolver()
+            if isinstance(raw_p, (str, Path)):
+                cand = Path(raw_p)
+                if cand.is_file():
+                    return cand
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        from quant_system.paths import RISK_RADAR_PATH
+
+        if RISK_RADAR_PATH.is_file():
+            return RISK_RADAR_PATH
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _load_core_docs(srv: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    from quant_system.paths import PAPER_LEDGER_PATH, RUNTIME, STATUS_PATH
+
+    status_doc = _read_json_safe(_resolve_runtime_file(srv, "status_path", STATUS_PATH))
+    paper_doc = _read_json_safe(_resolve_runtime_file(srv, "paper_ledger_path", PAPER_LEDGER_PATH))
+    radar_doc = _read_json_safe(_resolve_radar_path(srv))
+    alpha_doc = _read_json_safe(_resolve_runtime_file(srv, "alpha_state_path", RUNTIME / "alpha_x_state.json"))
+    return status_doc, paper_doc, radar_doc, alpha_doc
+
+
 def _collect_unified_positions(srv: Any) -> tuple[list[dict[str, Any]], float, dict[str, Any]]:
     """聚合美股模拟/实盘、加密 Alpha-X、预测市场三本账的统一持仓与总权益。"""
     positions: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    status_doc = _read_json_safe(getattr(srv, "status_path", None))
-    paper_doc = _read_json_safe(getattr(srv, "paper_ledger_path", None))
-    radar_doc = _read_json_safe(getattr(srv, "risk_radar_path", None))
+    status_doc, paper_doc, radar_doc, _alpha_doc = _load_core_docs(srv)
 
     tradfi_eq = _safe_float(
         radar_doc.get("account", {}).get("liquidation_value_usd") or status_doc.get("equity") or paper_doc.get("equity"),
@@ -146,8 +201,8 @@ def _collect_unified_positions(srv: Any) -> tuple[list[dict[str, Any]], float, d
             }
         )
 
-    # 3. Crypto Alpha-X positions
-    alpha_doc = _read_json_safe(getattr(srv, "alpha_state_path", None))
+    # 3. Crypto Alpha-X positions（复用 _load_core_docs 已解析的 _alpha_doc，禁止覆写丢弃）
+    alpha_doc = _alpha_doc
     crypto_eq = _safe_float(alpha_doc.get("equity_usd"), 0.0)
     crypto_fees = abs(_safe_float(alpha_doc.get("total_fees_usd", alpha_doc.get("fees_usd", 0.0))))
     crypto_funding = _safe_float(alpha_doc.get("total_funding_usd", alpha_doc.get("funding_pnl_usd", 0.0)))
@@ -325,10 +380,7 @@ def build_portfolio_analytics_payload(srv: Any) -> dict[str, Any]:
 
 def build_reconcile_payload(srv: Any, *, record_audit: bool = False) -> dict[str, Any]:
     """比对本地引擎账本 vs 券商/交易所/链上快照状态，检测持仓/现金/挂单漂移。"""
-    status_doc = _read_json_safe(getattr(srv, "status_path", None))
-    paper_doc = _read_json_safe(getattr(srv, "paper_ledger_path", None))
-    radar_doc = _read_json_safe(getattr(srv, "risk_radar_path", None))
-    alpha_doc = _read_json_safe(getattr(srv, "alpha_state_path", None))
+    status_doc, paper_doc, radar_doc, alpha_doc = _load_core_docs(srv)
 
     rows: list[dict[str, Any]] = []
     drift_count = 0
@@ -445,10 +497,15 @@ def build_reconcile_payload(srv: Any, *, record_audit: bool = False) -> dict[str
     }
 
 
+def _is_valid_option_symbol(sym: str) -> bool:
+    return bool(sym) and ".." not in sym and bool(_OPTION_SYMBOL_RE.match(sym))
+
+
 def _find_latest_opra_snapshot(snap_root: Path, sym: str) -> tuple[Path | None, list[str], str]:
-    """查找本地最新真实 OPRA 期权 Parquet 快照及所有可用标的列表。"""
+    """查找本地最新真实 OPRA 期权 Parquet 快照及所有可用标的列表（严防路径穿越）。"""
     if not snap_root.is_dir():
         return None, [], ""
+    snap_root_resolved = snap_root.resolve()
     date_dirs = sorted(
         (d for d in snap_root.iterdir() if d.is_dir() and _DATE_DIR_RE.match(d.name)),
         key=lambda d: d.name,
@@ -459,8 +516,16 @@ def _find_latest_opra_snapshot(snap_root: Path, sym: str) -> tuple[Path | None, 
     if date_dirs:
         latest_date = date_dirs[0].name
         avail_syms = sorted(p.stem.upper() for p in date_dirs[0].glob("*.parquet"))
+    if not _is_valid_option_symbol(sym):
+        return None, avail_syms, latest_date
     for d in date_dirs[:7]:
-        cand = d / f"{sym}.parquet"
+        d_resolved = d.resolve()
+        cand = (d / f"{sym}.parquet").resolve()
+        try:
+            cand.relative_to(snap_root_resolved)
+            cand.relative_to(d_resolved)
+        except ValueError:
+            continue
         if cand.is_file():
             return cand, avail_syms, d.name
     return None, avail_syms, latest_date
@@ -491,6 +556,17 @@ def build_options_chain_payload(srv: Any, symbol: str = "SPY", dte_days: int = 3
     """返回美股期权链真实 OPRA 快照（优先读本地嘉信 Parquet 快照，次选只读实时嘉信拉取，严禁 BS 假报价）。"""
     sym = (symbol or "SPY").strip().upper()
     dte = max(1, min(365, int(dte_days)))
+    if not _is_valid_option_symbol(sym):
+        return {
+            "ok": False,
+            "code": "INVALID_SYMBOL",
+            "symbol": "",
+            "dte_days": dte,
+            "source": "invalid_symbol",
+            "chain": [],
+            "available_symbols": [],
+            "error": "期权标的格式非法（仅允许 1-16 位大写字母、数字及 ._^-，禁止路径分隔符与 ..）",
+        }
 
     from quant_system.paths import OPTIONS_SNAPSHOTS_DIR
 
@@ -500,6 +576,7 @@ def build_options_chain_payload(srv: Any, symbol: str = "SPY", dte_days: int = 3
     with _OPT_CHAIN_CACHE_LOCK:
         hit = _OPT_CHAIN_CACHE.get(cache_key)
         if hit is not None and (now_mono - hit[0]) <= _OPT_CHAIN_TTL_SEC:
+            _OPT_CHAIN_CACHE.move_to_end(cache_key)
             return hit[1]
 
     pq_path, avail_syms, snap_date = _find_latest_opra_snapshot(snap_root, sym)
@@ -712,18 +789,16 @@ def build_options_chain_payload(srv: Any, symbol: str = "SPY", dte_days: int = 3
         "updated_at": _utc_iso(),
     }
     with _OPT_CHAIN_CACHE_LOCK:
-        if len(_OPT_CHAIN_CACHE) > 64:
-            _OPT_CHAIN_CACHE.clear()
         _OPT_CHAIN_CACHE[cache_key] = (now_mono, result)
+        _OPT_CHAIN_CACHE.move_to_end(cache_key)
+        while len(_OPT_CHAIN_CACHE) > _MAX_OPT_CHAIN_CACHE_ENTRIES:
+            _OPT_CHAIN_CACHE.popitem(last=False)
     return result
 
 
 def _build_copilot_live_context(srv: Any, active_view: str, active_venue: str) -> tuple[str, dict[str, Any]]:
     """采集当前三市场 + 嘉信实盘只读账户 + 加密 + 预测 + 期权快照真实遥测，作为 LLM 只读上下文。"""
-    status_doc = _read_json_safe(getattr(srv, "status_path", None))
-    paper_doc = _read_json_safe(getattr(srv, "paper_ledger_path", None))
-    radar_doc = _read_json_safe(getattr(srv, "risk_radar_path", None))
-    alpha_doc = _read_json_safe(getattr(srv, "alpha_state_path", None))
+    status_doc, paper_doc, radar_doc, alpha_doc = _load_core_docs(srv)
 
     lines: list[str] = [
         f"当前时间(UTC): {_utc_iso()}",
@@ -1065,6 +1140,16 @@ def handle_institutional_get(handler: Any, srv: Any, path: str, qs: dict[str, li
             return True
         if path == "/api/options/chain":
             sym = str((qs.get("symbol") or ["SPY"])[0] or "SPY").strip().upper()
+            if not _is_valid_option_symbol(sym):
+                handler._send_json(
+                    {
+                        "ok": False,
+                        "code": "INVALID_SYMBOL",
+                        "error": "期权标的格式非法（仅允许 1-16 位大写字母、数字及 ._^-，禁止路径分隔符与 ..）",
+                    },
+                    400,
+                )
+                return True
             try:
                 dte = int((qs.get("dte") or ["30"])[0] or 30)
             except (TypeError, ValueError):

@@ -8,6 +8,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -393,8 +394,8 @@ def _fetch_binance_vision_klines(
     return out[-limit:]
 
 _CACHE_LOCK = threading.Lock()
-_KLINE_CACHE: dict[tuple[str, str, str, str, int], tuple[float, dict[str, Any]]] = {}
-_MAX_CACHE_ENTRIES = 160
+_KLINE_CACHE: OrderedDict[tuple[str, str, str, str, int], tuple[float, dict[str, Any]]] = OrderedDict()
+_MAX_CACHE_ENTRIES = 128
 
 
 def _cache_ttl_sec(interval: str) -> float:
@@ -907,6 +908,7 @@ def fetch_market_klines(
         with _CACHE_LOCK:
             hit = _KLINE_CACHE.get(cache_key)
             if hit is not None and (now_mono - hit[0]) < _cache_ttl_sec(iv):
+                _KLINE_CACHE.move_to_end(cache_key)
                 cached_base = hit[1]
 
     candles: list[dict[str, Any]] = []
@@ -1128,9 +1130,10 @@ def fetch_market_klines(
 
     if candles and cached_base is None and no_overrides:
         with _CACHE_LOCK:
-            if len(_KLINE_CACHE) >= _MAX_CACHE_ENTRIES:
-                _KLINE_CACHE.clear()
             _KLINE_CACHE[cache_key] = (now_mono, {"candles": list(candles), "source": source})
+            _KLINE_CACHE.move_to_end(cache_key)
+            while len(_KLINE_CACHE) > _MAX_CACHE_ENTRIES:
+                _KLINE_CACHE.popitem(last=False)
 
     ws_meta: dict[str, Any] = {"ws_connected": False, "ws_latency_ms": None}
     if mkt == "crypto" and candles and adapter_override is None:

@@ -74,10 +74,11 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
         // 中部：左 65% 三市场 120fps Skia 共振星图 | 右 35% 跨市场动能对比条
         var midGrid = new Grid
         {
-            ColumnDefinitions = { UiFactory.ColStar(1.85, 480), UiFactory.ColFixed(8), UiFactory.ColStar(1.0, 260) },
+            ColumnDefinitions = { UiFactory.ColStar(1.85, 320), UiFactory.ColFixed(8), UiFactory.ColStar(1.0, 200) },
             Margin = new Thickness(10, 0, 10, 8),
         };
-        var pStar = UiFactory.BentoPane("美股 × 加密 × 预测 · 120fps 跨资产流动性共振星图", null, _resonanceCanvas);
+        var pStar = UiFactory.BentoPane("美股 × 加密 × 预测 · 3D 全息棱镜量子星仪（拖动旋转 · 滚轮缩放 · 点击卡片直达）", null, _resonanceCanvas);
+        _resonanceCanvas.NodeClicked += targetKey => _host.Navigate(targetKey);
         var pMom = UiFactory.BentoPane("三市场核心资产方向动能雷达", null, _crossSignalBars);
         var spMid = UiFactory.BentoSplitCol();
         Grid.SetColumn(pStar, 0); Grid.SetColumn(spMid, 1); Grid.SetColumn(pMom, 2);
@@ -104,7 +105,7 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
 
         var bodyGrid = new Grid
         {
-            RowDefinitions = { UiFactory.RowStar(1.15, 290), UiFactory.RowFixed(8), UiFactory.RowStar(1.0, 210) },
+            RowDefinitions = { UiFactory.RowStar(1.15, 220), UiFactory.RowFixed(8), UiFactory.RowStar(1.0, 160) },
         };
         var spRow = UiFactory.BentoSplitRow();
         Grid.SetRow(midGrid, 0); Grid.SetRow(spRow, 1); Grid.SetRow(pTape, 2);
@@ -116,26 +117,77 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
         Content = root;
     }
 
+    private bool _missionHydratedOnce;
+
     public void ApplyTheme(bool isLight)
     {
         _resonanceCanvas.IsLightTheme = isLight;
         _crossSignalBars.IsLightTheme = isLight;
     }
 
+    private void HydrateFromCacheSync()
+    {
+        if (_missionHydratedOnce) return;
+        bool any = false;
+        any |= DesktopCacheService.TryGet("mkt_mtm_tradfi_v1", out var cMtm, out _);
+        any |= DesktopCacheService.TryGet("home_status_tradfi_v1", out var cSt, out _) || DesktopCacheService.TryGet("mkt_status_v1", out cSt, out _);
+        any |= DesktopCacheService.TryGet("cr_omni_binance_all", out var cCr, out _);
+        any |= DesktopCacheService.TryGet("cr_carry_v1", out var cCarry, out _);
+        any |= DesktopCacheService.TryGet("pred_overview_v1", out var cPm, out _);
+        any |= DesktopCacheService.TryGet("rv_pa_v1", out var cPa, out _);
+        any |= DesktopCacheService.TryGet("inst_altdata_v2", out var cAlt, out _);
+        if (!any) return;
+        _missionHydratedOnce = true;
+        RenderMissionPayload(cMtm, cSt, cCr, cCarry, cPm, cPa, cAlt);
+    }
+
     public async Task RefreshAsync(bool silent = false)
     {
-        var tMtm = _host.Api.GetAsync("/api/realtime/mtm?domain=tradfi", suppressAuthEvent: true, timeoutSec: 12);
-        var tSt = _host.Api.GetAsync($"/api/status?venue={Uri.EscapeDataString(_host.ActiveTradfiVenue)}", suppressAuthEvent: true, timeoutSec: 12);
-        var tCr = _host.Api.GetAsync("/api/crypto/omni", suppressAuthEvent: true, timeoutSec: 12);
-        var tCarry = _host.Api.GetAsync("/api/crypto/carry-overview", suppressAuthEvent: true, timeoutSec: 12);
-        var tPm = _host.Api.GetAsync("/api/prediction/overview", suppressAuthEvent: true, timeoutSec: 12);
-        var tPa = _host.Api.GetAsync("/api/risk/portfolio-analytics", suppressAuthEvent: true, timeoutSec: 12);
-        var tAlt = _host.Api.GetAsync("/api/research/altdata/status", suppressAuthEvent: true, timeoutSec: 12);
+        // 0ms 秒开：切入作战墙即刻用两级缓存注水 3D 全息星仪、KPI 与流水带，告别 7 路接口等待坐牢
+        HydrateFromCacheSync();
+        bool forceNet = !silent;
+        var ttl = TimeSpan.FromSeconds(15);
+
+        var tMtm = _host.Api.GetSwrAsync("/api/realtime/mtm?domain=tradfi", ttl, forceNet, suppressAuthEvent: true, timeoutSec: 12);
+        var tSt = _host.Api.GetSwrAsync($"/api/status?venue={Uri.EscapeDataString(_host.ActiveTradfiVenue)}", ttl, forceNet, suppressAuthEvent: true, timeoutSec: 12);
+        var tCr = _host.Api.GetSwrAsync("/api/crypto/omni", ttl, forceNet, suppressAuthEvent: true, timeoutSec: 12);
+        var tCarry = _host.Api.GetSwrAsync("/api/crypto/carry-overview", TimeSpan.FromSeconds(25), forceNet, suppressAuthEvent: true, timeoutSec: 12);
+        var tPm = _host.Api.GetSwrAsync("/api/prediction/overview", TimeSpan.FromSeconds(25), forceNet, suppressAuthEvent: true, timeoutSec: 12);
+        var tPa = _host.Api.GetSwrAsync("/api/risk/portfolio-analytics", TimeSpan.FromSeconds(30), forceNet, suppressAuthEvent: true, timeoutSec: 12);
+        var tAlt = _host.Api.GetSwrAsync("/api/research/altdata/status", TimeSpan.FromSeconds(45), forceNet, suppressAuthEvent: true, timeoutSec: 12);
         await Task.WhenAll(tMtm, tSt, tCr, tCarry, tPm, tPa, tAlt);
 
-        double usEq = tSt.Result.Ok ? tSt.Result.Data.GetObj("status").GetNum("equity", 0) : 0;
-        double crEq = tCr.Result.Ok ? tCr.Result.Data.GetObj("alpha_x").GetNum("equity_usd", 0) : 0;
-        double pmEq = tPm.Result.Ok ? tPm.Result.Data.GetObj("ledger").GetNum("equity_usd", 0) : 0;
+        if (tMtm.Result.Ok) DesktopCacheService.Set("mkt_mtm_tradfi_v1", tMtm.Result.Data);
+        if (tSt.Result.Ok) DesktopCacheService.Set("home_status_tradfi_v1", tSt.Result.Data);
+        if (tCr.Result.Ok) DesktopCacheService.Set("cr_omni_binance_all", tCr.Result.Data);
+        if (tCarry.Result.Ok) DesktopCacheService.Set("cr_carry_v1", tCarry.Result.Data);
+        if (tPm.Result.Ok) DesktopCacheService.Set("pred_overview_v1", tPm.Result.Data);
+        if (tPa.Result.Ok) DesktopCacheService.Set("rv_pa_v1", tPa.Result.Data);
+        if (tAlt.Result.Ok) DesktopCacheService.Set("inst_altdata_v2", tAlt.Result.Data);
+        _missionHydratedOnce = true;
+
+        RenderMissionPayload(
+            tMtm.Result.Ok ? tMtm.Result.Data : default,
+            tSt.Result.Ok ? tSt.Result.Data : default,
+            tCr.Result.Ok ? tCr.Result.Data : default,
+            tCarry.Result.Ok ? tCarry.Result.Data : default,
+            tPm.Result.Ok ? tPm.Result.Data : default,
+            tPa.Result.Ok ? tPa.Result.Data : default,
+            tAlt.Result.Ok ? tAlt.Result.Data : default);
+    }
+
+    private void RenderMissionPayload(
+        JsonElement mtmRoot,
+        JsonElement stRoot,
+        JsonElement crRoot,
+        JsonElement carryRoot,
+        JsonElement pmRoot,
+        JsonElement paRoot,
+        JsonElement altRoot)
+    {
+        double usEq = stRoot.ValueKind == JsonValueKind.Object ? stRoot.GetObj("status").GetNum("equity", 0) : 0;
+        double crEq = crRoot.ValueKind == JsonValueKind.Object ? crRoot.GetObj("alpha_x").GetNum("equity_usd", 0) : 0;
+        double pmEq = pmRoot.ValueKind == JsonValueKind.Object ? pmRoot.GetObj("ledger").GetNum("equity_usd", 0) : 0;
         double totalNav = usEq + crEq + pmEq;
         _kTotalNav.Text = totalNav > 0 ? $"${totalNav:N2}" : "--";
 
@@ -144,9 +196,9 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
         var tape = new List<TapeRow>();
         string nowStr = DateTime.Now.ToString("HH:mm:ss");
 
-        if (tMtm.Result.Ok)
+        if (mtmRoot.ValueKind == JsonValueKind.Object)
         {
-            var mtm = tMtm.Result.Data.GetObj("mtm");
+            var mtm = mtmRoot.GetObj("mtm");
             var quotes = mtm.GetObj("quotes");
             if (quotes.ValueKind == JsonValueKind.Object)
             {
@@ -167,9 +219,9 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
             }
         }
 
-        if (tCarry.Result.Ok)
+        if (carryRoot.ValueKind == JsonValueKind.Object)
         {
-            var cd = tCarry.Result.Data;
+            var cd = carryRoot;
             avgApr = cd.GetNum("avg_funding_apr_pct", 0);
             foreach (var r in cd.GetArr("rows").Take(4))
             {
@@ -182,9 +234,9 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
             }
         }
 
-        if (tCr.Result.Ok)
+        if (crRoot.ValueKind == JsonValueKind.Object)
         {
-            var rows = tCr.Result.Data.GetObj("scan").GetArr("rows");
+            var rows = crRoot.GetObj("scan").GetArr("rows");
             foreach (var r in rows.Take(4))
             {
                 string sym = r.GetStr("symbol");
@@ -199,10 +251,10 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
         int edgeCnt = 0;
         double topEdge = 0;
         string topPredTitle = "Polymarket 监控中";
-        if (tPm.Result.Ok)
+        if (pmRoot.ValueKind == JsonValueKind.Object)
         {
-            var rows = tPm.Result.Data.GetArr("rows");
-            if (rows.Count == 0) rows = tPm.Result.Data.GetObj("scan").GetArr("rows");
+            var rows = pmRoot.GetArr("rows");
+            if (rows.Count == 0) rows = pmRoot.GetObj("scan").GetArr("rows");
             foreach (var r in rows.Take(10))
             {
                 double edge = r.GetNum("net_edge_pct", r.GetNum("edge_pct", 0));
@@ -220,20 +272,20 @@ public sealed class LumenMissionControlView : UserControl, IWorkstationView
         }
 
         string riskStr = "健康守护";
-        if (tPa.Result.Ok)
+        if (paRoot.ValueKind == JsonValueKind.Object)
         {
-            var rm = tPa.Result.Data.GetObj("risk_metrics");
+            var rm = paRoot.GetObj("risk_metrics");
             double? var95 = rm.GetDouble("var_95_1d_usd");
-            double dr = tPa.Result.Data.GetObj("exposure").GetNum("diversification_ratio", 1.0);
+            double dr = paRoot.GetObj("exposure").GetNum("diversification_ratio", 1.0);
             _kRiskGuard.Text = var95.HasValue && var95.Value > 0 ? $"VaR ${var95.Value:N0} · DR {dr:F2}×" : $"DR {dr:F2}× · 低敞口";
             riskStr = _kRiskGuard.Text;
         }
         else _kRiskGuard.Text = "风控在线";
 
         string macroLabel = "RISK-ON 均衡";
-        if (tAlt.Result.Ok)
+        if (altRoot.ValueKind == JsonValueKind.Object)
         {
-            var a = tAlt.Result.Data;
+            var a = altRoot;
             double? y2s10s = a.GetDouble("yield_curve_2s10s_bps");
             string ofiSent = a.GetStrOr("shadow_perp_overnight_sentiment", "NEUTRAL");
             macroLabel = y2s10s is < 0 ? $"曲线倒挂 · {ofiSent}" : $"正常曲线 · {ofiSent}";

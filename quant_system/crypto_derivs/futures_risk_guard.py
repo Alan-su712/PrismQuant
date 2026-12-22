@@ -74,9 +74,8 @@ def estimate_isolated_liquidation_price(
         mmr = TIER1_MAINT_MARGIN_RATE
     init_margin_ratio = 1.0 / lev
     net_dist_ratio = max(0.002, init_margin_ratio - mmr - TAKER_FEE_RATE)
-    if s in {"LONG", "BUY"}:
-        return round(max(0.0, e * (1.0 - net_dist_ratio)), 6)
-    return round(e * (1.0 + net_dist_ratio), 6)
+    liq = max(0.0, e * (1.0 - net_dist_ratio)) if s in {"LONG", "BUY"} else e * (1.0 + net_dist_ratio)
+    return float(f"{liq:.8g}") if liq > 0.0 else 0.0
 
 
 def size_futures_position(

@@ -14,18 +14,35 @@ public static class DesktopCacheService
 {
     public sealed record CacheSnapshot(JsonElement Data, DateTime SavedUtc);
 
-    private const int MaxMemEntries = 128;
-    private static readonly ConcurrentDictionary<string, CacheSnapshot> Mem = new(StringComparer.Ordinal);
+    private sealed class MemEntry
+    {
+        public JsonElement Data;
+        public DateTime SavedUtc;
+        public long LastAccessTicks;
+    }
+
+    private const int MaxMemEntries = 120;
+    private static readonly object EvictLock = new();
+    private static readonly ConcurrentDictionary<string, MemEntry> Mem = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, byte> DiskLoading = new(StringComparer.Ordinal);
     private static string CacheDir => DesktopPaths.CacheDir;
     private static int _preloaded;
 
     private static readonly string[] HotBootKeys =
     [
         "home_status_v1",
+        "home_status_tradfi_v1",
+        "home_status_crypto_v1",
         "home_autopilot_v1",
         "mkt_mtm_tradfi_v1",
         "mkt_mtm_crypto_v1",
         "mkt_status_v1",
+        "mkt_curve_SPY",
+        "mkt_curve_QQQ",
+        "mkt_curve_DIA",
+        "mkt_curve_BTCUSDT",
+        "mkt_curve_ETHUSDT",
+        "mkt_curve_SOLUSDT",
         "cr_omni_binance_all",
         "cr_attr_v1",
         "cr_carry_v1",
@@ -37,11 +54,25 @@ public static class DesktopCacheService
         "rv_pa_v1",
         "rv_rec_v1",
         "jnl_ledger_v1",
+        "settings_v1",
+        "inst_altdata_v2",
+        "inst_multipod_blueprint_v2",
+        "inst_hypotheses_v2",
+        "inst_tca_v2",
+        "inst_drift_v2",
+        "res_ai_dispatcher_status",
+        "res_ai_shadow_status",
+        "res_ai_shadow_cands",
         "opt_chain_SPY_30",
         "opt_chain_QQQ_30",
         "opt_chain_NVDA_30",
         "kline_tradfi_NVDA_1h",
+        "kline_tradfi_SPY_1h",
+        "kline_tradfi_QQQ_1h",
         "kline_crypto_BTCUSDT_1h",
+        "kline_crypto_ETHUSDT_1h",
+        "term_snap_tradfi_NVDA_1h_paper",
+        "term_snap_crypto_BTCUSDT_1h_paper",
     ];
 
     /// <summary>冷启动时在后台线程池并行将高频磁盘缓存预热至内存，杜绝 UI 线程同步读盘卡顿。</summary>
@@ -52,20 +83,75 @@ public static class DesktopCacheService
         {
             Parallel.ForEach(HotBootKeys, new ParallelOptions { MaxDegreeOfParallelism = 4 }, key =>
             {
-                try
-                {
-                    if (Mem.ContainsKey(key)) return;
-                    string path = KeyToPath(key);
-                    if (!File.Exists(path)) return;
-                    DateTime mtime = File.GetLastWriteTimeUtc(path);
-                    string raw = File.ReadAllText(path, Encoding.UTF8);
-                    if (string.IsNullOrWhiteSpace(raw)) return;
-                    using var doc = JsonDocument.Parse(raw);
-                    Mem[key] = new CacheSnapshot(doc.RootElement.Clone(), mtime);
-                }
-                catch { }
+                TryLoadFromDiskIntoMem(key);
             });
         });
+    }
+
+    private static bool TryLoadFromDiskIntoMem(string key, out MemEntry? loaded)
+    {
+        loaded = null;
+        try
+        {
+            string path = KeyToPath(key);
+            if (!File.Exists(path)) return false;
+            DateTime mtime = File.GetLastWriteTimeUtc(path);
+            string raw = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            using var doc = JsonDocument.Parse(raw);
+            var entry = new MemEntry
+            {
+                Data = doc.RootElement.Clone(),
+                SavedUtc = mtime,
+                LastAccessTicks = DateTime.UtcNow.Ticks,
+            };
+            Mem[key] = entry;
+            EnforceMemoryCap(key);
+            loaded = entry;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void TryLoadFromDiskIntoMem(string key)
+    {
+        if (Mem.ContainsKey(key)) return;
+        TryLoadFromDiskIntoMem(key, out _);
+    }
+
+    /// <summary>纯内存微秒级非阻塞读取（绝不在 UI 线程同步读盘）；若内存未命中则后台静默拉取磁盘副本。</summary>
+    public static bool TryGetMemoryOnly(string key, out JsonElement data, out DateTime savedUtc, TimeSpan? maxAge = null)
+    {
+        if (Mem.TryGetValue(key, out var hit))
+        {
+            if (maxAge == null || (DateTime.UtcNow - hit.SavedUtc) <= maxAge.Value)
+            {
+                hit.LastAccessTicks = DateTime.UtcNow.Ticks;
+                data = hit.Data;
+                savedUtc = hit.SavedUtc;
+                return true;
+            }
+        }
+        else if (DiskLoading.TryAdd(key, 1))
+        {
+            _ = Task.Run(() =>
+            {
+                try { TryLoadFromDiskIntoMem(key); }
+                finally { DiskLoading.TryRemove(key, out _); }
+            });
+        }
+
+        data = default;
+        savedUtc = default;
+        return false;
+    }
+
+    public static bool IsFresh(string key, TimeSpan maxAge)
+    {
+        return Mem.TryGetValue(key, out var hit) && (DateTime.UtcNow - hit.SavedUtc) <= maxAge;
     }
 
     private static string KeyToPath(string key)
@@ -82,37 +168,22 @@ public static class DesktopCacheService
         {
             if (maxAge == null || (DateTime.UtcNow - hit.SavedUtc) <= maxAge.Value)
             {
+                hit.LastAccessTicks = DateTime.UtcNow.Ticks;
                 data = hit.Data;
                 savedUtc = hit.SavedUtc;
                 return true;
             }
         }
 
-        try
+        if (TryLoadFromDiskIntoMem(key, out var diskEntry) && diskEntry != null)
         {
-            string path = KeyToPath(key);
-            if (File.Exists(path))
+            if (maxAge == null || (DateTime.UtcNow - diskEntry.SavedUtc) <= maxAge.Value)
             {
-                DateTime mtime = File.GetLastWriteTimeUtc(path);
-                if (maxAge != null && (DateTime.UtcNow - mtime) > maxAge.Value)
-                {
-                    data = default;
-                    savedUtc = default;
-                    return false;
-                }
-                string raw = File.ReadAllText(path, Encoding.UTF8);
-                if (!string.IsNullOrWhiteSpace(raw))
-                {
-                    using var doc = JsonDocument.Parse(raw);
-                    var cloned = doc.RootElement.Clone();
-                    Mem[key] = new CacheSnapshot(cloned, mtime);
-                    data = cloned;
-                    savedUtc = mtime;
-                    return true;
-                }
+                data = diskEntry.Data;
+                savedUtc = diskEntry.SavedUtc;
+                return true;
             }
         }
-        catch { }
 
         data = default;
         savedUtc = default;
@@ -125,12 +196,14 @@ public static class DesktopCacheService
         var cloned = data.Clone();
         var now = DateTime.UtcNow;
         if (Mem.Count >= MaxMemEntries && !Mem.ContainsKey(key))
+            EnforceMemoryCap(key);
+        Mem[key] = new MemEntry
         {
-            // 有界淘汰最旧 24 条，确保 7×24 运行内存不泄漏
-            foreach (var oldKey in Mem.OrderBy(kv => kv.Value.SavedUtc).Take(24).Select(kv => kv.Key).ToList())
-                Mem.TryRemove(oldKey, out _);
-        }
-        Mem[key] = new CacheSnapshot(cloned, now);
+            Data = cloned,
+            SavedUtc = now,
+            LastAccessTicks = now.Ticks,
+        };
+        EnforceMemoryCap(key);
 
         string raw;
         try { raw = cloned.GetRawText(); }
@@ -142,12 +215,33 @@ public static class DesktopCacheService
             {
                 Directory.CreateDirectory(CacheDir);
                 string path = KeyToPath(key);
-                string tmp = path + ".tmp";
+                string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
                 File.WriteAllText(tmp, raw, Encoding.UTF8);
                 File.Move(tmp, path, overwrite: true);
             }
             catch { }
         });
+    }
+
+    private static void EnforceMemoryCap(string keepKey)
+    {
+        if (Mem.Count <= MaxMemEntries) return;
+        lock (EvictLock)
+        {
+            int overflow = Mem.Count - MaxMemEntries;
+            if (overflow <= 0) return;
+            // 一次多腾出少量槽位（最多 16），避免稳态频繁排序扫描
+            int removeCount = Math.Min(Mem.Count - 1, overflow + Math.Min(16, MaxMemEntries / 8));
+            foreach (var oldKey in Mem
+                .Where(kv => !string.Equals(kv.Key, keepKey, StringComparison.Ordinal))
+                .OrderBy(kv => kv.Value.LastAccessTicks)
+                .Take(removeCount)
+                .Select(kv => kv.Key)
+                .ToList())
+            {
+                Mem.TryRemove(oldKey, out _);
+            }
+        }
     }
 
     public static void ClearAll()

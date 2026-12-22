@@ -1,9 +1,9 @@
 {
   "available": true,
   "source": "research/trials.csv",
-  "total_rows": 7977,
+  "total_rows": 7988,
   "unreliable_rows": 7831,
-  "pre_registered_rows": 143,
+  "pre_registered_rows": 154,
   "valid_sharpe_count": 1506,
   "sharpe_min": -1.06,
   "sharpe_max": 1.212,

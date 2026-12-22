@@ -257,6 +257,44 @@ class GateIOSpotClient:
             params={"currency_pair": to_venue_symbol(sym, "gateio")},
         )
 
+    def get_order_by_client_id(
+        self,
+        client_order_id: str,
+        *,
+        symbol: str | None = None,
+    ) -> dict[str, Any] | None:
+        raw_cid = "".join(ch for ch in str(client_order_id or "").strip() if ch.isalnum() or ch in {"-", "_", "."})
+        if not raw_cid:
+            return None
+        text_id = raw_cid[:28] if raw_cid.startswith("t-") else f"t-{raw_cid[:26]}"
+        params: dict[str, Any] = {}
+        if symbol:
+            params["currency_pair"] = to_venue_symbol(symbol, "gateio")
+        try:
+            res = self._signed_request(
+                "GET",
+                f"/api/v4/spot/orders/{urllib.parse.quote(text_id, safe='')}",
+                params=params,
+            )
+        except BrokerError as err:
+            from quant_system.venues.perps.base import is_order_not_found_error
+
+            if is_order_not_found_error(err):
+                return None
+            raise
+        if not isinstance(res, dict) or not str(res.get("id") or "").strip():
+            return None
+        return {
+            "order_id": str(res.get("id") or "").strip(),
+            "client_order_id": str(res.get("text") or text_id),
+            "symbol": from_venue_symbol(str(res.get("currency_pair") or symbol or ""), "gateio"),
+            "side": str(res.get("side") or "").strip().upper(),
+            "quantity": to_float(res.get("amount"), 0.0),
+            "filled_quantity": to_float(res.get("filled_amount"), 0.0),
+            "limit_price": to_float(res.get("price"), 0.0),
+            "status": _normalize_gateio_status(res.get("status")),
+        }
+
     def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
         _acct, order_id, sym = unpack_order_ref_args(*args, **kwargs)
         if not order_id or not sym:

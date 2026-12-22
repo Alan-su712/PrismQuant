@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -185,6 +186,12 @@ class FuturesPaperBroker:
         now: datetime | None = None,
     ) -> dict[str, Any]:
         sym = str(symbol or "").strip().upper()
+        try:
+            px = float(exit_price)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": f"{sym} 平仓价格无效: {exit_price}"}
+        if not (math.isfinite(px) and px > 0.0):
+            return {"ok": False, "reason": f"{sym} 平仓价格无效: {exit_price}"}
         positions = self.state.setdefault("positions", {})
         pos = positions.pop(sym, None)
         if pos is None:
@@ -196,9 +203,6 @@ class FuturesPaperBroker:
         entry = float(pos["entry_price"])
         side = str(pos["side"]).upper()
         iso_margin = float(pos["isolated_margin_usd"])
-        px = float(exit_price)
-        if not (px == px and px > 0.0 and px != float("inf")):
-            return {"ok": False, "reason": f"{sym} 平仓价格无效: {exit_price}"}
         day_utc = ts[:10]
         if self.state.get("daily_pnl_day_utc") != day_utc:
             self.state["daily_pnl_usd"] = 0.0
@@ -261,9 +265,16 @@ class FuturesPaperBroker:
 
         for sym in list(positions.keys()):
             pos = positions[sym]
-            px = float(marks.get(sym) or pos.get("mark_price") or 0.0)
-            if px <= 0.0:
-                continue
+            raw_mark = marks.get(sym)
+            try:
+                px = float(raw_mark) if raw_mark is not None else float(pos.get("mark_price") or 0.0)
+            except (TypeError, ValueError):
+                px = 0.0
+            if not (math.isfinite(px) and px > 0.0):
+                fallback_px = float(pos.get("mark_price") or 0.0)
+                if not (math.isfinite(fallback_px) and fallback_px > 0.0):
+                    continue
+                px = fallback_px
             side = str(pos["side"]).upper()
             qty = float(pos["quantity"])
             entry = float(pos["entry_price"])
@@ -292,14 +303,15 @@ class FuturesPaperBroker:
             # 4) 可选结算一次 8h 资金费率（多头正费率付钱、空头收钱）
             if apply_funding and funding_rates and sym in funding_rates:
                 fr = float(funding_rates[sym])
-                f_delta = -(qty * px * fr) if side == "LONG" else (qty * px * fr)
-                self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + f_delta), 4)
-                self.state["funding_net_usd"] = round(float(self.state.get("funding_net_usd") or 0.0) + f_delta, 4)
-                pos["funding_paid_usd"] = round(float(pos.get("funding_paid_usd") or 0.0) + f_delta, 4)
+                if math.isfinite(fr):
+                    f_delta = -(qty * px * fr) if side == "LONG" else (qty * px * fr)
+                    self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + f_delta), 4)
+                    self.state["funding_net_usd"] = round(float(self.state.get("funding_net_usd") or 0.0) + f_delta, 4)
+                    pos["funding_paid_usd"] = round(float(pos.get("funding_paid_usd") or 0.0) + f_delta, 4)
 
             upnl = (px - entry) * qty if side == "LONG" else (entry - px) * qty
             iso_m = max(1e-6, float(pos["isolated_margin_usd"]))
-            pos["mark_price"] = round(px, 6)
+            pos["mark_price"] = round(px, 6) if px >= 0.001 else float(f"{px:.8g}")
             pos["notional_usd"] = round(qty * px, 2)
             pos["unrealized_pnl_usd"] = round(upnl, 2)
             pos["roe_pct"] = round(upnl / iso_m * 100.0, 2)

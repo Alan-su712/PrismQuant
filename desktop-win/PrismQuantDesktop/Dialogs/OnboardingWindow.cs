@@ -19,6 +19,7 @@ public sealed class OnboardingWindow : Window
     private readonly Border[] _stepBadges = new Border[5];
     private readonly TextBlock[] _stepLabels = new TextBlock[5];
     private readonly Control[] _stepPanes = new Control[5];
+    private readonly PrismQuantDesktop.Controls.SkiaStepProgressRail _stepRail = new(5);
     private readonly ContentControl _bodyHost = new();
     private readonly Button _btnPrev;
     private readonly Button _btnNext;
@@ -92,7 +93,7 @@ public sealed class OnboardingWindow : Window
         brandSp.Children.Add(UiFactory.MakePrismLogo(36));
         var brandTxtSp = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
         brandTxtSp.Children.Add(new TextBlock { Text = "PrismQuant", FontSize = 17, FontWeight = FontWeight.Bold, Foreground = Brushes.White, Tag = "keep_locale" });
-        brandTxtSp.Children.Add(new TextBlock { Text = "v0.40.0 Preview · 出厂引导", FontSize = 11, Foreground = new SolidColorBrush(Color.Parse("#94A3B8")) });
+        brandTxtSp.Children.Add(new TextBlock { Text = "v0.41.0 Preview · 出厂引导", FontSize = 11, Foreground = new SolidColorBrush(Color.Parse("#94A3B8")) });
         brandSp.Children.Add(brandTxtSp);
 
         var stepNames = new[]
@@ -151,11 +152,18 @@ public sealed class OnboardingWindow : Window
             Margin = new Thickness(20, 0, 16, 18),
             LineHeight = 16,
         };
+        var railLayer = new Grid { Margin = new Thickness(16, 4) };
+        _stepRail.HorizontalAlignment = HorizontalAlignment.Left;
+        _stepRail.Margin = new Thickness(18, 12, 0, 12);
+        railSp.Margin = new Thickness(0);
+        railLayer.Children.Add(_stepRail);
+        railLayer.Children.Add(railSp);
+
         Grid.SetRow(brandSp, 0);
-        Grid.SetRow(railSp, 1);
+        Grid.SetRow(railLayer, 1);
         Grid.SetRow(leftFoot, 2);
         leftGrid.Children.Add(brandSp);
-        leftGrid.Children.Add(railSp);
+        leftGrid.Children.Add(railLayer);
         leftGrid.Children.Add(leftFoot);
 
         // ─── 右侧：顶栏 + 步骤体 + 底栏 ──────────────────────────────
@@ -444,9 +452,10 @@ public sealed class OnboardingWindow : Window
     private void SetStep(int idx)
     {
         _step = Math.Clamp(idx, 0, 4);
+        _stepRail.SetStep(_step);
         _bodyHost.Content = _stepPanes[_step];
         MotionEngine.PlayTabCrossFade(_stepPanes[_step]);
-        if (LocaleService.IsEnglish && _stepPanes[_step] is Visual sv)
+        if (!LocaleService.IsDefaultChinese && _stepPanes[_step] is Visual sv)
             LocaleService.ApplyToTree(sv);
         _btnPrev.IsVisible = _step > 0;
         _btnFinishManual.IsVisible = _step == 4;
@@ -619,12 +628,12 @@ public sealed class OnboardingWindow : Window
         var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         var sp = new StackPanel { Spacing = 3 };
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(UiFactory.Badge("v0.40.0 PREVIEW", out _, "#FDE68A", "#30F59E0B"));
+        titleRow.Children.Add(UiFactory.Badge("v0.41.0 PREVIEW", out _, "#FDE68A", "#30F59E0B"));
         titleRow.Children.Add(new TextBlock { Text = "预览版说明与问题反馈", FontSize = 12, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#FDE68A")), VerticalAlignment = VerticalAlignment.Center });
         sp.Children.Add(titleRow);
         sp.Children.Add(new TextBlock
         {
-            Text = "当前版本由 Prism Studio (Alan Su) 持续高频迭代，部分实验性量化与多屏功能仍处于 Preview 预览验证期。如遇任何 Bug、界面错位或功能建议，欢迎及时前往 GitHub 提交 Issue！",
+            Text = "当前版本由 Prism Studio 持续高频迭代，部分实验性量化与多屏功能仍处于 Preview 预览验证期。如遇任何 Bug、界面错位或功能建议，欢迎及时前往 GitHub 提交 Issue！",
             FontSize = 11,
             Classes = { "muted" },
             TextWrapping = TextWrapping.Wrap,
