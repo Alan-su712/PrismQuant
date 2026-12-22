@@ -2,7 +2,7 @@
 
 > [English](AGENT_INTEGRATION.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用版本**：PrismQuant `v0.35.0`（核心实现位于 `quant_system/agent_bridge/`）
+> **适用版本**：PrismQuant `v0.41.0`（核心实现位于 `quant_system/agent_bridge/`）
 > **通信协议**：标准 Model Context Protocol（MCP）`2024-11-05` — 基于 `STDIO` 的 JSON-RPC 2.0（零重依赖纯标准库实现）
 
 ---

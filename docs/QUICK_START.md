@@ -1,9 +1,9 @@
-# PrismQuant v0.35.0 — Quick Start Guide
+# PrismQuant v0.41.0 — Quick Start Guide
 
 > [<- Back to README](../README.md) | **English** · [简体中文](QUICK_START_ZH.md)  
 > Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Go-Live Runbook](GO_LIVE_RUNBOOK.md) · [Claims & Evidence Ledger](CLAIMS.md)
 
-Get **PrismQuant v0.35.0** (`prismquant-os`, Apache License 2.0) running locally in under 5 minutes with **zero exchange API keys, zero cloud accounts, and zero local LLM dependencies**.
+Get **PrismQuant v0.41.0** (`prismquant-os`, Apache License 2.0) running locally in under 5 minutes with **zero exchange API keys, zero cloud accounts, and zero local LLM dependencies**.
 
 ---
 
@@ -86,13 +86,13 @@ pquant service stop
   - **Dual UI Design Style Switcher**: Open **Settings → General & Appearance** to switch zero-reload between **Android 16 Material You (M3 Expressive)** (default) and **Classic Aurora Glass**, persisted in `localStorage` across tabs alongside light/dark themes and 8 UI languages (`EN`, `ZH-CN`, `ZH-TW`, `JA`, `KO`, `DE`, `FR`, `ES`).
   - **Per-Tab Venue Isolation**: Open `http://127.0.0.1:8770/?venue=schwab` (US Equities, with **Schwab 23H extended-hours live quote merging** across pre-market/after-hours/overnight) side-by-side with `http://127.0.0.1:8770/?venue=binance` (Crypto). In the **Independent Trading Terminal**, live channels also offer an opt-in session-scoped **1-Click Fast Live Order** switch (inline confirmation to enable; skips repeated 2-step modals while keeping all 4 backend hard safety gates & single-order caps enforced, audited with `fast_order: true`).
 - **Interactive 0/35 Evidence & Falsification Ledger**: `http://127.0.0.1:8770/evidence`
-  - Zero external CDN dependencies; inspects all 35 pre-registered hypotheses (`0/35` survived), 7,977 logged trials, and Bailey–Lopez de Prado DSR decay. When optional local admin login lock is enabled, `/evidence` is protected by local admin authentication (returns HTTP `401` when unauthenticated).
+  - Zero external CDN dependencies; inspects all 35 pre-registered hypotheses (`0/35` survived), 7,988 logged trials, and Bailey–Lopez de Prado DSR decay. When optional local admin login lock is enabled, `/evidence` is protected by local admin authentication (returns HTTP `401` when unauthenticated).
 
 ---
 
 ## 3. End-to-End Demo Loop: Research -> Shadow Paper -> Live Candidate
 
-PrismQuant v0.35.0 connects factor research, high-fidelity friction simulation, forward shadow paper tracking, and SHA-256 fingerprinted live-candidate staging into one auditable loop:
+PrismQuant v0.41.0 connects factor research, high-fidelity friction simulation, forward shadow paper tracking, and SHA-256 fingerprinted live-candidate staging into one auditable loop:
 
 ```text
 Research OS -> Factor Lab (4D Matrix) -> Fast Backtest (Stage A vs B)
@@ -263,7 +263,7 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 
 ---
 
-## 5 Core Strategies + Custom `.py` 6-Gate AST Sandbox Plugins (`v0.35.0`)
+## 5 Core Strategies + Custom `.py` 6-Gate AST Sandbox Plugins (`v0.41.0`)
 
 PrismQuant ships **5 Core Built-in Strategies** (`pure_math_cta`, `broad_quant_50`, `intraday_pulse`, `core_index`, `alpha_stock_swing`), keeps 9 academic/unvalidated baselines tucked inside a collapsible drawer (`prismflow_ast_rmt` is retired), and lets you import your own or third-party `.py` strategies directly—no AI Agent/MCP required:
 

@@ -1,8 +1,8 @@
-# 前端可维护性说明（Dashboard · Lumen OS 2.0 / `v0.40.0`）
+# 前端可维护性说明（Dashboard · Lumen OS 2.0 / `v0.41.0`）
 
 > 适用目录：`quant_system/dashboard/`（另见 Windows 11 原生桌面端预览版 `desktop-win/PrismQuantDesktop/`）。本文件是开发者本地约定，不是宣传材料。
 > 只读审计：`python scripts/frontend_audit.py`（CI 也会跑，体积/翻译键超出预算会失败）。
-> 当前基线（`v0.40.0`，2026-12-19 实测）：9 个零构建纯 LF 外链 JS 共 **`1,502,011 B`**（已通过 `.gitattributes` 全平台锁定 LF，**0 WARN / 0 FAIL**；3,100 行后端翻译规则已按需懒加载至 `locales/en_backend_rules.json`），8 语种共 **`1,124`** 个 DOM 绑定 i18n 键（**0 未定义**）。
+> 当前基线（`v0.41.0`，2026-12-22 实测）：9 个零构建纯 LF 外链 JS 共 **`1,510,146 B`**（已通过 `.gitattributes` 全平台锁定 LF，**0 WARN / 0 FAIL**；3,100 行后端翻译规则已按需懒加载至 `locales/en_backend_rules.json`），8 语种共 **`1,124`** 个 DOM 绑定 i18n 键（**0 未定义**）。
 
 ## 1. 文件职责与加载顺序
 
@@ -38,7 +38,7 @@
 4. **JS 启动必须兼容测试沙箱**：不要使用 `window.setTimeout` / `window.fetch` 等只在真实浏览器挂载的成员；
    直接用全局 `setTimeout` / `fetch`。Node 测试沙箱没有这些 `window` 成员。
 5. **体积预算**：单文件建议 `<= 520,000 B`（~520 KB）、硬上限 `650,000 B`（~650 KB）；dashboard JS 总量建议 `<= 1,550,000 B`（~1.55 MB）、硬上限 `1,750,000 B`（~1.75 MB）。
-   预算由 `scripts/frontend_audit.py` 在 CI 检查（当前总量 **`1,502,011 B`** 处于绿区且远低于 `1,520,000 B` 目标线与 `1,750,000 B` 硬上限，`.gitattributes` 已全平台锁定 LF 换行）。
+   预算由 `scripts/frontend_audit.py` 在 CI 检查（当前总量 **`1,510,146 B`** 处于绿区且远低于 `1,520,000 B` 目标线与 `1,750,000 B` 硬上限，`.gitattributes` 已全平台锁定 LF 换行）。
 6. 提交前至少跑：`pytest tests/quant_system/test_frontend_static_linker.py tests/quant_system/test_dev_cli_and_tuning.py tests/quant_system/test_live_security_e2e.py tests/quant_system/test_ui_sovereignty_and_quant_v4.py -q`。
 
 ## 3. 为什么暂不拆分 `app_panels.js`

@@ -2,7 +2,7 @@
 
 > **Public Preview**: The Windows 11 native desktop client ships alongside `PrismQuant v0.41.0` as an actively evolving **Public Preview** (not final GA). Feedback and issue reports are welcomed!
 
-**100% native Windows 11 institutional multi-asset quant workstation** built with **C# .NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI** — **zero web-shell wrapper** (`71` source files / `31,991` LOC / `17` embedded assets).
+**100% native Windows 11 institutional multi-asset quant workstation** built with **C# .NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI** — **zero web-shell wrapper** (`95` source files / `49,753` LOC / `17` embedded assets).
 
 ## Download & Install (Recommended)
 

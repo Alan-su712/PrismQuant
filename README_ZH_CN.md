@@ -12,15 +12,17 @@
 
 ### 证据优先、本地优先的开源量化研究与交易操作系统
 
-**一个敢在开源仓库公开自己 `0/35` 失败假设、`7,977` 条研究试验记录与 Ed25519 签名证伪证据的量化底座。**
+**一个敢在开源仓库公开自己 `0/35` 失败假设、`7,988` 条研究试验记录与 Ed25519 签名证伪证据的量化底座。**
 
-A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen OS 2.0（`v0.40.0`）** · 零云托管 · 零 API 密钥 60 秒验证证据链
+A [PRISM Studio](https://github.com/prismquant-studio) project · 基于 **Lumen OS 2.0（`v0.41.0`）** · 零云托管 · 零 API 密钥 60 秒验证证据链
 
 [English](README.md) · **简体中文** · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
+> **v0.41.0 · Lumen OS 2.0（PyPI `prismquant-os`）重点更新**：AlphaForge（CADS）严格因果 2D 面板因子代数、因子法医尸检与确定性修复、Purged WF / CPCV PBO / DSR+HLZ 科研硬门禁、逐折重训与因子增量审核（负贡献自动剔除并退回纯基线），并公开真实历史因子消融与跨代进化对照实验；Deribit 障碍期权定价纠偏、40 项零信任 P0 回归修复、重构桌面端 8 语言实时翻译引擎（实时文本钩子 + 331 条补充译文）、Windows 内嵌 Python 3.12.8 一体机打包、Rust 伴生引擎，并将版本锚点统一同步至 v0.41.0（234 模块 / 793 依赖边，1,379 项测试 / 191 个测试文件）。
+
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Windows 11 桌面端: v0.40.0 预览版](https://img.shields.io/badge/Windows%2011%20%E6%A1%8C%E9%9D%A2%E7%AB%AF-v0.40.0%20%E9%A2%84%E8%A7%88%E7%89%88%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0)
+[![Windows 11 桌面端: v0.41.0 预览版](https://img.shields.io/badge/Windows%2011%20%E6%A1%8C%E9%9D%A2%E7%AB%AF-v0.41.0%20%E9%A2%84%E8%A7%88%E7%89%88%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.41.0)
 [![Falsification Ledger: 0/35 Survived](https://img.shields.io/badge/证伪账本-0%2F35%20通过-E11D48.svg)](docs/CLAIMS_ZH.md)
 [![Supply Chain: Ed25519 Signed](https://img.shields.io/badge/发布签名-Ed25519%20可验签-10B981.svg)](docs/RELEASE_SIGNING.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20语种%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
@@ -60,31 +62,31 @@ pquant data init --demo --market all && pquant dashboard --port 8770
 python examples/quickstart_demo.py
 ```
 
-### Windows 11 原生桌面端公开预览版（`v0.40.0 Preview`）
+### Windows 11 原生桌面端公开预览版（`v0.41.0 Preview`）
 
-想要更极致的本地桌面体验（Win11 亚克力/云母毛玻璃、GPU 硬件加速 120fps Skia K 线与作战墙星图、系统托盘驻留守护与多屏独立窗）？直接前往 [**GitHub Releases (`v0.40.0`)**](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) 下载：
+想要更极致的本地桌面体验（Win11 亚克力/云母毛玻璃、GPU 硬件加速 120fps Skia K 线与作战墙星图、系统托盘驻留守护与多屏独立窗）？直接前往 [**GitHub Releases (`v0.41.0`)**](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.41.0) 下载：
 
 | 分发包类型 | 文件名 | 说明 |
 | :--- | :--- | :--- |
-| **标准 Windows 安装向导（推荐）** | [`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) | Inno Setup 6 标准安装程序（内置 `.NET 10` 自包含运行库，**免装运行时双击即装**，自动注册开始菜单/桌面快捷方式与卸载入口） |
-| **绿色免安装便携包** | [`PrismQuant-Windows-x64-Preview.zip`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) | 解压即用便携版（需本机已安装 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)） |
+| **标准 Windows 安装向导（推荐）** | [`PrismQuant-Setup-v0.41.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.41.0) | Inno Setup 6 标准安装程序（内置 `.NET 10` 自包含运行库，**免装运行时双击即装**，自动注册开始菜单/桌面快捷方式与卸载入口） |
+| **绿色免安装便携包** | [`PrismQuant-Windows-x64-Preview.zip`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.41.0) | 解压即用便携版（需本机已安装 [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)） |
 
 > [!NOTE]
-> Windows 11 原生桌面端（`desktop-win/`，基于 **.NET 10 + Avalonia 11 + Skia + FluentAvalonia 2**）当前以 **公开预览版（`v0.40.0 Preview`）** 发布，详细源码构建与快捷键指南见 [`desktop-win/README.md`](desktop-win/README.md)。
+> Windows 11 原生桌面端（`desktop-win/`，基于 **.NET 10 + Avalonia 11 + Skia + FluentAvalonia 2**）当前以 **公开预览版（`v0.41.0 Preview`）** 发布，详细源码构建与快捷键指南见 [`desktop-win/README.md`](desktop-win/README.md)。
 
 ---
 
-## 界面预览（Windows 11 原生桌面端 · Lumen OS 2.0 · v0.40.0 Preview）
+## 界面预览（Windows 11 原生桌面端 · Lumen OS 2.0 · v0.41.0 Preview）
 
-**PrismQuant v0.40.0 Preview Windows 11 原生桌面端**实机 `2880×1800` 高清脱敏演示截图（模拟盘展示数据，**仅用于界面布局与交互预览，不代表任何实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
+**PrismQuant v0.41.0 Preview Windows 11 原生桌面端**实机 `2880×1800` 高清脱敏演示截图（模拟盘展示数据，**仅用于界面布局与交互预览，不代表任何实盘或回测收益**；真实策略检验结果见下方 `0/35` 证伪账本）：
 
 | 首页总览 · 组合净值曲线、风控红线与美股 12 板块热力图 | 市场分析 · 全球核心指数、12 行业热力图、涨跌瀑布与 H19 20 强 |
 | :---: | :---: |
-| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.40.0 Preview Windows 11 原生桌面端首页总览与 12 板块热力图" width="100%" /> | <img src="docs/assets/preview_v040_desktop_market.png" alt="PrismQuant v0.40.0 Preview Windows 11 市场分析与 12 板块热力图" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.41.0 Preview Windows 11 原生桌面端首页总览与 12 板块热力图" width="100%" /> | <img src="docs/assets/preview_v040_desktop_market.png" alt="PrismQuant v0.41.0 Preview Windows 11 市场分析与 12 板块热力图" width="100%" /> |
 | **Lumen 作战墙 · 120fps 三市场跨资产共振星图与实时异动流** | **交易终端 · Skia K 线 + MACD、L1 NBBO 盘口与极速下单** |
-| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.40.0 Preview Windows 11 Lumen 作战墙三市场共振星图" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.40.0 Preview Windows 11 交易终端 Skia K 线与 L1 盘口" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.41.0 Preview Windows 11 Lumen 作战墙三市场共振星图" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.41.0 Preview Windows 11 交易终端 Skia K 线与 L1 盘口" width="100%" /> |
 | **量化研究台 · DuckDB 64.8 万行截面、GP-2013 OOS 曲线与滚动 IC** | **系统设置 · 16 大配置分区、官方券商 Logo 卡片与 OAuth2 倒计时** |
-| <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.40.0 Preview Windows 11 量化研究台 DuckDB 截面与滚动 IC" width="100%" /> | <img src="docs/assets/preview_v040_desktop_settings.png" alt="PrismQuant v0.40.0 Preview Windows 11 系统设置与官方券商卡片" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.41.0 Preview Windows 11 量化研究台 DuckDB 截面与滚动 IC" width="100%" /> | <img src="docs/assets/preview_v040_desktop_settings.png" alt="PrismQuant v0.41.0 Preview Windows 11 系统设置与官方券商卡片" width="100%" /> |
 
 ---
 
@@ -97,7 +99,7 @@ python examples/quickstart_demo.py
 | **核心数学算子、PitGate、DSR 衰减与队列撮合** | **是（3 秒）** | `python examples/quickstart_demo.py` | 确定性合成数据，零密钥零网络 |
 | **0/35 证伪账本与 5 大典型死法复现** | **是（3–5 秒）** | `pquant evidence --json` / `python examples/falsification_cases/run_5_failure_modes.py` | 主仓内置 5 大典型死法离线复现（[`examples/falsification_cases/`](examples/falsification_cases/)）；全量 35 套脱敏策略源码与配置已独立归档于 [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) |
 | **Lumen OS 演示仓与 CTA 回测** | **是（60 秒）** | `pquant data init --demo --market all && pquant backtest --mode cta` | 使用 `offline_deterministic_benchmark` 合成数据，严禁晋级实盘提案 |
-| **1,282 项自动化测试（188 文件）、230 模块契约与发布脱敏审计** | **是（CI 全绿）** | `pytest tests -q && pquant release-audit --json` | Ubuntu/Windows × Python 3.11/3.12 离线可复现；25 子包、771 条依赖边、0 违规 |
+| **1,379 项自动化测试（191 文件）、234 模块契约与发布脱敏审计** | **是（CI 全绿）** | `pytest tests -q && pquant release-audit --json` | Ubuntu/Windows × Python 3.11/3.12 离线可复现；25 子包、793 条依赖边、0 违规 |
 | **H1–H35 历史全美股/期权策略源码与重跑（2010–2024）** | **源码全公开 / 原始数据私有** | [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · [`docs/research/STRATEGY_LIBRARY.md`](docs/research/STRATEGY_LIBRARY.md) | 全部 35 套脱敏策略代码、PIT 因子与配置已公开于独立归档仓；原始 PIT 行情与 SEC/期权仓因版权与体积未随公开仓分发 |
 
 ---
@@ -113,7 +115,7 @@ python examples/quickstart_demo.py
 | **覆盖市场（12 家渠道）** | 平台优先美股现货与 ETF（5 大券商：**Schwab / IBKR / Alpaca / Tradier / Moomoo**，Yahoo 仅兜底）、7×24 加密永续合约（7 大交易所：**Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid**，Binance HTTP 451 自动降级 OKX）、链上预测市场（**Polymarket Route A Phase 9**） |
 | **决策与执行双核** | **Pure-Math CTA × Alpha-X v3**（`1h/4h/1d` 柔和多周期合成 + 截面动量 + **Gârleanu & Pedersen (2013)** 精确闭式动态再平衡 + **Man AHL (2015)** 钟形响应 + Bybit/OKX 真实资金费率/OI + Ledoit-Wolf QP + 目标波动率杠杆）× **`ConvexityExecutionFSM`**（Maker 0.02% 降费 + ATR 硬止损 + 保本后 `+1.80R` 赢家加仓 + 移动止盈）+ **5 套核心策略** & 自定义 `.py` 6 关 AST 沙箱插件（9 个学术基线折叠） |
 | **研究台与机构级中台** | **Lumen OS 2.0**：DuckDB L2/L3 本地富数据仓、**EDFS** + **双循环自主 LLM 研究** + 进程级气隙守卫、**6 条机构级中台 API（`routes_institutional.py`：组合 VaR/压力测试、多策略 TCA、蒙特卡洛块状 Bootstrap、逐帧复盘影院、期权 GEX/IV 曲面、AI 副驾诊断）**、**影子盘晋级人工审批闭环**、防前视 Point-in-Time 硬锁、AST 安全因子实验室、真实逐笔 Footprint、4-State 因果 HMM 与 80/20 硬锁盲测 |
-| **原生桌面端 + 8 语种 Web & CLI** | **Windows 11 原生桌面端预览版（`desktop-win/`，.NET 10 + Avalonia 11 + Skia 120fps，71 文件 / 31,991 行 C#）**，内置 Win11 亚克力/云母毛玻璃、Lumen 作战墙星图、系统托盘常驻、12 家官方券商 Logo 卡片与标准 Inno Setup `.exe` 安装向导；同步提供 **9 个零构建 Web JS 模块（`1,502,011 B` LF）**、**8 语种实时切换**与 **42 个 CLI 子命令** |
+| **原生桌面端 + 8 语种 Web & CLI** | **Windows 11 原生桌面端预览版（`desktop-win/`，.NET 10 + Avalonia 11 + Skia 120fps，95 文件 / 49,753 行 C#）**，内置 Win11 亚克力/云母毛玻璃、Lumen 作战墙星图、系统托盘常驻、12 家官方券商 Logo 卡片与标准 Inno Setup `.exe` 安装向导；同步提供 **9 个零构建 Web JS 模块（`1,510,146 B` LF）**、**8 语种实时切换**与 **42 个 CLI 子命令** |
 | **安全与风控工程** | **PrismVault**（scrypt + AES-256-GCM + TOTP + HMAC 审计链）、可选本地管理员登录锁（启用时保护 `/evidence`）、M2 协作式审计钩子插件子进程沙箱（`plugin_sandbox.py`）与 **EDFS OS 级评估器沙箱（`edfs/sandbox.py`：Windows AppContainer/Job Object & POSIX 隔离进程、零 `pickle`、严格 JSON IPC）**、全局 `KILL_SWITCH`（7 加密永续渠道撤销开仓挂单并保留 `reduceOnly` 止损）、硬性 `<= 30×` 全局杠杆封顶（`40×`/`125×` 沙盒亦永久封禁；TradFi `<= 10×`/盘外 `<= 3×`）、美股 `LiveBroker` fsync 预写意图与独立 `<= 1s` 急停监视器、M1 多服务监督器、M3 30 天浸泡与实盘上线门禁 |
 | **AI 协作边界** | 原生 **STDIO MCP Server**（一键对接 **13 大本地 AI 客户端**：`antigravity` / `claude-code` / `cursor` / `codex` / `opencode` / `openclaw` / `hermes` / `pi` / `deepseek-harness` / `zcode` / `workbuddy` / `qoder` / `kimi-code`）+ EDFS 事件驱动 AI 调度研究台 + 2026 前沿模型库；**LLM 严禁接触实盘下单键** |
 
@@ -160,7 +162,7 @@ flowchart TB
 
     subgraph L5["5. 双形态交互工作站与只读 AI 协作界面"]
         direction LR
-        WIN["Windows 11 原生桌面端（v0.40.0 Preview）<br/>.NET 10 · Avalonia 11 · Skia 120fps<br/>Win11 亚克力 · 作战墙星图 · Setup .exe"]:::ctrl
+        WIN["Windows 11 原生桌面端（v0.41.0 Preview）<br/>.NET 10 · Avalonia 11 · Skia 120fps<br/>Win11 亚克力 · 作战墙星图 · Setup .exe"]:::ctrl
         WEB["Web 看板 :8770 与 42 条 CLI<br/>9 零构建 JS (1.50 MB) · 8 语种<br/>独立下单终端 · Schwab 23H"]:::ctrl
         MCP["原生 STDIO MCP + EDFS 调度台<br/>13 大本地 AI 客户端 · 2026 模型库<br/>严禁触碰实盘下单权限"]:::ctrl
     end
@@ -207,8 +209,8 @@ flowchart TB
 
 ### 2. 多市场双核引擎与独立下单终端
 - **Web 多标签页渠道隔离（`http://127.0.0.1:8770/`）**：Web 看板与 CLI 原生支持 **8 语种实时切换**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）；内置清透珠光白 & 深邃极光双主题与双层动态流光背景、真毛玻璃通知中心、光学旗舰「关于系统」面板；可同时打开 `?venue=schwab` 盯美股与 `?venue=binance` 跑加密，状态彻底隔离。
-- **美股传统金融（TradFi · 平台优先与 LiveBroker 安全加固）**：平台优先接入 4 大美股券商官方数据（Schwab / IBKR / Alpaca / Tradier，Yahoo 仅兜底），支持 **5×23 全时段交易与微结构风控护栏**（盘前/常规/盘后/夜盘、20:00–21:00 ET 清算窗硬阻断、非 RTH 强制限价、开收盘竞价缓冲、独立点差熔断与 `0.75×/0.50×` 薄流动性仓位折减，保护性止损平仓不打折）；v0.35.0 加固美股 **`LiveBroker`**（fsync 预写意图日志、并发代次保护、确认成交结算、保护性 `SELL` 豁免、独立 `<= 1s` 急停监视器，TradFi 杠杆 `<= 10×`/盘外 `<= 3×`）；内置 **5 套核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`alpha_stock_swing` 等）+ 自定义 `.py` 6 关 AST 沙箱插件（9 个学术基线折叠）。
-- **7×24 加密衍生品（Crypto Omni · Alpha-X Phase 0–2 与实盘安全加固）**：平台优先接入主流交易所官方行情与资金费率/OI（Binance / Bybit V5 / OKX V5，**Binance HTTP 451 自动降级 OKX**，`binance.vision` 镜像仅兜底）；内置 **TradingView Lightweight Charts 专业 K 线引擎**、CTA 冻结版本（`alpha_x_cta_v3_frozen_202612` · 硬顶 `<= 3×`）、逐币真实资金费率周期（1h/2h/4h/8h）、**模拟盘 vs 回测漂移审计（`pquant perp drift`，超阈值自动触发 EDFS P0）**、**含退市合约 PIT 归档与乘数校正（`pquant perp pit`）**、**零下单现期套息影子账本（`pquant perp carry`）**；v0.35.0 实盘执行全面加固（7 大加密永续渠道真实 `KILL_SWITCH` 撤销开仓挂单并保留 `reduceOnly` 止损、确定性 `client_order_id` 预写与超时对账、硬性 `<= 30×` 全局杠杆封顶且 `40×`/`125×` 即使在沙盒也永久封禁、`>= 5×` 强制 8 语种风险弹窗）；同步配齐加密复盘与日志及 `PrismChronos` 64B 定长 HLC WAL 内核。
+- **美股传统金融（TradFi · 平台优先与 LiveBroker 安全加固）**：平台优先接入 4 大美股券商官方数据（Schwab / IBKR / Alpaca / Tradier，Yahoo 仅兜底），支持 **5×23 全时段交易与微结构风控护栏**（盘前/常规/盘后/夜盘、20:00–21:00 ET 清算窗硬阻断、非 RTH 强制限价、开收盘竞价缓冲、独立点差熔断与 `0.75×/0.50×` 薄流动性仓位折减，保护性止损平仓不打折）；v0.41.0 加固美股 **`LiveBroker`**（fsync 预写意图日志、并发代次保护、确认成交结算、保护性 `SELL` 豁免、独立 `<= 1s` 急停监视器，TradFi 杠杆 `<= 10×`/盘外 `<= 3×`）；内置 **5 套核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`alpha_stock_swing` 等）+ 自定义 `.py` 6 关 AST 沙箱插件（9 个学术基线折叠）。
+- **7×24 加密衍生品（Crypto Omni · Alpha-X Phase 0–2 与实盘安全加固）**：平台优先接入主流交易所官方行情与资金费率/OI（Binance / Bybit V5 / OKX V5，**Binance HTTP 451 自动降级 OKX**，`binance.vision` 镜像仅兜底）；内置 **TradingView Lightweight Charts 专业 K 线引擎**、CTA 冻结版本（`alpha_x_cta_v3_frozen_202612` · 硬顶 `<= 3×`）、逐币真实资金费率周期（1h/2h/4h/8h）、**模拟盘 vs 回测漂移审计（`pquant perp drift`，超阈值自动触发 EDFS P0）**、**含退市合约 PIT 归档与乘数校正（`pquant perp pit`）**、**零下单现期套息影子账本（`pquant perp carry`）**；v0.41.0 实盘执行全面加固（7 大加密永续渠道真实 `KILL_SWITCH` 撤销开仓挂单并保留 `reduceOnly` 止损、确定性 `client_order_id` 预写与超时对账、硬性 `<= 30×` 全局杠杆封顶且 `40×`/`125×` 即使在沙盒也永久封禁、`>= 5×` 强制 8 语种风险弹窗）；同步配齐加密复盘与日志及 `PrismChronos` 64B 定长 HLC WAL 内核。
 - **独立下单终端（Trading Terminal）**：TradingView 风格交互式多周期 K 线（SMA/EMA/BOLL/VWAP/MACD/RSI）、全市场即时搜索、加密直连公开 WS 盘口（L2 depth10 + aggTrade）、美股明示 `feed_source` 的 L1 代理报价；实盘下单由 `KILL_SWITCH` + `PrismVault` + 单笔限额 + 手输标的二次确认四重门禁把守。
 - **预测市场三支柱（Prediction Markets）**：剥离盲目赌方向，聚焦 **支柱 1 组合/逻辑约束套利（`pquant predict arb`）**、**支柱 2 Deribit 期权曲面隐含概率对齐与超级复制评估（`pquant predict deribit`）**、**支柱 3 CLOB 实盘 5 重门禁与配对 Brier 统计效力检验（`pquant predict gates`）**，按 Material You 分区重构界面。
 
@@ -339,7 +341,7 @@ PrismQuant 开源的是经得起实盘折腾的 **“造船厂”**，而不是�
    ```
 3. **直接粘贴给你的本地 AI Agent 开始共驾开发**（可直接复制使用的黄金 Prompt 模板）：
    > *“请阅读 `docs/PLUGIN_SDK.md`、`quant_system/research_os/cta_engine.py` 与示范插件 `plugins/example_volatility_guard/`。在 `.prismquant/plugins/my_cta_alpha/` 为我实现一个严格因果、零未来函数的多周期动量与资金费率 CTA 算子，补齐 pytest 单元测试，并用 `pquant backtest` 和 `pquant plugin sandbox` 跑完样本外验证，输出夏普、最大回撤、换手磨损与过拟合风险诊断。”*
-   - 你也可以先在网页 **Lumen OS 1.5 → Factor Lab** 里用无 `eval` AST 公式 1 秒跑出 **0–100 因子体检罗盘** 与共线性去重矩阵，筛出有效因子后再交给 AI 封装成插件。
+   - 你也可以先在网页 **Lumen OS 2.0 → Factor Lab** 里用无 `eval` AST 公式 1 秒跑出 **0–100 因子体检罗盘** 与共线性去重矩阵，筛出有效因子后再交给 AI 封装成插件。
 4. **过三道造船厂“硬质检台”**（把 99% 过拟合伪 Alpha 提前枪毙）：
    ```bash
    pquant backtest --mode cta --market crypto --interval 1h --limit 2000   # 样本外硬锁 + 扣费滑点验算
@@ -386,9 +388,9 @@ PrismQuant 开源的是经得起实盘折腾的 **“造船厂”**，而不是�
    - **加密微结构 & 中高频研究**：直接对接 [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)，并用 [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py)（严格 Price-Time Priority 队列撮合）与 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) 做延迟注入与 Maker 排队成交仿真。
 3. **强制工程与统计回归门禁（本地 & CI 一条龙）**
    ```bash
-   python scripts/check_module_contracts.py                               # 230 个受控 Python 模块 AST 分层依赖（25 子包、771 依赖边、0 违规）
+   python scripts/check_module_contracts.py                               # 234 个受控 Python 模块 AST 分层依赖（25 子包、793 依赖边、0 违规）
    ruff check --select F,E9 quant_system prismquant tests examples        # 零致命语法/未定义缺陷
-   pytest -q -m "not slow" tests/quant_system/                            # 1,282 项自动化测试（188 个测试文件）全仓回归守护
+   pytest -q -m "not slow" tests/quant_system/                            # 1,379 项自动化测试（191 个测试文件）全仓回归守护
    pquant plugin audit && pquant release-audit                            # 权限最小化 + 防私有数据外泄
    ```
 
@@ -455,19 +457,19 @@ PrismQuant 能帮你省掉数月重复造轮子与踩工程深坑的弯路，但
 
 ## 诚实成熟度披露
 
-- **可用于研究与模拟盘（`v0.40.0 · Lumen OS 2.0`）**：PIT 防前视加载器与进程级气隙守卫、H1–H35 证伪账本、**Lumen OS 2.0** 量化研究台与机构级中台（`routes_institutional.py` 6 条机构分析 API + 影子盘晋级人工 `approve`/`reject` 审批闭环 + **EDFS** + 双循环自主 LLM 研究 + Gârleanu & Pedersen 2013 + Man AHL 2015 顶刊量化内核 + Stage A/B 快速回测）+ DuckDB L2/L3 富数据仓（平台优先接入美股 5 大券商含 Moomoo 与加密 7 大渠道，Binance HTTP 451 自动降级 OKX）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘 + **5 套核心策略** + 自定义 `.py` 6 关 AST 沙箱插件、**Windows 11 原生桌面端（`v0.40.0` 公开预览版，.NET 10 + Avalonia 11 + Skia 120fps，Inno Setup `.exe` 安装向导 + 便携 `.zip`）**、**9 个零构建 Web JS 模块（`1,502,011 B` LF）**、**8 语种** Web 与 **42 个 CLI 子命令**、**3×2 全对称 6 层风控中心**、独立下单终端（美股 23H 夜盘实时合并 + 实盘 1 键快速下单）、预测市场 Phase 9（5 层 CLOB 实盘门禁 + Deribit 期权曲面 + 配对 Brier 检验）、PrismVault 零信任金库、M2 子进程插件沙箱（`plugin_sandbox.py`）与 EDFS OS 级评估器沙箱（`edfs/sandbox.py`）、原生 MCP Server + **13 端本地 AI 客户端**、SQLite WAL 审计事件索引、**230 个受控 Python 模块（25 子包、771 条模块级边、0 违规）** 与 **1,282 项自动化测试（188 个测试文件）**。
+- **可用于研究与模拟盘（`v0.41.0 · Lumen OS 2.0`）**：PIT 防前视加载器与进程级气隙守卫、H1–H35 证伪账本、**Lumen OS 2.0** 量化研究台与机构级中台（`routes_institutional.py` 6 条机构分析 API + 影子盘晋级人工 `approve`/`reject` 审批闭环 + **EDFS** + 双循环自主 LLM 研究 + Gârleanu & Pedersen 2013 + Man AHL 2015 顶刊量化内核 + Stage A/B 快速回测）+ DuckDB L2/L3 富数据仓（平台优先接入美股 5 大券商含 Moomoo 与加密 7 大渠道，Binance HTTP 451 自动降级 OKX）、美股/加密双市场 **Pure-Math CTA × Alpha-X v3** 模拟盘 + **5 套核心策略** + 自定义 `.py` 6 关 AST 沙箱插件、**Windows 11 原生桌面端（`v0.41.0` 公开预览版，.NET 10 + Avalonia 11 + Skia 120fps，Inno Setup `.exe` 安装向导 + 便携 `.zip`）**、**9 个零构建 Web JS 模块（`1,510,146 B` LF）**、**8 语种** Web 与 **42 个 CLI 子命令**、**3×2 全对称 6 层风控中心**、独立下单终端（美股 23H 夜盘实时合并 + 实盘 1 键快速下单）、预测市场 Phase 9（5 层 CLOB 实盘门禁 + Deribit 期权曲面 + 配对 Brier 检验）、PrismVault 零信任金库、M2 子进程插件沙箱（`plugin_sandbox.py`）与 EDFS OS 级评估器沙箱（`edfs/sandbox.py`）、原生 MCP Server + **13 端本地 AI 客户端**、SQLite WAL 审计事件索引、**234 个受控 Python 模块（25 子包、793 条模块级边、0 违规）** 与 **1,379 项自动化测试（191 个测试文件）**。
 - **实盘路由（实验阶段，默认关闭）**：所有实盘委托路径默认锁定为模拟盘，背后由多层实盘安全加固兜底（7 大加密永续渠道真实 `KILL_SWITCH` 撤销开仓挂单并保留 `reduceOnly` 止损、确定性 `client_order_id` 预写与超时对账、全局 `<= 30×` 硬杠杆封顶且 `40×`/`125×` 沙盒亦永久封禁、TradFi `<= 10×`/盘外 `<= 3×`、美股 `LiveBroker` fsync 预写意图、并发代次保护、确认成交结算、保护性 `SELL` 豁免及独立 `<= 1s` 急停监视器）。投入真金白银前请至少连续运行 **30–90 天**模拟盘前向浸泡（`pquant soak status`），核验真实滑点与回撤，并通过 `pquant go-live check` 全项门禁。
-- **v0.40.0 已知边界与渠道实盘验证分级（诚实披露）**：(1) **Tier 1（作者真账号实测验证）**：**Charles Schwab（嘉信理财）**、**Binance（币安）**、**Bybit** 已由作者真实账号实机跑通验证；**Tier 2（实验级 · 仅过模拟盘与 Mock 对抗单测）**：**OKX**、**IBKR（盈透）**、**Moomoo（富途牛牛）** 与 **Polymarket CLOB 实盘** 已按官方协议实现并过单测，但**尚未经作者真人实盘资金验货**，请务必先在模拟盘或极小额自测并欢迎提交实盘反馈；**Tier 3（代码默认硬锁模拟/只读）**：Bitget 因不支持远端校验提现权限默认硬禁实盘解锁；Gate.io / KuCoin 未实现交易所端止损默认禁实盘新开仓；Hyperliquid 为纯只读；Alpaca / Tradier 默认指向 Paper/Sandbox 客户端级接入。(2) **Windows 桌面端公开预览版**：`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe` 为开源未购商业代码签名的公开预览安装包（Windows SmartScreen 首次运行可能弹出未知发布者提示，可核对 Release 哈希与 GitHub Actions 构建溯源）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自定义 `.py` 策略须通过 6 关 AST 安全与防未来函数安检且默认 `paper_only`。
+- **v0.41.0 已知边界与渠道实盘验证分级（诚实披露）**：(1) **Tier 1（作者真账号实测验证）**：**Charles Schwab（嘉信理财）**、**Binance（币安）**、**Bybit** 已由作者真实账号实机跑通验证；**Tier 2（实验级 · 仅过模拟盘与 Mock 对抗单测）**：**OKX**、**IBKR（盈透）**、**Moomoo（富途牛牛）** 与 **Polymarket CLOB 实盘** 已按官方协议实现并过单测，但**尚未经作者真人实盘资金验货**，请务必先在模拟盘或极小额自测并欢迎提交实盘反馈；**Tier 3（代码默认硬锁模拟/只读）**：Bitget 因不支持远端校验提现权限默认硬禁实盘解锁；Gate.io / KuCoin 未实现交易所端止损默认禁实盘新开仓；Hyperliquid 为纯只读；Alpaca / Tradier 默认指向 Paper/Sandbox 客户端级接入。(2) **Windows 桌面端公开预览版**：`PrismQuant-Setup-v0.41.0-Preview-win-x64.exe` 为开源未购商业代码签名的公开预览安装包（Windows SmartScreen 首次运行可能弹出未知发布者提示，可核对 Release 哈希与 GitHub Actions 构建溯源）。(3) `deploy/cloud-executor/` 仅提供部署脚手架与签名控制面模板，未随包发布云端执行守护进程。(4) 无本地 DuckDB 真实数据时 Lumen OS 降级为合成演示数据，该模式下严禁晋级冠军配方或发出实盘提案。(5) 工作区 `.prismquant/plugins/` 下用户插件默认不自动执行，需显式设置 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自定义 `.py` 策略须通过 6 关 AST 安全与防未来函数安检且默认 `paper_only`。
 
 ---
 
 ## 文档索引
 
-### 核心阅读文件（v0.40.0 · 中英双语）
+### 核心阅读文件（v0.41.0 · 中英双语）
 
 | # | 文档主题 | 中文版 | English | 内容摘要 |
 | :-: | :--- | :--- | :--- | :--- |
-| 1 | **资产盘点** | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | 25 子包 / 230 受控 Python 模块（771 边、0 违规）、9 零构建前端 JS（`1,502,011 B` LF）、`desktop-win/`（71 文件 / 31,991 行）、12 渠道、42 个 CLI 子命令与 1,282 项测试全景 |
+| 1 | **资产盘点** | [`docs/ASSET_INVENTORY_ZH.md`](docs/ASSET_INVENTORY_ZH.md) | [`docs/ASSET_INVENTORY.md`](docs/ASSET_INVENTORY.md) | 25 子包 / 234 受控 Python 模块（793 边、0 违规）、9 零构建前端 JS（`1,510,146 B` LF）、`desktop-win/`（95 文件 / 49,753 行）、12 渠道、42 个 CLI 子命令与 1,379 项测试全景 |
 | 2 | **Windows 11 桌面端预览版** | [`desktop-win/README.md`](desktop-win/README.md) | [`desktop-win/README.md`](desktop-win/README.md) | `.NET 10 + Avalonia 11 + Skia 120fps` 原生工作站、Inno Setup `.exe` 安装向导、Win11 亚克力/云母、作战墙星图与源码构建指南 |
 | 3 | **快速开始** | [`docs/QUICK_START_ZH.md`](docs/QUICK_START_ZH.md) | [`docs/QUICK_START.md`](docs/QUICK_START.md) | 5 分钟零密钥启动、5 步新手引导、自定义 `.py` 策略导入、快速回测与 13 端 MCP 导出 |
 | 3 | **数据说明** | [`docs/DATA_SPECIFICATION_ZH.md`](docs/DATA_SPECIFICATION_ZH.md) | [`docs/DATA_SPECIFICATION.md`](docs/DATA_SPECIFICATION.md) | DuckDB `rich_bars` 表结构、L0–L3 富度分级、PIT 防泄漏、合成数据红线与 SQLite WAL 索引 |

@@ -12,13 +12,13 @@
 
 ### 本地優先的開源量化研究與交易作業系統
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · 基於 Lumen OS 2.0 (`v0.40.0`) · 專為獨立量化交易者打造的機構級研究與執行底座**
+**A [PRISM Studio](https://github.com/prismquant-studio) project · 基於 Lumen OS 2.0 (`v0.41.0`) · 專為獨立量化交易者打造的機構級研究與執行底座**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · **繁體中文** · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Windows 11 桌面端: v0.40.0 預覽版](https://img.shields.io/badge/Windows%2011%20Desktop-v0.40.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0)
+[![Windows 11 桌面端: v0.41.0 預覽版](https://img.shields.io/badge/Windows%2011%20Desktop-v0.41.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.41.0)
 [![Lumen OS 2.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%202.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE_ZH.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL.md)
 [![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](ARCHITECTURE_ZH.md)
@@ -36,13 +36,13 @@
 </div>
 
 > [!IMPORTANT]
-> **v0.40.0 · Lumen OS 2.0（PyPI `prismquant-os`）重點更新**：全新發布 **Windows 11 原生桌面端公開預覽版**（`.NET 10 + Avalonia 11 + Skia 120fps`，提供免裝運行時的標準 Inno Setup 安裝程式 [`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) 與可攜包 `PrismQuant-Windows-x64-Preview.zip`）、**6 條機構級中台 API（`routes_institutional.py`）** 與影子盤晉級人工審批閉環、**12 家官方券商與交易所（新增 Moomoo）**、**預測市場 Phase 9 全端防線**、**EDFS + 進程級 2025+ 物理氣隙守衛 + OS 級評估器沙盒**，以及 **230 個受控 Python 模組（25 子包、771 邊、0 違規）、9 個零建置 Web JS 模組（`1,502,011 B` LF）、42 個 CLI 子指令、13 端本地 MCP 與 1,282 項自動化測試（188 個測試檔）**（詳見 [CHANGELOG.md](CHANGELOG.md) 與 [desktop-win/README.md](desktop-win/README.md)）。
+> **v0.41.0 · Lumen OS 2.0（PyPI `prismquant-os`）重點更新**：AlphaForge（CADS）嚴格因果 2D 面板因子代數、因子法醫屍檢與確定性修復、Purged WF / CPCV PBO / DSR+HLZ 科研硬門檻、逐折重訓與因子增量審核（負貢獻自動剔除並退回純基線），並公開真實歷史因子消融與跨代進化對照實驗；Deribit 障礙期權定價糾偏、40 項零信任 P0 回歸修復、重構桌面端 8 語言即時翻譯引擎（即時文字鉤子 + 331 條補充譯文）、Windows 內嵌 Python 3.12.8 一體機打包、Rust 伴生引擎，並將版本錨點統一同步至 v0.41.0（234 模組 / 793 依賴邊，1,379 項測試 / 191 個測試檔案）。
 
 | Windows 11 桌面端預覽 · 總覽與 12 板塊熱力圖 | Windows 11 桌面端預覽 · 交易終端與 K 線盤口 |
 | :---: | :---: |
-| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.40.0 Preview Windows 11 桌面端總覽" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.40.0 Preview Windows 11 桌面端交易終端" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.41.0 Preview Windows 11 桌面端總覽" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.41.0 Preview Windows 11 桌面端交易終端" width="100%" /> |
 | **Lumen 作戰牆 · 三市場共振星圖** | **量化研究台 · DuckDB 截面與滾動 IC** |
-| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.40.0 Preview Windows 11 作戰牆" width="100%" /> | <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.40.0 Preview Windows 11 量化研究台" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.41.0 Preview Windows 11 作戰牆" width="100%" /> | <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.41.0 Preview Windows 11 量化研究台" width="100%" /> |
 
 ---
 
@@ -56,8 +56,8 @@
 | :--- | :--- |
 | **覆蓋市場** | 平台優先美股現貨與 ETF（Schwab / IBKR / Alpaca / Tradier，Yahoo 僅兜底）、7×24 加密永續合約（Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid，Binance HTTP 451 自動降級 OKX）、鏈上預測市場（Polymarket Route A） |
 | **決策與執行雙核** | **Pure-Math CTA × Alpha-X v3**（`1h/4h/1d` 柔和多週期合成 + 橫截面動量 + **Gârleanu & Pedersen (2013)** 精確閉式動態再平衡 + **Man AHL (2015)** 鐘形響應 + Bybit/OKX 真實資金費率/OI + Ledoit-Wolf QP + 目標波動率槓桿）× **`ConvexityExecutionFSM`**（Maker 0.02% 降費 + ATR 硬止損 + 保本後 `+1.80R` 贏家加碼 + 移動止盈）+ **5 套核心策略** & 自訂 `.py` 6 關 AST 沙盒外掛（9 個學術基線折疊） |
-| **研究作業系統** | **Lumen OS 1.5**：DuckDB L2/L3 本地富資料倉、**EDFS** + **雙循環自主 LLM 研究** + 進程級氣隙守衛、防前視 Point-in-Time 硬鎖、AST 安全因子實驗室、真實逐筆 Footprint、4-State 因果 HMM、80/20 硬鎖盲測與多折 Walk-Forward |
-| **多語言與互動終端** | **9 個零建置 JS 模組（1,728,820 B）**，Web 看板與 **42 個 CLI 子指令**全面支援 **8 語種（1,124 個 DOM i18n 鍵）零重新整理即時切換**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español）、Material You / Aurora 雙風格與多分頁渠道隔離 |
+| **研究作業系統** | **Lumen OS 2.0**：DuckDB L2/L3 本地富資料倉、**EDFS** + **雙循環自主 LLM 研究** + 進程級氣隙守衛、防前視 Point-in-Time 硬鎖、AST 安全因子實驗室、真實逐筆 Footprint、4-State 因果 HMM、80/20 硬鎖盲測與多折 Walk-Forward |
+| **多語言與互動終端** | **9 個零建置 JS 模組（1,510,146 B）**，Web 看板與 **42 個 CLI 子指令**全面支援 **8 語種（1,124 個 DOM i18n 鍵）零重新整理即時切換**（简中 / 繁中 / EN / 日本語 / 한국어 / Deutsch / Français / Español）、Material You / Aurora 雙風格與多分頁渠道隔離 |
 | **安全與風控工程** | **PrismVault**（scrypt + AES-256-GCM + TOTP + HMAC 稽核鏈）、選用本地管理員登入鎖（啟用時保護 `/evidence`）、M2 協作式稽核鉤子外掛子進程沙盒（`plugin_sandbox.py`）與 **EDFS OS 級評估器沙盒（`edfs/sandbox.py`：Windows AppContainer/Job Object & POSIX、零 `pickle`、嚴格 JSON IPC）**、全域 `KILL_SWITCH`（7 加密永續渠道撤開倉保留 `reduceOnly` 止損）、硬性 `<= 30x` 全域槓桿封頂（`40x`/`125x` 沙盒亦永久封禁；TradFi `<= 10x`/盤外 `<= 3x`）、美股 `LiveBroker` fsync 預寫意圖與獨立 `<= 1s` 急停監視器、M1 監督器與 M3 上線門禁 |
 | **AI 協作邊界** | 原生 **STDIO MCP Server**（一鍵對接 **13 大本地 AI 用戶端**：`antigravity` / `claude-code` / `cursor` / `codex` / `opencode` / `openclaw` / `hermes` / `pi` / `deepseek-harness` / `zcode` / `workbuddy` / `qoder` / `kimi-code`）+ EDFS 研究調度台；**LLM 嚴禁接觸實盤下單鍵** |
 
@@ -80,7 +80,7 @@ flowchart TB
         D3 --> W
     end
 
-    subgraph L2["2. Lumen OS 1.5 研究台與 EDFS 氣隙沙盒（80/20 硬鎖盲測）"]
+    subgraph L2["2. Lumen OS 2.0 研究台與 EDFS 氣隙沙盒（80/20 硬鎖盲測）"]
         direction LR
         R1["橫截面與足跡實驗室<br/>6 因子賽馬 · 逐筆 Footprint"]:::research
         R2["四維因子與因果 HMM<br/>AST 公式沙盒 · 4-State 濾波"]:::research
@@ -148,8 +148,8 @@ flowchart TB
 
 ### 2. 多市場雙核引擎與獨立下單終端
 - **Web 多分頁渠道隔離（`http://127.0.0.1:8770/`）**：Web 看板與 CLI 原生支援 **8 語種即時切換**（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）；內建清透珠光白 & 深邃極光雙主題與雙層動態流光背景、真毛玻璃通知中心、光學旗艦「關於系統」面板；可同時開啟 `?venue=schwab` 盯美股與 `?venue=binance` 跑加密，狀態徹底隔離。
-- **美股傳統金融（TradFi · 平台優先與 LiveBroker 安全加固）**：平台優先對接 4 大美股券商官方行情（Schwab / IBKR / Alpaca / Tradier，Yahoo 僅兜底），具備 **5×23 全時段微結構風控護欄**與 v0.35.0 `LiveBroker` 安全加固（fsync 預寫意圖、並發代次保護、確認成交結算、保護性 `SELL` 豁免、獨立 `<= 1s` 急停監視器，TradFi `<= 10×`/盤外 `<= 3×`）；內建 **5 套核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`alpha_stock_swing` 等）+ 自訂 `.py` 6 關 AST 沙盒外掛（9 個學術基線折疊）。
-- **7×24 加密衍生品（Crypto Omni · v0.35.0 實盤安全加固）**：平台優先對接主流交易所官方數據（Binance / Bybit V5 / OKX V5，**Binance HTTP 451 自動降級 OKX**，`binance.vision` 僅兜底）；融入 **Gârleanu & Pedersen (2013)** 精確閉式動態再平衡 + **Man AHL (2015)** 鐘形響應；升級 TradingView Lightweight Charts K 線；v0.35.0 涵蓋 7 大加密永續渠道實盤安全加固（真實 `KILL_SWITCH` 撤銷開倉掛單並保留 `reduceOnly` 止損、確定性 `client_order_id` 預寫與超時對帳、全域硬性 `<= 30×` 槓桿封頂且 `40×`/`125×` 即使在沙盒亦永久封禁），搭配 `PrismChronos` 64B 定長 HLC WAL 確定性核心。
+- **美股傳統金融（TradFi · 平台優先與 LiveBroker 安全加固）**：平台優先對接 4 大美股券商官方行情（Schwab / IBKR / Alpaca / Tradier，Yahoo 僅兜底），具備 **5×23 全時段微結構風控護欄**與 v0.41.0 `LiveBroker` 安全加固（fsync 預寫意圖、並發代次保護、確認成交結算、保護性 `SELL` 豁免、獨立 `<= 1s` 急停監視器，TradFi `<= 10×`/盤外 `<= 3×`）；內建 **5 套核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`alpha_stock_swing` 等）+ 自訂 `.py` 6 關 AST 沙盒外掛（9 個學術基線折疊）。
+- **7×24 加密衍生品（Crypto Omni · v0.41.0 實盤安全加固）**：平台優先對接主流交易所官方數據（Binance / Bybit V5 / OKX V5，**Binance HTTP 451 自動降級 OKX**，`binance.vision` 僅兜底）；融入 **Gârleanu & Pedersen (2013)** 精確閉式動態再平衡 + **Man AHL (2015)** 鐘形響應；升級 TradingView Lightweight Charts K 線；v0.41.0 涵蓋 7 大加密永續渠道實盤安全加固（真實 `KILL_SWITCH` 撤銷開倉掛單並保留 `reduceOnly` 止損、確定性 `client_order_id` 預寫與超時對帳、全域硬性 `<= 30×` 槓桿封頂且 `40×`/`125×` 即使在沙盒亦永久封禁），搭配 `PrismChronos` 64B 定長 HLC WAL 確定性核心。
 - **獨立下單終端（Trading Terminal）**：互動式多週期 K 線（SMA/EMA/BOLL/VWAP/MACD/RSI）、全市場即時搜尋、加密直連公開 WS 盤口（L2 depth10 + aggTrade）、美股明示 `feed_source` 的 L1 代理報價；實盤下單由 `KILL_SWITCH` + `PrismVault` + 單筆限額 + 手輸標的二次確認四重門禁把守。
 - **預測市場（Route A）**：基於 659 場 Polymarket 實盤盤口證偽重構，聚焦 Deribit 選擇權曲面定價、慢速事件盤 0 費率官方 LP 做市與全腿核驗組合套利。
 
@@ -273,7 +273,7 @@ PrismQuant 開源的是經得起實盤考驗的 **「造船廠」**，而不是�
    ```
 3. **直接貼給您的本地 AI Agent 展開共駕開發**（可直接複製使用的黃金 Prompt 範本）：
    > *「請閱讀 `docs/PLUGIN_SDK.md`、`quant_system/research_os/cta_engine.py` 與示範外掛 `plugins/example_volatility_guard/`。在 `.prismquant/plugins/my_cta_alpha/` 為我實作一個嚴格因果、零未來函式的多週期動量與資金費率 CTA 算子，補齊 pytest 單元測試，並用 `pquant backtest` 與 `pquant plugin sandbox` 跑完樣本外驗證，輸出夏普比率、最大回撤、換手磨損與過度擬合風險診斷。」*
-   - 您也可以先在網頁 **Lumen OS 1.5 → Factor Lab** 裡用無 `eval` 風險的 AST 公式 1 秒跑出 **0–100 因子體檢羅盤**與共線性去重矩陣，篩出有效因子後再交給 AI 封裝成外掛。
+   - 您也可以先在網頁 **Lumen OS 2.0 → Factor Lab** 裡用無 `eval` 風險的 AST 公式 1 秒跑出 **0–100 因子體檢羅盤**與共線性去重矩陣，篩出有效因子後再交給 AI 封裝成外掛。
 4. **通過三道造船廠「硬質檢台」**（把 99% 過度擬合偽 Alpha 提前淘汰）：
    ```bash
    pquant backtest --mode cta --market crypto --interval 1h --limit 2000   # 樣本外硬鎖 + 扣費滑點驗算
@@ -320,9 +320,9 @@ PrismQuant 開源的是經得起實盤考驗的 **「造船廠」**，而不是�
    - **加密微結構 & 中高頻研究**：直接對接 [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)，並搭配 [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py)（嚴格 Price-Time Priority 佇列撮合）與 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py) 進行延遲注入與 Maker 排隊成交模擬。
 3. **強制工程與統計回歸門禁（本地 & CI 一條龍）**
    ```bash
-   python scripts/check_module_contracts.py                               # 216 個受控 Python 模組 AST 分層依賴（25 子包、725 邊、0 違規）
+   python scripts/check_module_contracts.py                               # 234 個受控 Python 模組 AST 分層依賴（25 子包、793 邊、0 違規）
    ruff check --select F,E9 quant_system prismquant tests examples        # 零致命語法／未定義缺陷
-   pytest -q -m "not slow" tests/quant_system/                            # 942 項自動化測試（142 個測試檔）全倉回歸守護
+   pytest -q -m "not slow" tests/quant_system/                            # 1,379 項自動化測試（191 個測試檔）全倉回歸守護
    pquant plugin audit && pquant release-audit                            # 權限最小化 + 防私有資料外洩
    ```
 
@@ -389,15 +389,15 @@ PrismQuant 能幫您省掉數月重複造輪子與踩工程深坑的彎路，但
 
 ## 誠實成熟度揭露
 
-- **可用於研究與模擬盤**：PIT 防前視載入器 + 進程級氣隙守衛、H1–H35 證偽帳本（`0/35` 通過）、**Lumen OS 1.5** 研究工作台（**EDFS** + 雙循環自主 LLM 研究、Gârleanu & Pedersen 2013 + Man AHL 2015 頂刊量化核心）+ DuckDB L2/L3 富資料倉（平台優先接入美股 4 券商與加密主流交易所，Binance HTTP 451 自動降級 OKX）、美股/加密雙市場 **Pure-Math CTA × Alpha-X v3** 模擬盤 + **5 套核心策略** + 自訂 `.py` 6 關 AST 沙盒外掛（9 個學術基線折疊）、**9 個零建置 JS 模組（1,728,820 B）**、**8 語種（1,124 個 DOM i18n 鍵）** Web 與 **42 個 CLI 子指令**、PrismVault 零信任金庫、M2 協作式稽核鉤子外掛子進程沙盒（`plugin_sandbox.py`）與 EDFS OS 級評估器沙盒（`edfs/sandbox.py`：Windows AppContainer/Job Object & POSIX、零 `pickle`、嚴格 JSON IPC）、原生 MCP Server + **13 端本地 AI 用戶端**、M1 監督器 / M3 浸泡門禁、**216 個受控 Python 模組（25 子包、725 邊、0 違規）**，以及 **942 項自動化測試（142 個測試檔）**。
-- **實盤路由（實驗階段，預設關閉）**：所有實盤委託路徑預設鎖定為模擬盤，並受 v0.35.0 實盤安全加固保護（7 大加密永續渠道真實 `KILL_SWITCH` 撤開倉掛單並保留 `reduceOnly` 止損、確定性 `client_order_id` 預寫與超時對帳、全域硬性 `<= 30x` 槓桿封頂永久封禁 `40x`/`125x`、TradFi `<= 10x`/盤外 `<= 3x`、美股 `LiveBroker` fsync 預寫意圖、並發代次保護、確認成交結算、保護性 `SELL` 豁免與獨立 `<= 1s` 急停監視器）。投入真金白銀前請至少連續運行 **30–90 天**模擬盤前向浸泡（`pquant soak status`），核驗真實滑點與回撤，並通過 `pquant go-live check` 全項門禁。
-- **v0.35.0 已知邊界與渠道實盤驗證分級（誠實揭露）**：(1) **Tier 1（作者真帳號實測驗證）**：**Charles Schwab（嘉信理財）**、**Binance（幣安）**、**Bybit** 已由作者真實帳號實機跑通驗證；**Tier 2（實驗級 · 僅過模擬盤與 Mock 對抗單測）**：**OKX**、**IBKR（盈透）** 與 **Polymarket CLOB 實盤路由** 已按官方協定實作並通過單元測試，但**尚未經作者真人實盤資金驗貨**，請務必先以模擬盤或極小額驗證並透過 GitHub Issues 回報任何欄位/精度差異；**Tier 3（程式碼預設硬鎖模擬/唯讀）**：Bitget 因無法遠端校驗提領權限維持硬禁實盤解鎖；Gate.io / KuCoin 未實作交易所端止損預設禁實盤新開倉；Hyperliquid 為唯讀；Alpaca / Tradier 預設僅指向 Paper/Sandbox 用戶端級接入。(2) Binance 私有使用者資料流（唯讀對帳，絕不發單）與定期交易所-本地部位對帳已實作且預設關閉。(3) `deploy/cloud-executor/` 僅提供部署腳手架與簽章控制面範本，未隨包發布雲端執行常駐程式。(4) 無本地 DuckDB 真實資料時 Lumen OS 降級為合成演示資料，該模式下嚴禁晉級冠軍配方或發出實盤提案。(5) 工作區 `.prismquant/plugins/` 下使用者外掛預設不自動執行，須顯式設定 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自訂 `.py` 策略須通過強制 6 關 AST 安全與防未來函式安檢且預設 `paper_only`；啟用本地管理員認證時 `/evidence` 同步受保護。
+- **可用於研究與模擬盤**：PIT 防前視載入器 + 進程級氣隙守衛、H1–H35 證偽帳本（`0/35` 通過）、**Lumen OS 2.0** 研究工作台（**EDFS** + 雙循環自主 LLM 研究、Gârleanu & Pedersen 2013 + Man AHL 2015 頂刊量化核心）+ DuckDB L2/L3 富資料倉（平台優先接入美股 4 券商與加密主流交易所，Binance HTTP 451 自動降級 OKX）、美股/加密雙市場 **Pure-Math CTA × Alpha-X v3** 模擬盤 + **5 套核心策略** + 自訂 `.py` 6 關 AST 沙盒外掛（9 個學術基線折疊）、**9 個零建置 JS 模組（1,510,146 B）**、**8 語種（1,124 個 DOM i18n 鍵）** Web 與 **42 個 CLI 子指令**、PrismVault 零信任金庫、M2 協作式稽核鉤子外掛子進程沙盒（`plugin_sandbox.py`）與 EDFS OS 級評估器沙盒（`edfs/sandbox.py`：Windows AppContainer/Job Object & POSIX、零 `pickle`、嚴格 JSON IPC）、原生 MCP Server + **13 端本地 AI 用戶端**、M1 監督器 / M3 浸泡門禁、**234 個受控 Python 模組（25 子包、793 邊、0 違規）**，以及 **1,379 項自動化測試（191 個測試檔）**。
+- **實盤路由（實驗階段，預設關閉）**：所有實盤委託路徑預設鎖定為模擬盤，並受 v0.41.0 實盤安全加固保護（7 大加密永續渠道真實 `KILL_SWITCH` 撤開倉掛單並保留 `reduceOnly` 止損、確定性 `client_order_id` 預寫與超時對帳、全域硬性 `<= 30x` 槓桿封頂永久封禁 `40x`/`125x`、TradFi `<= 10x`/盤外 `<= 3x`、美股 `LiveBroker` fsync 預寫意圖、並發代次保護、確認成交結算、保護性 `SELL` 豁免與獨立 `<= 1s` 急停監視器）。投入真金白銀前請至少連續運行 **30–90 天**模擬盤前向浸泡（`pquant soak status`），核驗真實滑點與回撤，並通過 `pquant go-live check` 全項門禁。
+- **v0.41.0 已知邊界與渠道實盤驗證分級（誠實揭露）**：(1) **Tier 1（作者真帳號實測驗證）**：**Charles Schwab（嘉信理財）**、**Binance（幣安）**、**Bybit** 已由作者真實帳號實機跑通驗證；**Tier 2（實驗級 · 僅過模擬盤與 Mock 對抗單測）**：**OKX**、**IBKR（盈透）** 與 **Polymarket CLOB 實盤路由** 已按官方協定實作並通過單元測試，但**尚未經作者真人實盤資金驗貨**，請務必先以模擬盤或極小額驗證並透過 GitHub Issues 回報任何欄位/精度差異；**Tier 3（程式碼預設硬鎖模擬/唯讀）**：Bitget 因無法遠端校驗提領權限維持硬禁實盤解鎖；Gate.io / KuCoin 未實作交易所端止損預設禁實盤新開倉；Hyperliquid 為唯讀；Alpaca / Tradier 預設僅指向 Paper/Sandbox 用戶端級接入。(2) Binance 私有使用者資料流（唯讀對帳，絕不發單）與定期交易所-本地部位對帳已實作且預設關閉。(3) `deploy/cloud-executor/` 僅提供部署腳手架與簽章控制面範本，未隨包發布雲端執行常駐程式。(4) 無本地 DuckDB 真實資料時 Lumen OS 降級為合成演示資料，該模式下嚴禁晉級冠軍配方或發出實盤提案。(5) 工作區 `.prismquant/plugins/` 下使用者外掛預設不自動執行，須顯式設定 `PRISMQUANT_TRUST_USER_PLUGINS=1`；`runtime/user_strategies/` 下自訂 `.py` 策略須通過強制 6 關 AST 安全與防未來函式安檢且預設 `paper_only`；啟用本地管理員認證時 `/evidence` 同步受保護。
 
 ---
 
 ## 文件索引
 
-- **核心閱讀指南 (v0.35.0)**：[資產盤點 (`ASSET_INVENTORY_ZH.md`)](docs/ASSET_INVENTORY_ZH.md) · [快速開始 (`QUICK_START_ZH.md`)](docs/QUICK_START_ZH.md) · [數據說明 (`DATA_SPECIFICATION_ZH.md`)](docs/DATA_SPECIFICATION_ZH.md) · [Agent 接入 (`AGENT_INTEGRATION_ZH.md`)](docs/AGENT_INTEGRATION_ZH.md) · [免責聲明 (`DISCLAIMER_ZH.md`)](docs/DISCLAIMER_ZH.md) · [數據源接入 (`DATA_SOURCES_ZH.md`)](docs/DATA_SOURCES_ZH.md)
+- **核心閱讀指南 (v0.41.0)**：[資產盤點 (`ASSET_INVENTORY_ZH.md`)](docs/ASSET_INVENTORY_ZH.md) · [快速開始 (`QUICK_START_ZH.md`)](docs/QUICK_START_ZH.md) · [數據說明 (`DATA_SPECIFICATION_ZH.md`)](docs/DATA_SPECIFICATION_ZH.md) · [Agent 接入 (`AGENT_INTEGRATION_ZH.md`)](docs/AGENT_INTEGRATION_ZH.md) · [免責聲明 (`DISCLAIMER_ZH.md`)](docs/DISCLAIMER_ZH.md) · [數據源接入 (`DATA_SOURCES_ZH.md`)](docs/DATA_SOURCES_ZH.md)
 
 - [系統架構白皮書 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [工業級量化藍圖 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [安全與 PrismVault (`SECURITY.md`)](SECURITY.md) · [外掛開發手冊 (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [外掛沙盒 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [外掛權限模型 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [模組契約 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

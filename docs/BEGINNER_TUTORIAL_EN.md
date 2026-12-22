@@ -1,6 +1,6 @@
-# PrismQuant `v0.40.0` · Lumen OS 2.0 Beginner's Guide
+# PrismQuant `v0.41.0` · Lumen OS 2.0 Beginner's Guide
 
-> **Welcome to PrismQuant `v0.40.0` (PyPI `prismquant-os`, powered by Lumen OS 2.0)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
+> **Welcome to PrismQuant `v0.41.0` (PyPI `prismquant-os`, powered by Lumen OS 2.0)**: A local-first, open-source quantitative research and trading operating system running entirely on your own machine—supporting **US Equities (Charles Schwab / IBKR)**, **24/7 Crypto Perpetual Futures (Binance / Bybit / OKX)**, and **Polymarket Prediction Markets**.  
 > Every venue starts safely locked in **Paper Mode** (zero real funds touched). Both the Web Dashboard (default Android 16 Material You M3 Expressive, switchable zero-reload to Classic Aurora Glass) and CLI support **instant 8-language switching** (ZH-CN, ZH-TW, EN, JA, KO, DE, FR, ES) and run 100% locally with `$0` LLM API cost required.
 
 ---
@@ -16,7 +16,7 @@
 Option A (PyPI quick install):
 ```powershell
 pip install prismquant-os
-pquant --version   # Expected: pquant 0.40.0
+pquant --version   # Expected: pquant 0.41.0
 ```
 
 Option B (editable source install):

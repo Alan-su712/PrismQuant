@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](DISCLAIMER_ZH.md) | [Back to README](../README.md)
 >
-> **Effective for**: PrismQuant `v0.35.0` and all accompanying source code, CLI tools, Web Dashboard, plugins, scripts, and documentation.
+> **Effective for**: PrismQuant `v0.41.0` and all accompanying source code, CLI tools, Web Dashboard, plugins, scripts, and documentation.
 > **License**: [Apache License 2.0](../LICENSE)
 
 ---
@@ -18,7 +18,7 @@ PrismQuant is released under the **[Apache License, Version 2.0](../LICENSE)**. 
 
 PrismQuant draws a strict, permanent line between infrastructure and private trading edges (see [README.md](../README.md) and [CLAIMS.md](CLAIMS.md)):
 
-- **Included in the Public Repository**: The local-first engineering stack, Lumen OS 1.5 research workbench, DuckDB warehouse framework, EDFS (Event-Driven Falsification Scheduler) with process-wide air-gap & Windows AppContainer / POSIX sandbox, 5 Core Built-in Strategies + Custom `.py` 6-gate AST sandbox plugins, generic mathematical skeletons (Pure-Math CTA, GP-2013 / Man AHL 2015 research kernels, Alpha-X, microstructure/RMT/HMM operators), Independent Trading Terminal, `PrismVault` / `SovereignVault`, subprocess plugin sandbox, 13-client STDIO MCP Server, and anti-lookahead verification tooling.
+- **Included in the Public Repository**: The local-first engineering stack, Lumen OS 2.0 research workbench, DuckDB warehouse framework, EDFS (Event-Driven Falsification Scheduler) with process-wide air-gap & Windows AppContainer / POSIX sandbox, 5 Core Built-in Strategies + Custom `.py` 6-gate AST sandbox plugins, generic mathematical skeletons (Pure-Math CTA, GP-2013 / Man AHL 2015 research kernels, Alpha-X, microstructure/RMT/HMM operators), Independent Trading Terminal, `PrismVault` / `SovereignVault`, subprocess plugin sandbox, 13-client STDIO MCP Server, and anti-lookahead verification tooling.
 - **Never Distributed in the Public Repository**: Private live **model fingerprints**, personal **training records and weight checkpoints**, proprietary institutional datasets (`data_clean/pre2025/`), or ready-to-profit **live production strategy parameter fingerprints**. No file in this repository should be treated as a turnkey profit-generating trading system.
 
 ---

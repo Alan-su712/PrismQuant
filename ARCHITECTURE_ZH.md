@@ -2,19 +2,20 @@
 
 > [English](ARCHITECTURE.md) · **简体中文**
 >
-> **PrismQuant v0.40.0 · Lumen OS 2.0 · Windows 11 原生桌面端公开预览版（.NET 10 + Avalonia 11 + Skia 120fps）· 机构级风控对账与副驾驶中台 · 预测市场 Phase 9 全栈重构 · 双顶级域物理隔离 · EDFS 气隙沙箱 · 12 大券商/交易所 · 13 端本地 AI MCP**
+> **PrismQuant v0.41.0 · Lumen OS 2.0 · Windows 11 原生桌面端公开预览版（.NET 10 + Avalonia 11 + Skia 120fps）· 机构级风控对账与副驾驶中台 · 预测市场 Phase 9 全栈重构 · 双顶级域物理隔离 · EDFS 气隙沙箱 · 12 大券商/交易所 · 13 端本地 AI MCP**
 
 ---
 
 ## 1. Executive Overview（架构总览）
 
-**PrismQuant（当前版本 `v0.40.0` · 升级至 Lumen OS 2.0）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）**、**加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket Route A + 币安预测 SAPI）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
+**PrismQuant（当前版本 `v0.41.0` · 升级至 Lumen OS 2.0）**采用**本地优先（Local-First）**与**双顶级域物理隔离（Dual-Domain Physical Isolation）**架构，将 **传统金融（TradFi：美股、ETF、OPRA 期权、SEC 另类数据）**、**加密货币（Crypto：现货、U 本位永续合约、7×24 全天候微结构执行）** 以及 **预测市场（Prediction：Polymarket Route A + 币安预测 SAPI）** 在数据路径、账本状态、自研内核与风控闸门层面彻底解耦。
 
 在产品与交互层，**Lumen OS 2.0** 正式进入**「Windows 11 原生桌面端（公开预览版）+ 零构建 Web 看板 + 42 子命令 CLI」**多端协同架构：
-- **Windows 11 原生桌面端（`v0.40.0 Preview`，`desktop-win/PrismQuantDesktop/`）**：基于 **.NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI** 全量原生构建（`71` 份源码 / `31,991` 行代码 / `17` 项内嵌官方资产，彻底零网页套壳）；支持 PerMonitorV2 4K 矢量渲染、深浅双色真·Win11 亚克力/云母毛玻璃动态基座、透明亚克力魔改版 TradingView Lightweight Charts v5、**Lumen OS 2.0 专属能力**（三市场共振作战墙、带盘面实时上下文的 AI 副驾驶抽屉、Spotlight 聚光灯闪电预览、纯内存 PCM 交易大厅声效雷达、蒙特卡洛经验块自助压力测试室）、17 分区按域增量提交（Scoped Patch）设置中心、**12 家券商与交易所官方原版高清 PNG Logo**、嘉信 7 天 OAuth2 令牌健康度倒计时、2026 旗舰 LLM 动态清单、本地 `.py` 策略文件选择器、开发者 69 项底层参数控台、持久化通知中心、5 步出厂引导向导，并提供 **Inno Setup 6 自包含免前置安装向导 `PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`**；
+- **Windows 11 原生桌面端（`v0.41.0 Preview`，`desktop-win/PrismQuantDesktop/`）**：基于 **.NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI** 全量原生构建（`95` 份源码 / `49,753` 行代码 / `17` 项内嵌官方资产，彻底零网页套壳）；支持 PerMonitorV2 4K 矢量渲染、深浅双色真·Win11 亚克力/云母毛玻璃动态基座、透明亚克力魔改版 TradingView Lightweight Charts v5、**Lumen OS 2.0 专属能力**（三市场共振作战墙、带盘面实时上下文的 AI 副驾驶抽屉、Spotlight 聚光灯闪电预览、纯内存 PCM 交易大厅声效雷达、蒙特卡洛经验块自助压力测试室）、17 分区按域增量提交（Scoped Patch）设置中心、**12 家券商与交易所官方原版高清 PNG Logo**、嘉信 7 天 OAuth2 令牌健康度倒计时、2026 旗舰 LLM 动态清单、本地 `.py` 策略文件选择器、开发者 69 项底层参数控台、持久化通知中心、5 步出厂引导向导，并提供 **Inno Setup 6 自包含免前置安装向导 `PrismQuant-Setup-v0.41.0-Preview-win-x64.exe`**；
+- **AlphaForge（CADS）科研内核、科研完整性审计与零信任 P0 大清零（`quant_system/research_os/`, `quant_system/prediction/`, `quant_system/broker/`, `quant_system/security/`）**：新增严格因果 2D 面板因子代数（`panel_alpha_algebra.py`）、因子法医尸检与确定性修复（`autopsy_synthesizer.py`）、Purged WF / CPCV PBO / DSR+HLZ 硬门禁（`purged_validation.py`）、逐折重训与训练尾段增量审核/负贡献淘汰（`nested_validation.py`），公开真实历史因子消融与跨代进化对照实验（`research/alpha_ablation_20261222.*`, `research/generation_value_20261222.*`）；完成 Deribit 障碍期权定价纠偏、40 项零信任 P0/P1 回归修复、Windows 内嵌 Python 3.12.8 一体机打包（`bundle_embedded_engine.ps1`）、Rust 伴生引擎（`rust/prismquant-engine/`）以及桌面端 8 语言实时翻译运行时重构（实时文本钩子 + 331 条补充译文）。
 - **机构级桌面后端中台与影子盘人工审批（`routes_institutional.py`, `shadow_paper_bridge.py`, `trading_terminal/service.py`）**：新增 6 条机构级端点（跨市场真实账本敞口与盈亏拆解且严格禁用合成协方差先验、实盘/纸盘漂移对账、真实 OPRA 期权链 Greeks 与偏斜曲面、加密 Carry 雷达、实时上下文 AI 副驾驶），以及受 CSRF 保护的 `POST /api/research/shadow/decide-candidate` 影子盘实盘候选人工审批闭环；
 - **预测市场 Phase 9 全栈机构级重构（`quant_system/prediction/`）**：覆盖 CLOB `$50` 实盘单笔硬封顶与 EIP-712 签名零信任防线、Deribit BGK 一触式期权曲面定价、Barrier L2 录盘、v2 真实扣费/Gas/早退滑点账本、跨币高 Beta 防连爆硬锁、组合套利锁利扣费核验与币安预测 WAL 防篡改保护；
-- **全套科研内核、12 家交易渠道与执行层同源对齐**：美股 5 大券商（Schwab / IBKR / Alpaca / Tradier / Moomoo OpenD）+ 加密 7 大交易平台；DuckDB L2/L3 富数据仓、14 条预注册先验假说、CSCV/PBO、HRP、GP-2013 & Man AHL 2015、Route A/B（期现收租 / SEC Form 4 & 8-K / Almgren-Chriss × AS-OFI 执行实验室）与 EDFS 进程级 AppContainer/POSIX 零 `pickle` 沙箱；加密 `meta_carry_4h` 6 槽多空对齐（单边仍严守 3 槽 / 熔断 1 槽）+ 美股 `allweather_hrp_dual_mom` 原生 12 槽还原；全仓通过 **`230` 模块契约（0 违规）** 与 **`1,282` 项自动化离线测试**。
+- **全套科研内核、12 家交易渠道与执行层同源对齐**：美股 5 大券商（Schwab / IBKR / Alpaca / Tradier / Moomoo OpenD）+ 加密 7 大交易平台；DuckDB L2/L3 富数据仓、14 条预注册先验假说、CSCV/PBO、HRP、GP-2013 & Man AHL 2015、Route A/B（期现收租 / SEC Form 4 & 8-K / Almgren-Chriss × AS-OFI 执行实验室）与 EDFS 进程级 AppContainer/POSIX 零 `pickle` 沙箱；加密 `meta_carry_4h` 6 槽多空对齐（单边仍严守 3 槽 / 熔断 1 槽）+ 美股 `allweather_hrp_dual_mom` 原生 12 槽还原；全仓通过 **`234` 模块契约（0 违规）** 与 **`1,379` 项自动化离线测试**。
 
 ---
 
@@ -146,7 +147,7 @@ flowchart TB
 |-----------------------------------------------------------------------------------------------------------|
 | [Prediction ] CLOB ($50 Cap / EIP-712) | Deribit BGK | Barrier L2 | v2 Real-Fee Ledger | High-Beta Lock   |
 | [Research OS] DuckDB + 14 Hypotheses | Route A/B (Carry / SEC / IS Lab) | Shadow-to-Live Human Approval   |
-| [EDFS / Safe] permanent_ctx + AppContainer/POSIX Zero-Pickle Sandbox | DSR/HAC | 1,282 Tests / 230 Mods   |
+| [EDFS / Safe] permanent_ctx + AppContainer/POSIX Zero-Pickle Sandbox | DSR/HAC | 1,379 Tests / 234 Mods   |
 +-----------------------------------------------------------------------------------------------------------+
 ```
 
@@ -270,22 +271,21 @@ flowchart TB
 
 ## 7. Clean Modular Engineering, Native Desktop Preview & Zero-Build Web Architecture（清洁分层、原生桌面端预览版与零构建 Web 架构）
 
-为保障长周期开源协作的可维护性与无分层倒置（Zero Layer Inversion），核心服务、协议层、Windows 11 原生桌面端与本地 Web 操作台采用严格的职责切分，并由 AST 架构契约守卫（`scripts/check_module_contracts.py`：**230** 个受控模块、**771** 条模块级依赖边、**0** 违规）、只读前端审计（`scripts/frontend_audit.py`：**9 个纯 LF JS 模块总计 `1,502,011 B`**、**1,124** 个 DOM 键、**0 WARN / 0 FAIL**）与 **1,282** 项离线自动化回归测试（Windows/Linux × Python 3.11/3.12 全绿）共同护航：
+为保障长周期开源协作的可维护性与无分层倒置（Zero Layer Inversion），核心服务、协议层、Windows 11 原生桌面端与本地 Web 操作台采用严格的职责切分，并由 AST 架构契约守卫（`scripts/check_module_contracts.py`：**234** 个受控模块、**793** 条模块级依赖边、**0** 违规）、只读前端审计（`scripts/frontend_audit.py`：**9 个纯 LF JS 模块总计 `1,510,146 B`**、**1,124** 个 DOM 键、**0 WARN / 0 FAIL**）与 **1,379** 项离线自动化回归测试（Windows/Linux × Python 3.11/3.12 全绿）共同护航：
 
-1. **Windows 11 原生桌面端预览版（`desktop-win/PrismQuantDesktop/`，`v0.40.0 Preview`）**：
-   - 基于 **.NET 10 + Avalonia 11.3.23 + Skia GPU + FluentAvaloniaUI** 原生工程（`71` 源码文件 / `31,991` 行 / `17` 项内嵌资产，零网页套壳），清晰分层为 `Views/`（12 大视图含 `LumenMissionControlView`、`HomeView`、`MarketView`、`TradeView`、`CryptoView`、`ResearchView`、`PredictionView`、`RiskVaultView`、`JournalView`、`SettingsView`）、`Controls/`（19 个自研 Skia/UI 控件）、`Services/`（27 个核心服务含双级令牌 `PrismApiClient`、120fps `MotionEngine`、`DesktopCacheService`、`NotificationCenterService`、`VenueBrandLogos`、`AudioRadarService`、`BackendHostService`）与 `Dialogs/`（6 个原生毛玻璃弹窗）。
-   - 配套 **Inno Setup 6 自包含免前置安装向导（`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`）** 与免安装便携包（`PrismQuant-Windows-x64-Preview.zip`），由 `release.yml` 自动构建并随 Release 同步上架。
+1. **Windows 11 原生桌面端预览版（`desktop-win/PrismQuantDesktop/`，`v0.41.0 Preview`）**：
+   - 基于 **.NET 10 + Avalonia 11.3.23 + Skia GPU + FluentAvaloniaUI** 原生工程（`95` 源码文件 / `49,753` 行 / `14` 项内嵌资产（13 家官方券商 Logo）+ 7 份外置语言包，零网页套壳），清晰分层为 `Views/`（12 大视图含 `LumenMissionControlView`、`HomeView`、`MarketView`、`TradeView`、`CryptoView`、`ResearchView`、`PredictionView`、`RiskVaultView`、`JournalView`、`SettingsView`）、`Controls/`（19 个自研 Skia/UI 控件）、`Services/`（27 个核心服务含双级令牌 `PrismApiClient`、120fps `MotionEngine`、`DesktopCacheService`、`NotificationCenterService`、`VenueBrandLogos`、`AudioRadarService`、`BackendHostService`）与 `Dialogs/`（6 个原生毛玻璃弹窗）。
+   - 配套 **Inno Setup 6 自包含免前置安装向导（`PrismQuant-Setup-v0.41.0-Preview-win-x64.exe`）** 与免安装便携包（`PrismQuant-Windows-x64-Preview.zip`），由 `release.yml` 自动构建并随 Release 同步上架。
 2. **统一加密交易所底层协议栈（`quant_system/venues/crypto_protocol.py`）**：
    - 将 Binance（Spot / USD-M Omni / Prediction）、Bybit V5（Spot / Linear）与 OKX V5（Spot / Swap）的 **HMAC-SHA256 签名**、**`sha256_hex` 幂等键摘要**、**进程级时钟漂移校准**与**幂等 `GET` 热备轮转**收敛至单一协议原语模块。
 3. **领域配置服务下沉与 CLI 子包拆解（`settings_service.py` + `quant_system/cli/`）**：
    - 领域层 `quant_system/settings_service.py` 独立承载配置快照、12 家渠道官方域名白名单（含 Moomoo OpenD）、开发者 69 项参数覆写与密钥脱敏持久化（零 UI 反向依赖）。
 4. **模块化 HTTP 路由与零构建外置前端（`quant_system/dashboard/`）**：
    - 后端拆分为 `server.py`、`auth.py`、`status_builder.py`、`risk_overview.py`、`routes_institutional.py`、`routes_security.py`、`routes_trading_settings.py`、`routes_prediction_lab.py`、`routes_research_os.py`、`routes_agent_harness.py`、`routes_trading_terminal.py`，实行 `pre_auth_token`/`csrf_token` 双级隔离、预压缩 `gzip`/`ETag` `304`、统一 SSE（`/api/stream/events`）与 SQLite WAL 增量审计索引。
-   - Web 前端坚持**零 npm 构建链、100% 离线可审计**，通过 `.gitattributes` 全平台锁定 LF 换行，9 个核心 JS 模块总量 **`1,502,011 B`** + 按需懒加载 `locales/en_backend_rules.json`（**1,124 个 DOM 键、0 未定义**）。
+   - Web 前端坚持**零 npm 构建链、100% 离线可审计**，通过 `.gitattributes` 全平台锁定 LF 换行，9 个核心 JS 模块总量 **`1,510,146 B`** + 按需懒加载 `locales/en_backend_rules.json`（**1,124 个 DOM 键、0 未定义**）。
 
 ---
-
-## 8. `v0.12.0` – `v0.40.0` 跨代际架构升级全景
+## 8. `v0.12.0` – `v0.41.0` 跨代际架构升级全景
 
 1. **全仓契约治理、零绕过认证与测试基线（`v0.20.0 – v0.35.0`）**：
    - 通过 `scripts/check_module_contracts.py` 将全仓严格收敛至 **220 个受控 Python 模块**（**25** 个子包 + **15** 个根模块、**743** 条模块级依赖边、**0** 层级违规），配套 **942** 项离线自动化回归测试（`142` 个测试文件，`371` 个 Python 文件 / `169,101` 行）。
@@ -318,3 +318,8 @@ flowchart TB
    - **Windows 11 原生桌面端公开预览版（`desktop-win/PrismQuantDesktop/`，`71` 源码文件 / `31,991` 行）**：首发零网页套壳 `.NET 10 + Avalonia 11.3.23 + Skia GPU 120fps + FluentAvaloniaUI` 客户端，支持深浅色真·Win11 亚克力/云母毛玻璃、PerMonitorV2 4K 渲染、透明亚克力版 TradingView Lightweight Charts v5、**Lumen OS 2.0 专属能力**（三市场共振作战墙、AI 副驾驶抽屉、Spotlight 聚光灯闪电预览、纯 PCM 交易大厅声效雷达、蒙特卡洛经验块自助压力测试室）、12 家官方原版高清券商 PNG Logo、嘉信 7 天令牌健康度倒计时、2026 旗舰 LLM 动态清单、本地 `.py` 策略选择器、开发者 69 项底层参数控台、持久化通知中心、5 步出厂引导向导与 Inno Setup 6 一键安装向导 `PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`。
    - **机构级桌面后端中台、影子盘审批与第 12 家券商（`routes_institutional.py`, `shadow_paper_bridge.py`, `trading_terminal/service.py`, `venues/moomoo_client.py`）**：落地 6 条机构级端点（真实账本敞口与盈亏拆解禁用合成先验、实盘/纸盘对账、OPRA 真实期权链、加密 Carry 雷达、实时上下文 AI 副驾驶）、`ShadowPaperBridge.decide_live_candidate()` 人工审批门禁、下单终端 Fail-Closed 加固，以及 Moomoo / 富途 OpenD 券商接入（全仓 12 家交易渠道）。
    - **预测市场 Phase 9 全栈机构级重构与执行层槽位对齐（`quant_system/prediction/`, `execution_fsm.py`, `crypto_runner.py`, `runtime_config.py`）**：13 个预测引擎超 4,000 行重构加固（CLOB `$50` 硬顶、EIP-712 校验、Deribit BGK 一触式定价、Barrier L2 录盘、v2 真实扣费/Gas/早退滑点账本、跨币高 Beta 硬锁、币安 WAL 防篡改）；加密 `meta_carry_4h` 多空对冲开放 6 槽对齐（单边严守 3 槽 / 熔断 1 槽）并还原美股 `allweather_hrp_dual_mom` 原生 12 槽分散配置（`230` 模块契约 / `771` 边 / `1,282` 项全绿测试）。
+10. **`v0.41.0` — AlphaForge（CADS）、Deribit 障碍定价加固、零信任 P0 清零、科研完整性验证与 Windows 内嵌引擎一体机**：
+   - **Research OS 科研严谨性**：严格因果 2D 面板代数、因子法医尸检与 GP-2013 闭式 tau、Purged WF / CPCV PBO（M≥4 真实基准）/ DSR+HLZ / DM & Ledoit-Wolf HAC 门禁、逐折重训、训练尾段增量审核、负贡献因子自动淘汰退回纯基线，以及真实历史因子消融与跨代进化对照实验。
+   - **预测市场、执行与安全**：Deribit 1m 障碍监控 / 偏度跳跃去偏 / 近端插针护栏；覆盖实盘、纸盘、预测账本、安全沙箱与桌面契约的 40 项零信任 P0/P1 回归修复。
+   - **桌面端与打包**：Windows 内嵌 Python 3.12.8 一体机安装包、平铺工作区 / 引擎停靠抽屉 / AlphaForge 严谨性面板、7 份外置语言资源与实时文本翻译钩子。
+   - 实测基线：**234** 个受控 Python 模块、**793** 条模块级依赖边、**1,379** 项自动化测试（**191** 个测试文件）、**95** 份桌面端 C#/AXAML 源文件 / **49,753** 行、**9** 个 Web JS 模块合计 **1,510,146 B**。

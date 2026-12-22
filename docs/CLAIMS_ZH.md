@@ -2,7 +2,7 @@
 
 > [English](CLAIMS.md) · **简体中文**
 >
-> 基线版本：PrismQuant `v0.35.0`（`Lumen OS 1.5`，PyPI 包名 `prismquant-os`，2026-12-16）—— **220** 个受控模块 / **743** 条依赖边 / **1,099** 项自动化测试（**161** 个测试文件）/ **42** 个顶层 CLI 命令。
+> 基线版本：PrismQuant `v0.41.0`（`Lumen OS 2.0`，PyPI 包名 `prismquant-os`，2026-12-22）—— **234** 个受控模块 / **793** 条依赖边 / **1,379** 项自动化测试（**191** 个测试文件）/ **42** 个顶层 CLI 命令。
 > 目的：把 README / 看板 / 文档里所有“听起来很厉害”的数字与结论，逐条对应到可复现的证据（代码路径、测试、命令、产物），并写明边界。**凡不能验证的宣称，应删除或降级。**
 >
 > 使用：在仓库根目录、激活 venv 后执行；数字均为**单机单次测量**，随硬件/数据/网络/负载变化，不作普适保证。  
@@ -12,10 +12,10 @@
 
 ```bash
 ruff check . --select E9,F63,F7,F82,F
-python scripts/check_module_contracts.py --json   # 220 受控模块 / 743 依赖边
-python scripts/frontend_audit.py                  # 前端体积/i18n 契约（9 JS 1,728,820 B / 1,124 DOM 键）
+python scripts/check_module_contracts.py --json   # 234 受控模块 / 793 依赖边
+python scripts/frontend_audit.py                  # 前端体积/i18n 契约（9 JS 1,510,146 B / 1,124 DOM 键）
 pquant release-audit                              # 发布前脱敏检查
-pytest tests -q                                   # 1,099 项自动化测试（161 个测试文件）
+pytest tests -q                                   # 1,379 项自动化测试（191 个测试文件）
 ```
 
 ## 1. 性能宣称

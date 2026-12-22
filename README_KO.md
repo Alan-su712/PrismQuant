@@ -12,13 +12,13 @@
 
 ### 로컬 퍼스트 오픈소스 퀀트 리서치·체결 OS
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 2.0 (`v0.40.0`) 기반 · 독립 퀀트 트레이더를 위해 설계된 기관급 리서치 및 체결 인프라**
+**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 2.0 (`v0.41.0`) 기반 · 독립 퀀트 트레이더를 위해 설계된 기관급 리서치 및 체결 인프라**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · **한국어** · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2563EB.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg?logo=python&logoColor=white)](pyproject.toml)
-[![Windows 11 Desktop: v0.40.0 Preview](https://img.shields.io/badge/Windows%2011%20Desktop-v0.40.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0)
+[![Windows 11 Desktop: v0.41.0 Preview](https://img.shields.io/badge/Windows%2011%20Desktop-v0.41.0%20Preview%20(.exe)-0078D4.svg?logo=windows11&logoColor=white)](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.41.0)
 [![Lumen OS 2.0: Pure-Math CTA × Alpha-X v3](https://img.shields.io/badge/Lumen%20OS%202.0-Pure--Math%20CTA%20%C3%97%20Alpha--X%20v3-0A9EDC.svg)](ARCHITECTURE.md)
 [![i18n: 8 Languages Web & CLI](https://img.shields.io/badge/i18n-8%20Languages%20(Web%20%26%20CLI)-6366F1.svg)](docs/BEGINNER_TUTORIAL_EN.md)
 [![LLM Agents: MCP + 13 Clients](https://img.shields.io/badge/LLM%20Agents-MCP%20%C2%B7%2013%20Clients-7C3AED.svg)](ARCHITECTURE.md)
@@ -36,13 +36,13 @@
 </div>
 
 > [!IMPORTANT]
-> **v0.40.0 · Lumen OS 2.0 (PyPI `prismquant-os`) 주요 업데이트**: **Windows 11 네이티브 데스크톱 공개 프리뷰**(`.NET 10 + Avalonia 11 + Skia 120fps`, 별도 런타임 설치가 필요 없는 표준 Inno Setup 설치 마법사 [`PrismQuant-Setup-v0.40.0-Preview-win-x64.exe`](https://github.com/Alan-su712/PrismQuant/releases/tag/v0.40.0) 및 포터블 ZIP 제공), **6대 기관 미들오피스 API(`routes_institutional.py`)** 및 섀도-실전 수동 승인 워크플로우, **12개 공식 브로커/거래소(Moomoo 추가)**, **예측 시장 Phase 9 방어선**, **EDFS + 2025+ 에어갭 가드 + OS 수준 평가기 샌드박스**, 그리고 **230개 통제 Python 모듈(25개 서브패키지, 771개 엣지, 0 위반), 9개 제로빌드 Web JS 모듈(`1,502,011 B` LF), 42개 CLI 하위 명령, 13개 로컬 MCP 클라이언트 및 1,282개 자동화 테스트(188개 테스트 파일)**([CHANGELOG.md](CHANGELOG.md), [desktop-win/README.md](desktop-win/README.md) 참조).
+> **v0.41.0 · Lumen OS 2.0 (PyPI `prismquant-os`) 주요 업데이트**: AlphaForge(CADS) 엄격 인과 2D 패널 팩터 대수, 팩터 부검 및 결정론적 복구, Purged WF / CPCV PBO / DSR+HLZ 게이트, 폴드별 재학습·팩터 증분 가치 감사·부정 기여 제거, 실제 과거 데이터 비교 실험 공개. Deribit 장벽 가격 모델 보정, 40개 제로트러스트 P0 회귀 스위트, 데스크톱 8개 언어 실시간 번역 엔진 재구축(실시간 텍스트 훅 + 331개 보충 번역), Python 3.12.8 내장 Windows 올인원 패키징, Rust 동반 엔진, v0.41.0 버전 통일(234 모듈 / 793 엣지, 1,379 테스트 / 191 테스트 파일).
 
 | Windows 11 Desktop Preview · Overview & 12-Sector Heatmap | Windows 11 Desktop Preview · Skia K-Line & Order Ticket |
 | :---: | :---: |
-| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.40.0 Preview Windows 11 Desktop Overview" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.40.0 Preview Windows 11 Trading Terminal" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_overview.png" alt="PrismQuant v0.41.0 Preview Windows 11 Desktop Overview" width="100%" /> | <img src="docs/assets/preview_v040_desktop_trade.png" alt="PrismQuant v0.41.0 Preview Windows 11 Trading Terminal" width="100%" /> |
 | **Lumen Mission Wall · Tri-Market Resonance** | **Research OS · DuckDB Cross-Section & Rolling IC** |
-| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.40.0 Preview Windows 11 Mission Wall" width="100%" /> | <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.40.0 Preview Windows 11 Research OS" width="100%" /> |
+| <img src="docs/assets/preview_v040_desktop_mission.png" alt="PrismQuant v0.41.0 Preview Windows 11 Mission Wall" width="100%" /> | <img src="docs/assets/preview_v040_desktop_research.png" alt="PrismQuant v0.41.0 Preview Windows 11 Research OS" width="100%" /> |
 
 ---
 
@@ -56,8 +56,8 @@
 | :--- | :--- |
 | **지원 시장** | 플랫폼 우선 미국 주식 및 ETF(Schwab / IBKR / Alpaca / Tradier; Yahoo는 폴백 전용), 24/7 암호화폐 무기한 선물(Binance / Bybit / OKX / Bitget / Gate.io / KuCoin / Hyperliquid; Binance HTTP 451 시 OKX 자동 전환), 온체인 예측 시장(Polymarket Route A) |
 | **의사결정 × 체결** | **Pure-Math CTA × Alpha-X v3**(`1h/4h/1d` 소프트 다중 시계열 합성 + 횡단면 모멘텀 + **Gârleanu & Pedersen (2013)** 폐형식 동적 리밸런싱 + **Man AHL (2015)** 벨 커브 응답 + Bybit/OKX 실제 펀딩비/OI + Ledoit-Wolf QP + 변동성 타게팅) × **`ConvexityExecutionFSM`**(메이커 0.02% 진입 + 서버 측 ATR 스톱 + 본절 확보 후 `+1.80R` 피라미딩 + 트레일링 수익 잠금) + **5대 핵심 전략** 및 커스텀 `.py` 6단계 AST 샌드박스 플러그인(9개 학술 베이스라인 접기) |
-| **리서치 OS** | **Lumen OS 1.5**: 로컬 DuckDB L2/L3 웨어하우스, **EDFS** + **Dual-Loop 자율 LLM 리서치** + 프로세스 전역 에어갭 가드, Point-in-Time 미래참조 방지 가드, 안전한 AST 팩터 랩, 실시간 틱 Footprint, 엄격 인과 4-State HMM, 하드락 80/20 OOS 및 다중 폴드 Walk-Forward 검증 |
-| **8개 국어 Web UI & CLI** | **9개 제로빌드 JS 모듈(1,728,820 B)** 기반 Web 및 **42개 CLI 하위 명령**의 **8개 국어(1,124개 DOM i18n 키) 실시간 무새로고침 전환**, Material You / Aurora Glass 듀얼 테마, 5단계 온보딩 마법사 및 탭별 거래소 격리 지원 |
+| **리서치 OS** | **Lumen OS 2.0**: 로컬 DuckDB L2/L3 웨어하우스, **EDFS** + **Dual-Loop 자율 LLM 리서치** + 프로세스 전역 에어갭 가드, Point-in-Time 미래참조 방지 가드, 안전한 AST 팩터 랩, 실시간 틱 Footprint, 엄격 인과 4-State HMM, 하드락 80/20 OOS 및 다중 폴드 Walk-Forward 검증 |
+| **8개 국어 Web UI & CLI** | **9개 제로빌드 JS 모듈(1,510,146 B)** 기반 Web 및 **42개 CLI 하위 명령**의 **8개 국어(1,124개 DOM i18n 키) 실시간 무새로고침 전환**, Material You / Aurora Glass 듀얼 테마, 5단계 온보딩 마법사 및 탭별 거래소 격리 지원 |
 | **보안 및 운영** | **PrismVault**(scrypt + AES-256-GCM + TOTP + HMAC 감사 체인), 선택형 로컬 관리자 로그인 잠금(활성화 시 `/evidence` 보호), M2 협력형 감사 훅 플러그인 서브프로세스 샌드박스(`plugin_sandbox.py`) + **EDFS OS 수준 평가기 샌드박스(`edfs/sandbox.py`: Windows AppContainer/Job Object & POSIX, `pickle` 제로, 엄격 JSON IPC)**, 전역 `KILL_SWITCH`(7개 암호화폐 무기한 선물 거래소에서 `reduceOnly` 스톱 보존·미체결 진입 취소), 전역 `<= 30x` 하드 상한(`40x`/`125x` 영구 차단; TradFi `<= 10x`/시간외 `<= 3x`), 미국 주식 `LiveBroker` fsync write-ahead 및 `<= 1s` 독립 킬 모니터, M1 슈퍼바이저 및 M3 게이트 |
 | **AI 협업** | 네이티브 **STDIO MCP Server**(**13개 로컬 AI 클라이언트** 원클릭 연동: `antigravity`, `claude-code`, `cursor`, `codex`, `opencode`, `openclaw`, `hermes`, `pi`, `deepseek-harness`, `zcode`, `workbuddy`, `qoder`, `kimi-code`) + EDFS 리서치 디스패처; **LLM은 실거래 주문 라우팅에 어떠한 접근 권한도 갖지 않음** |
 
@@ -80,7 +80,7 @@ flowchart TB
         D3 --> W
     end
 
-    subgraph L2["2. Lumen OS 1.5 리서치 워크벤치 & EDFS 에어갭 (80/20 OOS)"]
+    subgraph L2["2. Lumen OS 2.0 리서치 워크벤치 & EDFS 에어갭 (80/20 OOS)"]
         direction LR
         R1["횡단면 & Footprint<br/>6팩터 비교 · 실시간 틱"]:::research
         R2["4D 팩터 & 인과 HMM<br/>AST 샌드박스 · 4상태 필터"]:::research
@@ -148,8 +148,8 @@ flowchart TB
 
 ### 2. 멀티 마켓 엔진 및 독립 트레이딩 터미널
 - **멀티탭 격리 웹 터미널(`http://127.0.0.1:8770/`)**: Web UI와 CLI 모두에서 새로고침 없는 **8개 국어 실시간 전환**(简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español)을 지원합니다. 맑은 펄 화이트·딥 오로라 이중 레이어 다이내믹 오로라 테마, 트루 프로스티드 글라스 알림 센터, 옵티컬 플래그십 '시스템 정보' 패널을 탑재했으며, 엄격한 탭별 거래소 격리(`?venue=schwab`와 `?venue=binance` 동시 병렬 운용)를 제공합니다.
-- **미국 주식(TradFi · 플랫폼 우선 및 LiveBroker 보안 강화)**: 미국 4대 브로커(Schwab / IBKR / Alpaca / Tradier; Yahoo는 폴백 전용) 공식 데이터를 우선 수집하며, **5×23 시간외 세션 가드레일**과 v0.35.0 `LiveBroker` 보안 강화(fsync write-ahead 인텐트, 동시성 세대 보호, 체결 확정 정산, 보호적 `SELL` 면제, 독립 `<= 1s` 킬 모니터, TradFi `<= 10×`/시간외 `<= 3×` 상한)를 제공합니다. **5대 핵심 전략**(`pure_math_cta`, `broad_quant_50`, `intraday_pulse`, `alpha_stock_swing` 등) + 커스텀 `.py` 6단계 AST 샌드박스 플러그인(9개 학술 베이스라인 접기)을 탑재했습니다.
-- **24/7 암호화폐 파생상품(Crypto Omni · v0.35.0 실거래 보안 강화)**: 주요 거래소 공식 데이터 우선 수집(Binance / Bybit V5 / OKX V5, **Binance HTTP 451 시 OKX 자동 폴백**, `binance.vision`은 폴백 전용); **Gârleanu & Pedersen (2013)** 폐형식 동적 리밸런싱 + **Man AHL (2015)** 벨 커브 응답; TradingView Lightweight Charts 지원; 7개 암호화폐 무기한 선물 거래소의 v0.35.0 실거래 보안 강화(`reduceOnly` 스톱을 보존하는 실제 `KILL_SWITCH` 신규 미체결 취소, 결정론적 `client_order_id` write-ahead + 타임아웃 대사, 전역 `<= 30×` 하드 상한 및 `40×`/`125×` 샌드박스 포함 영구 차단)와 하부 `PrismChronos` 64B 고정 레코드 HLC WAL 커널을 갖췄습니다.
+- **미국 주식(TradFi · 플랫폼 우선 및 LiveBroker 보안 강화)**: 미국 4대 브로커(Schwab / IBKR / Alpaca / Tradier; Yahoo는 폴백 전용) 공식 데이터를 우선 수집하며, **5×23 시간외 세션 가드레일**과 v0.41.0 `LiveBroker` 보안 강화(fsync write-ahead 인텐트, 동시성 세대 보호, 체결 확정 정산, 보호적 `SELL` 면제, 독립 `<= 1s` 킬 모니터, TradFi `<= 10×`/시간외 `<= 3×` 상한)를 제공합니다. **5대 핵심 전략**(`pure_math_cta`, `broad_quant_50`, `intraday_pulse`, `alpha_stock_swing` 등) + 커스텀 `.py` 6단계 AST 샌드박스 플러그인(9개 학술 베이스라인 접기)을 탑재했습니다.
+- **24/7 암호화폐 파생상품(Crypto Omni · v0.41.0 실거래 보안 강화)**: 주요 거래소 공식 데이터 우선 수집(Binance / Bybit V5 / OKX V5, **Binance HTTP 451 시 OKX 자동 폴백**, `binance.vision`은 폴백 전용); **Gârleanu & Pedersen (2013)** 폐형식 동적 리밸런싱 + **Man AHL (2015)** 벨 커브 응답; TradingView Lightweight Charts 지원; 7개 암호화폐 무기한 선물 거래소의 v0.41.0 실거래 보안 강화(`reduceOnly` 스톱을 보존하는 실제 `KILL_SWITCH` 신규 미체결 취소, 결정론적 `client_order_id` write-ahead + 타임아웃 대사, 전역 `<= 30×` 하드 상한 및 `40×`/`125×` 샌드박스 포함 영구 차단)와 하부 `PrismChronos` 64B 고정 레코드 HLC WAL 커널을 갖췄습니다.
 - **독립 트레이딩 터미널**: 다중 타임프레임 인터랙티브 차트(SMA/EMA/BOLL/VWAP/MACD/RSI), 전 종목 즉시 검색, Binance 공개 WS L2 depth10 + aggTrade 실시간 스트림, `feed_source`를 명시한 미국 주식 L1 프록시 호가, 4중 실거래 안전 게이트(`KILL_SWITCH` + `PrismVault` + 단일 주문 한도 + 정확한 티커 재입력 확인)를 제공합니다.
 - **예측 시장(Route A)**: 659개 실거래 마켓에서 'Binance 현물 vs 5분 Polymarket 차익거래'를 실증 반증한 뒤 전면 재설계했습니다. Deribit 옵션 곡면 프라이싱, 무수수료 저속 이벤트 LP 마켓메이킹, 전 레그 검증 기반 멀티레그 차익거래에 집중합니다.
 
@@ -273,7 +273,7 @@ LLM에게 실거래 `BUY/SELL` 주문을 맡기는 '가짜 AI 매매 봇'과는 
    ```
 3. **로컬 AI 에이전트에 그대로 붙여넣어 협업 개발 시작** (복사해 바로 쓰는 골든 프롬프트):
    > *"먼저 `docs/PLUGIN_SDK.md`, `quant_system/research_os/cta_engine.py`, 그리고 예제 플러그인 `plugins/example_volatility_guard/`를 읽어줘. `.prismquant/plugins/my_cta_alpha/` 경로에 엄격한 인과성(미래참조 제로)을 지키는 다중 기간 모멘텀 + 펀딩비 CTA 연산자를 구현하고, pytest 단위 테스트를 추가한 뒤 `pquant backtest`와 `pquant plugin sandbox`로 아웃오브샘플 검증을 돌려서 샤프 비율, 최대낙폭(MDD), 회전율 마찰 비용, 과최적화 리스크 진단을 보고해 줘."*
-   - 팁: 플러그인으로 패키징하기 전에 웹 **Lumen OS 1.5 → Factor Lab**에서 `eval` 없는 안전한 AST 수식으로 **0–100 팩터 컴퍼스**와 다중공선성 행렬을 1초 만에 뽑아 유효한 아이디어를 먼저 선별할 수도 있습니다.
+   - 팁: 플러그인으로 패키징하기 전에 웹 **Lumen OS 2.0 → Factor Lab**에서 `eval` 없는 안전한 AST 수식으로 **0–100 팩터 컴퍼스**와 다중공선성 행렬을 1초 만에 뽑아 유효한 아이디어를 먼저 선별할 수도 있습니다.
 4. **조선소 3단계 '하드 품질 게이트' 통과** (과최적화된 가짜 알파의 99%를 사전 폐기):
    ```bash
    pquant backtest --mode cta --market crypto --interval 1h --limit 2000   # 블라인드 80/20 OOS + 현실 마찰 비용 검증
@@ -320,9 +320,9 @@ LLM에게 실거래 `BUY/SELL` 주문을 맡기는 '가짜 AI 매매 봇'과는 
    - **암호화폐 미시구조 및 중·고빈도 리서치**: [`cta_engine.py`](quant_system/research_os/cta_engine.py) × [`ConvexityExecutionFSM`](quant_system/prism_core/alpha_x/execution_fsm.py)에 직접 연결하고, [`queue_sim.py`](quant_system/prism_core/alpha_x/queue_sim.py)(엄격한 Price-Time Priority 호가 큐 매칭)와 [`two_stage_sim.py`](quant_system/research_os/two_stage_sim.py)로 지연 시간 주입 및 Maker 대기열 체결 스트레스 테스트를 수행할 수 있습니다.
 3. **필수 엔지니어링 및 통계 회귀 CI 파이프라인 (로컬 & CI 원스톱 검증)**
    ```bash
-   python scripts/check_module_contracts.py                               # 216개 모듈 AST 계층 계약 검증 (25개 서브패키지, 743개 엣지, 위반 0건)
+   python scripts/check_module_contracts.py                               # 234개 모듈 AST 계층 계약 검증 (25개 서브패키지, 793개 엣지, 위반 0건)
    ruff check --select F,E9 quant_system prismquant tests examples        # 치명적 문법·미정의 결함 제로
-   pytest -q -m "not slow" tests/quant_system/                            # 942개 자동화 테스트 (142개 테스트 파일)
+   pytest -q -m "not slow" tests/quant_system/                            # 1,379개 자동화 테스트 (191개 테스트 파일)
    pquant plugin audit && pquant release-audit                            # 최소 권한 감사 + 비공개 데이터 유출 차단
    ```
 
@@ -389,15 +389,15 @@ PrismQuant는 모든 엔지니어링 역량을 표준 API가 개방되고 `T+0` 
 
 ## 성숙도 투명 공개
 
-- **리서치 및 모의투자 즉시 사용 가능**: PIT 미래참조 방지 로더 + 프로세스 전역 에어갭 가드, H1–H35 반증 원장(`0/35` 통과), **Lumen OS 1.5** 워크벤치(**EDFS** + Dual-Loop 자율 LLM 리서치, Gârleanu & Pedersen 2013 + Man AHL 2015 커널) + DuckDB L2/L3 웨어하우스(미국 4대 브로커 및 주요 암호화폐 거래소 공식 데이터 우선, Binance HTTP 451 시 OKX 자동 폴백), 미주/암호화폐 듀얼 마켓 **Pure-Math CTA × Alpha-X v3** 모의투자 엔진 + **5대 핵심 전략** + 커스텀 `.py` 6단계 AST 샌드박스 플러그인(9개 학술 베이스라인 접기), **9개 제로빌드 JS 모듈(1,728,820 B)**·**8개 국어(1,124개 DOM i18n 키)** Web 및 **42개 CLI 하위 명령**, PrismVault 제로 트러스트 금고, M2 협력형 감사 훅 플러그인 샌드박스(`plugin_sandbox.py`) + EDFS OS 수준 평가기 샌드박스(`edfs/sandbox.py`: Windows AppContainer/Job Object & POSIX, `pickle` 제로, 엄격 JSON IPC), 네이티브 MCP Server + **13개 로컬 AI 클라이언트**, M1 슈퍼바이저 / M3 소크 및 실거래 게이트, **220개 통제 Python 모듈(25개 서브패키지, 743개 엣지, 0 위반)**, 그리고 **1,099개 자동화 테스트(161개 테스트 파일)**.
-- **실거래 주문 경로(실험 단계, 기본 비활성화)**: 모든 실거래 주문 라우팅은 기본값으로 잠겨 있으며 v0.35.0 다중 안전 강화(7개 암호화폐 무기한 선물 거래소 `reduceOnly` 스톱 보존 실제 `KILL_SWITCH` 신규 취소, 결정론적 `client_order_id` write-ahead + 타임아웃 대사, 전역 `<= 30x` 하드 상한 및 `40x`/`125x` 샌드박스 포함 영구 차단, TradFi `<= 10x`/시간외 `<= 3x`, 미국 주식 `LiveBroker`의 fsync write-ahead 인텐트·동시성 세대 보호·체결 확정 정산·보호적 `SELL` 면제·독립 `<= 1s` 킬 모니터)로 보호됩니다. 실제 자금을 투입하기 전에 최소 **30–90일** 연속으로 모의 포워드 검증(`pquant soak status`)을 수행해 실제 슬리피지와 최대낙폭을 점검하고 `pquant go-live check`를 통과하십시오.
-- **알려진 경계 및 거래소 실거래 검증 등급(v0.35.0 투명 공개)**: (1) **Tier 1(메인테이너 실계좌 직접 검증 완료)**: **Charles Schwab**, **Binance**, **Bybit**는 메인테이너가 실제 계좌에서 직접 검증을 완료했습니다. **Tier 2(실험 단계 · Mock/Paper 테스트 전용)**: **OKX**, **IBKR**, **Polymarket CLOB 실거래 라우팅**은 공식 프로토콜을 구현하고 적대적 단위 테스트를 통과했으나 **메인테이너의 실자금 검증은 아직 완료되지 않았습니다** — 먼저 모의투자나 극소액으로 검증하고 필드/정밀도 차이가 있으면 GitHub Issues로 제보해 주십시오. **Tier 3(코드 잠금 Paper/읽기 전용)**: Bitget은 원격 출금 권한 검증이 불가해 실거래 해제를 차단 유지하며, Gate.io / KuCoin은 거래소 측 스톱 미구현으로 실거래 신규 진입을 비활성화했고, Hyperliquid는 읽기 전용, Alpaca / Tradier는 기본적으로 클라이언트 수준 Paper/Sandbox만 지원합니다. (2) Binance 읽기 전용 프라이빗 사용자 데이터 WS 및 주기적 거래소-로컬 포지션 대사는 구현되어 있으나 기본 비활성화 상태입니다(주문을 발주하지 않음). (3) `deploy/cloud-executor/`는 배포 템플릿과 서명된 컨트롤 플레인 스캐폴딩만 제공하며 클라우드 실행 데몬은 포함하지 않습니다. (4) 로컬 DuckDB 실제 데이터가 없을 경우 Lumen OS는 합성 데모 데이터로 폴백하며, 이 모드에서는 챔피언 승격과 실거래 제안이 비활성화됩니다. (5) 워크스페이스 `.prismquant/plugins/` 하위 사용자 플러그인은 `PRISMQUANT_TRUST_USER_PLUGINS=1`을 명시적으로 설정하지 않는 한 자동 실행되지 않으며, `runtime/user_strategies/` 하위 커스텀 `.py` 전략은 6단계 AST 보안 및 미래참조 방지 심사를 통과해야 하고 기본 `paper_only`로 실행됩니다. 로컬 관리자 인증 활성화 시 `/evidence`도 인증 보호됩니다.
+- **리서치 및 모의투자 즉시 사용 가능**: PIT 미래참조 방지 로더 + 프로세스 전역 에어갭 가드, H1–H35 반증 원장(`0/35` 통과), **Lumen OS 2.0** 워크벤치(**EDFS** + Dual-Loop 자율 LLM 리서치, Gârleanu & Pedersen 2013 + Man AHL 2015 커널) + DuckDB L2/L3 웨어하우스(미국 4대 브로커 및 주요 암호화폐 거래소 공식 데이터 우선, Binance HTTP 451 시 OKX 자동 폴백), 미주/암호화폐 듀얼 마켓 **Pure-Math CTA × Alpha-X v3** 모의투자 엔진 + **5대 핵심 전략** + 커스텀 `.py` 6단계 AST 샌드박스 플러그인(9개 학술 베이스라인 접기), **9개 제로빌드 JS 모듈(1,510,146 B)**·**8개 국어(1,124개 DOM i18n 키)** Web 및 **42개 CLI 하위 명령**, PrismVault 제로 트러스트 금고, M2 협력형 감사 훅 플러그인 샌드박스(`plugin_sandbox.py`) + EDFS OS 수준 평가기 샌드박스(`edfs/sandbox.py`: Windows AppContainer/Job Object & POSIX, `pickle` 제로, 엄격 JSON IPC), 네이티브 MCP Server + **13개 로컬 AI 클라이언트**, M1 슈퍼바이저 / M3 소크 및 실거래 게이트, **234개 통제 Python 모듈(25개 서브패키지, 793개 엣지, 0 위반)**, 그리고 **1,379개 자동화 테스트(161개 테스트 파일)**.
+- **실거래 주문 경로(실험 단계, 기본 비활성화)**: 모든 실거래 주문 라우팅은 기본값으로 잠겨 있으며 v0.41.0 다중 안전 강화(7개 암호화폐 무기한 선물 거래소 `reduceOnly` 스톱 보존 실제 `KILL_SWITCH` 신규 취소, 결정론적 `client_order_id` write-ahead + 타임아웃 대사, 전역 `<= 30x` 하드 상한 및 `40x`/`125x` 샌드박스 포함 영구 차단, TradFi `<= 10x`/시간외 `<= 3x`, 미국 주식 `LiveBroker`의 fsync write-ahead 인텐트·동시성 세대 보호·체결 확정 정산·보호적 `SELL` 면제·독립 `<= 1s` 킬 모니터)로 보호됩니다. 실제 자금을 투입하기 전에 최소 **30–90일** 연속으로 모의 포워드 검증(`pquant soak status`)을 수행해 실제 슬리피지와 최대낙폭을 점검하고 `pquant go-live check`를 통과하십시오.
+- **알려진 경계 및 거래소 실거래 검증 등급(v0.41.0 투명 공개)**: (1) **Tier 1(메인테이너 실계좌 직접 검증 완료)**: **Charles Schwab**, **Binance**, **Bybit**는 메인테이너가 실제 계좌에서 직접 검증을 완료했습니다. **Tier 2(실험 단계 · Mock/Paper 테스트 전용)**: **OKX**, **IBKR**, **Polymarket CLOB 실거래 라우팅**은 공식 프로토콜을 구현하고 적대적 단위 테스트를 통과했으나 **메인테이너의 실자금 검증은 아직 완료되지 않았습니다** — 먼저 모의투자나 극소액으로 검증하고 필드/정밀도 차이가 있으면 GitHub Issues로 제보해 주십시오. **Tier 3(코드 잠금 Paper/읽기 전용)**: Bitget은 원격 출금 권한 검증이 불가해 실거래 해제를 차단 유지하며, Gate.io / KuCoin은 거래소 측 스톱 미구현으로 실거래 신규 진입을 비활성화했고, Hyperliquid는 읽기 전용, Alpaca / Tradier는 기본적으로 클라이언트 수준 Paper/Sandbox만 지원합니다. (2) Binance 읽기 전용 프라이빗 사용자 데이터 WS 및 주기적 거래소-로컬 포지션 대사는 구현되어 있으나 기본 비활성화 상태입니다(주문을 발주하지 않음). (3) `deploy/cloud-executor/`는 배포 템플릿과 서명된 컨트롤 플레인 스캐폴딩만 제공하며 클라우드 실행 데몬은 포함하지 않습니다. (4) 로컬 DuckDB 실제 데이터가 없을 경우 Lumen OS는 합성 데모 데이터로 폴백하며, 이 모드에서는 챔피언 승격과 실거래 제안이 비활성화됩니다. (5) 워크스페이스 `.prismquant/plugins/` 하위 사용자 플러그인은 `PRISMQUANT_TRUST_USER_PLUGINS=1`을 명시적으로 설정하지 않는 한 자동 실행되지 않으며, `runtime/user_strategies/` 하위 커스텀 `.py` 전략은 6단계 AST 보안 및 미래참조 방지 심사를 통과해야 하고 기본 `paper_only`로 실행됩니다. 로컬 관리자 인증 활성화 시 `/evidence`도 인증 보호됩니다.
 
 ---
 
 ## 문서 안내
 
-- **핵심 가이드 (v0.35.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
+- **핵심 가이드 (v0.41.0 · EN / ZH)**: [Asset Inventory (`docs/ASSET_INVENTORY.md`)](docs/ASSET_INVENTORY.md) · [Quick Start (`docs/QUICK_START.md`)](docs/QUICK_START.md) · [Data Specification (`docs/DATA_SPECIFICATION.md`)](docs/DATA_SPECIFICATION.md) · [Agent Integration (`docs/AGENT_INTEGRATION.md`)](docs/AGENT_INTEGRATION.md) · [Disclaimer (`docs/DISCLAIMER.md`)](docs/DISCLAIMER.md) · [Data Sources (`docs/DATA_SOURCES.md`)](docs/DATA_SOURCES.md)
 
 - [아키텍처 백서 (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [산업급 퀀트 청사진 (`docs/INDUSTRIAL_QUANT_BLUEPRINT.md`)](docs/INDUSTRIAL_QUANT_BLUEPRINT.md)
 - [보안 및 PrismVault (`SECURITY.md`)](SECURITY.md) · [플러그인 SDK (`docs/PLUGIN_SDK.md`)](docs/PLUGIN_SDK.md) · [플러그인 샌드박스 (`docs/SANDBOX.md`)](docs/SANDBOX.md) · [플러그인 권한 모델 (`docs/PLUGIN_SECURITY.md`)](docs/PLUGIN_SECURITY.md) · [모듈 계층 계약 (`docs/MODULE_CONTRACTS.md`)](docs/MODULE_CONTRACTS.md)

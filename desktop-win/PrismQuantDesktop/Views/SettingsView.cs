@@ -1504,7 +1504,6 @@ public sealed class SettingsView : UserControl, IWorkstationView, IDisposable
     private (Control, TextBlock, TextBlock, TextBlock) BuildSaltAboutPane()
     {
         var sp = new StackPanel { Spacing = 14, MaxWidth = 980, HorizontalAlignment = HorizontalAlignment.Stretch };
-        sp.Children.Add(new TextBlock { Text = "关于 PrismQuant", FontSize = 22, FontWeight = FontWeight.SemiBold, Margin = new Thickness(2, 0, 0, 2) });
 
         // 顶部宽幅流光棱镜 Hero 玻璃卡（告别左侧窄条 + 右侧大片空白）
         var bannerBg = new LinearGradientBrush

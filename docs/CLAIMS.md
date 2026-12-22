@@ -2,7 +2,7 @@
 
 > **English** · [简体中文](CLAIMS_ZH.md)
 >
-> **Baseline**: PrismQuant `v0.35.0` (`Lumen OS 1.5`, PyPI `prismquant-os`, 2026-12-16) — **220** governed modules / **743** dependency edges / **1,099** automated tests across **161** test files / **42** top-level CLI commands.
+> **Baseline**: PrismQuant `v0.41.0` (`Lumen OS 2.0`, PyPI `prismquant-os`, 2026-12-22) — **234** governed modules / **793** dependency edges / **1,379** automated tests across **191** test files / **42** top-level CLI commands.
 > **Purpose**: Every performance, correctness, security, and research claim across the README, Web Dashboard, and documentation is paired with its reproducible evidence (code path, test, command, artifact) and explicit boundary where it stops applying. **If a claim cannot be verified, it must be narrowed or removed.**
 >
 > **Measurement Discipline**: Run commands from the repository root inside the project virtualenv. Timing figures are **single-machine measurements** that vary with CPU, disk, data size, and network—never universal SLA guarantees.
@@ -18,7 +18,7 @@ To prevent ambiguity between what any open-source reader can run immediately and
 | **Zero-Key Math Operators, PitGate AST, DSR Collapse & Queue Simulator** | **YES (30s)** | `python examples/quickstart_demo.py` | Deterministic synthetic data; verifies Vietoris-Rips $H_0/H_1$, Order-3 Rough Path Chen's identity, Sinkhorn WDRO, `PitGate(lag>=1)`, DSR collapse (`N=1 -> 7,974`), and queue-aware partial fills. |
 | **Lumen OS Demo Warehouse & Pure-Math CTA Backtest** | **YES (60s)** | `pquant data init --demo --market all && pquant backtest --mode cta --market crypto --interval 1h --limit 500` | Writes synthetic `offline_deterministic_benchmark` bars; explicitly tagged non-live and never promoted to live proposals. |
 | **0/35 Falsification Ledger, 5 Failure-Mode Demos & Full H1–H35 Source Archive** | **YES (3–5s)** | `pquant evidence --json && python examples/falsification_cases/run_5_failure_modes.py` | 5 deterministic failure-mode reproductions live in `examples/falsification_cases/`; all 35 sanitized strategy audit scripts, PIT factors & configs are publicly archived at [**`PrismQuant-H1-H35-Archive`**](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive). |
-| **1,099 Automated Tests (161 Files), 220 Governed Modules / 725 Edges, Security & M1–M3 Ops** | **YES (CI)** | `pytest tests -q && python scripts/check_module_contracts.py --json && pquant release-audit --json` | Hermetic offline suite verified on Ubuntu & Windows across Python 3.11 & 3.12 (including EDFS air-gap/AppContainer sandbox, subprocess plugin sandbox, Ed25519 RFC 8032, and PrismVault). |
+| **1,379 Automated Tests (191 Files), 234 Governed Modules / 793 Edges, Security & M1–M3 Ops** | **YES (CI)** | `pytest tests -q && python scripts/check_module_contracts.py --json && pquant release-audit --json` | Hermetic offline suite verified on Ubuntu & Windows across Python 3.11 & 3.12 (including EDFS air-gap/AppContainer sandbox, subprocess plugin sandbox, Ed25519 RFC 8032, and PrismVault). |
 | **H1–H35 Full Historical US Equity & Options Re-Runs (2010–2024)** | **Code: Public / Raw Data: Private** | Source code: [`PrismQuant-H1-H35-Archive`](https://github.com/Alan-su712/PrismQuant-H1-H35-Archive) · Summary: `docs/research/STRATEGY_LIBRARY.md` | All 35 sanitized strategy scripts & configs are open for inspection; raw PIT equities, SEC Form 4, and options datasets (`data_clean/pre2025/`) are excluded due to redistribution licenses and size. |
 | **12-Symbol × 3,000-Bar Real Warehouse Timing Benchmark** | **BYO Data** | `pquant data sync --market crypto --interval 15m --limit 3000 && pquant backtest --mode cta --market crypto --interval 15m --limit 3000 --fast` | Requires syncing live public bars first (or running synthetic `scripts/scalability_bench.py` offline). |
 
@@ -72,7 +72,7 @@ python examples/quickstart_demo.py
 | --- | --- | --- |
 | Zero-trust local vault: `scrypt(N=16384, r=8, p=1)` + `AES-256-GCM` (outer Windows DPAPI / POSIX `PBKDF2-HMAC-SHA256`) + TOTP + brute-force lockout + fail-closed uninitialized | `quant_system/security/*`, `SECURITY.md`; RFC 6238 vectors, AES-GCM AAD binding, Host/Origin/CSRF 403 tests | **Local threat model**: does not defend against a compromised same-OS-user root session; `persist_permanent` trades convenience for same-user trust; user plugins require `PRISMQUANT_TRUST_USER_PLUGINS=1`; updater does not auto-verify signatures (run `pquant verify-release`). |
 | Ed25519 release signing (RFC 8032) + artifact SHA-256 + pinned public keys | `quant_system/security/release_manifest.py`, `release_keys.json`, `docs/RELEASE_SIGNING.md`, `tests/quant_system/test_release_manifest.py` | Signing seed stays offline; key rotation ships via release; verification fails closed. |
-| CSP locks `connect-src` to `'self'` + exchange public WS whitelist; zero CDN, zero npm build; optional local admin auth protects `/evidence` (`401` when unauthenticated) | `quant_system/dashboard/server.py`; `docs/FRONTEND.md`; `python scripts/frontend_audit.py` (`9` JS `1,728,820 B`, `1,124` DOM i18n keys) | Browser defense-in-depth and optional local session lock (`hashlib.scrypt` + `HttpOnly; SameSite=Strict`); localhost stays zero-login until enabled. |
+| CSP locks `connect-src` to `'self'` + exchange public WS whitelist; zero CDN, zero npm build; optional local admin auth protects `/evidence` (`401` when unauthenticated) | `quant_system/dashboard/server.py`; `docs/FRONTEND.md`; `python scripts/frontend_audit.py` (`9` JS `1,510,146 B`, `1,124` DOM i18n keys) | Browser defense-in-depth and optional local session lock (`hashlib.scrypt` + `HttpOnly; SameSite=Strict`); localhost stays zero-login until enabled. |
 | Dual-domain parallel continuity, venue hot-switch & WS lifecycle covered by tests | `tests/quant_system/test_multi_venue_parallel_continuity.py`, `test_live_security_e2e.py` | Protocol/state-machine level; not a substitute for multi-week live soak validation. |
 
 ---
@@ -90,7 +90,7 @@ python examples/quickstart_demo.py
 
 - **35 pre-registered hypotheses, 0 passed all 6 gates (`pass_rate = 0.0`)**: Published in [`docs/research/falsification_ledger.json`](research/falsification_ledger.json) and visualized interactively via `pquant evidence` / `GET /evidence` (window `2010-01-01` to `2024-12-31`, `5 bps/side`, `t+1 close`, `2025+` holdout sealed).
 - **Interpretation boundary**: `0/35` records that none of the 35 pre-registered candidates cleared all 6 statistical, cost, and multiple-testing gates. It proves the **falsification machinery works**—it is neither a claim that markets have no alpha nor a guarantee of future profits.
-- Benchmark figures (`SPY` Sharpe `0.844`, `PIT SP500 EW` `0.740`, `QQQ` `0.936`) and all 7,977 logged trial rows (`research/trials.csv`) are shipped openly for independent inspection.
+- Benchmark figures (`SPY` Sharpe `0.844`, `PIT SP500 EW` `0.740`, `QQQ` `0.936`) and all 7,988 logged trial rows (`research/trials.csv`) are shipped openly for independent inspection.
 
 ---
 

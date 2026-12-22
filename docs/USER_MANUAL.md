@@ -1,6 +1,6 @@
-# PrismQuant `v0.40.0` 命令行与操作使用手册 (User & CLI Manual)
+# PrismQuant `v0.41.0` 命令行与操作使用手册 (User & CLI Manual)
 
-> 本项目（PyPI 包名 **`prismquant-os`**，当前 `v0.40.0` · `Lumen OS 2.0`）已全面采用标准跨平台命令行接口（共 **42** 个顶层 CLI 命令，入口别名 `pquant` / `prismquant`，内置 `pquant console` 交互操作台）与本地网页控制台（Android 16 Material You M3 Expressive / 经典极光玻璃双风格），不再依赖 `.bat` 批处理脚本；支持 **5 大核心内置策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台**（`strategy import <file.py>`）。  
+> 本项目（PyPI 包名 **`prismquant-os`**，当前 `v0.41.0` · `Lumen OS 2.0`）已全面采用标准跨平台命令行接口（共 **42** 个顶层 CLI 命令，入口别名 `pquant` / `prismquant`，内置 `pquant console` 交互操作台）与本地网页控制台（Android 16 Material You M3 Expressive / 经典极光玻璃双风格），不再依赖 `.bat` 批处理脚本；支持 **5 大核心内置策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台**（`strategy import <file.py>`）。  
 > 安装方式：`pip install prismquant-os`（或源码开发安装 `pip install -e ".[dev]"`）。所有命令均可在项目根目录下的 **PowerShell / CMD / Bash / Zsh** 直接执行。  
 > 若已激活虚拟环境（`.venv`），可直接输入 `pquant <命令>` 或 `prismquant <命令>`；未激活虚拟环境时，在 Windows 下使用 `.\.venv\Scripts\python.exe -m prismquant <命令>`（macOS/Linux 使用 `.venv/bin/python -m prismquant <命令>`）。
 

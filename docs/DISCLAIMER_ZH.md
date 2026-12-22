@@ -2,7 +2,7 @@
 
 > [English](DISCLAIMER.md) | **简体中文** | [返回中文主页](../README_ZH_CN.md)
 >
-> **适用范围**：PrismQuant `v0.35.0` 及其全部源代码、CLI 命令行工具、网页监控看板、插件框架、脚本与技术文档。
+> **适用范围**：PrismQuant `v0.41.0` 及其全部源代码、CLI 命令行工具、网页监控看板、插件框架、脚本与技术文档。
 > **开源协议**：[Apache License 2.0](../LICENSE)
 
 ---
@@ -18,7 +18,7 @@ PrismQuant 依据 **[Apache License, Version 2.0](../LICENSE)** 开源发布。�
 
 PrismQuant 在公开仓库与私人实盘核心资产之间划定永久红线（详见 [README_ZH_CN.md](../README_ZH_CN.md) 与 [CLAIMS_ZH.md](CLAIMS_ZH.md)）：
 
-- **公开仓库包含内容**：完整的本地优先工程底座、Lumen OS 1.5 研究台、DuckDB 富数据仓框架、EDFS 事件驱动证伪调度器（含进程级 Air-Gap 与 Windows AppContainer / POSIX 隔离沙箱）、5 大核心策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台、通用纯数学骨架（Pure-Math CTA、GP-2013 / Man AHL 2015 研究内核、Alpha-X、微观结构/RMT/HMM 算子）、独立下单终端、`PrismVault` / `SovereignVault` 安全金库、子进程插件沙箱、13 客户端原生 STDIO MCP Server 与防前视验证工具链。
+- **公开仓库包含内容**：完整的本地优先工程底座、Lumen OS 2.0 研究台、DuckDB 富数据仓框架、EDFS 事件驱动证伪调度器（含进程级 Air-Gap 与 Windows AppContainer / POSIX 隔离沙箱）、5 大核心策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台、通用纯数学骨架（Pure-Math CTA、GP-2013 / Man AHL 2015 研究内核、Alpha-X、微观结构/RMT/HMM 算子）、独立下单终端、`PrismVault` / `SovereignVault` 安全金库、子进程插件沙箱、13 客户端原生 STDIO MCP Server 与防前视验证工具链。
 - **公开仓库绝不分发的内容**：私人实盘的**模型指纹（Private Model Fingerprints）**、个人**历史训练记录与权重检查点（Training Records & Weight Checkpoints）**、受版权/分发协议限制的机构历史数据集（`data_clean/pre2025/`），以及可直接盈利的**线上实盘策略参数指纹**。本仓库中不存在任何“开箱即印钞”的实盘参数包。
 
 ---

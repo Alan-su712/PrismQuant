@@ -2,7 +2,7 @@
 
 > **English** | [简体中文](AGENT_INTEGRATION_ZH.md) | [Back to README](../README.md)
 >
-> **Applies to**: PrismQuant `v0.35.0` (`quant_system/agent_bridge/`)
+> **Applies to**: PrismQuant `v0.41.0` (`quant_system/agent_bridge/`)
 > **Protocol**: Standard Model Context Protocol (MCP) `2024-11-05` — JSON-RPC 2.0 over `STDIO` (zero heavy third-party MCP SDK dependencies)
 
 ---

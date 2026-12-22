@@ -1,9 +1,9 @@
-# PrismQuant v0.35.0 — 快速开始指南
+# PrismQuant v0.41.0 — 快速开始指南
 
 > [<- 返回首页](../README_ZH_CN.md) | [English](QUICK_START.md) · **简体中文**  
 > 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [实盘上线手册](GO_LIVE_RUNBOOK.md) · [声明与证据账本](CLAIMS_ZH.md)
 
-本指南帮助你在 **5 分钟内、零交易所 API 密钥、零云端账号、零本地大模型依赖** 完成 **PrismQuant v0.35.0**（PyPI 包名 `prismquant-os`，Apache License 2.0）的安装、演示启动与完整研投闭环体验。
+本指南帮助你在 **5 分钟内、零交易所 API 密钥、零云端账号、零本地大模型依赖** 完成 **PrismQuant v0.41.0**（PyPI 包名 `prismquant-os`，Apache License 2.0）的安装、演示启动与完整研投闭环体验。
 
 ---
 
@@ -86,13 +86,13 @@ pquant service stop
   - **双 UI 设计风格零刷新切换**：在 **设置 → 常规与外观** 中可零刷新切换 **Android 16 Material You（M3 Expressive）**（默认）与 **Classic Aurora Glass（经典极光毛玻璃）**，通过 `localStorage` 跨标签页持久化；同时支持浅/深色主题与 8 语种（简体中文 / 繁體中文 / English / 日本語 / 한국어 / Deutsch / Français / Español）零刷新切换。
   - **多标签页渠道隔离与独立交易终端**：可同时打开 `http://127.0.0.1:8770/?venue=schwab`（美股，内置 **Schwab 23H 盘前/盘后/夜盘扩展时段实时报价合并**，确保夜盘 NBBO、时间戳与尾根 1m K 线实时刷新）与 `http://127.0.0.1:8770/?venue=binance`（加密），互不串态。实盘通道另提供会话级 **一键极速实盘下单（1-Click Fast Live Order）** 可选开关（行内确认开启，跳过重复二步弹窗，但 4 道后端硬风控与单笔上限恒定生效，审计日志标注 `fast_order: true`）。
 - **交互式 0/35 证伪账本**：`http://127.0.0.1:8770/evidence`
-  - 零外部 CDN 依赖，直观展示全部 35 项预登记学术假设（`0/35` 通过）、7,977 次历史试验与 Bailey–Lopez de Prado DSR 统计衰减曲线。当启用可选本地管理员登录锁时，`/evidence` 同样受管理员鉴权保护（未认证返回 HTTP `401`）。
+  - 零外部 CDN 依赖，直观展示全部 35 项预登记学术假设（`0/35` 通过）、7,988 次历史试验与 Bailey–Lopez de Prado DSR 统计衰减曲线。当启用可选本地管理员登录锁时，`/evidence` 同样受管理员鉴权保护（未认证返回 HTTP `401`）。
 
 ---
 
 ## 3. 完整演示闭环：研究台 -> 模拟盘前向影跑 -> 待审实盘候选包
 
-PrismQuant v0.35.0 将因子体检、高保真微结构仿真、模拟盘前向影跑与 SHA-256 指纹实盘候选打包打通为可审计的 5 步闭环：
+PrismQuant v0.41.0 将因子体检、高保真微结构仿真、模拟盘前向影跑与 SHA-256 指纹实盘候选打包打通为可审计的 5 步闭环：
 
 ```text
 研究台（Research OS） -> 因子研究（4 维诊断矩阵） -> 快速回测（Stage A vs Stage B）
@@ -263,7 +263,7 @@ $env:PRISMQUANT_PROXY_RULES = "api.schwabapi.com=direct;*.binance.com=proxy;*.ya
 
 ---
 
-## 5 大核心策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台（`v0.35.0`）
+## 5 大核心策略 + 自定义 `.py` 6 门禁 AST 沙箱插件工作台（`v0.41.0`）
 
 PrismQuant 当前内置 **5 大核心策略**（`pure_math_cta`、`broad_quant_50`、`intraday_pulse`、`core_index`、`alpha_stock_swing`），其余 9 项学术/未验证基线收纳于可折叠抽屉（`prismflow_ast_rmt` 已退役）；同时无需借助 AI Agent MCP，即可直接导入你自己的或第三方 `.py` 策略插件：
 
