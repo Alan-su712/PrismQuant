@@ -1,0 +1,2 @@
+#!/bin/sh
+exec python -B quant_system/security/release_audit.py --push

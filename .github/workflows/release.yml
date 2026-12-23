@@ -63,19 +63,34 @@ jobs:
     name: Release quality gates
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      sha: ${{ steps.reviewed.outputs.sha }}
     permissions:
       contents: read
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - name: 固定审核提交
+        id: reviewed
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
+
+      - name: 先核对发布引用并拦截私有资产
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then test "$(git rev-parse HEAD)" = "$GITHUB_SHA"; fi
+          python quant_system/security/release_audit.py --tracked
+          python quant_system/security/release_audit.py --history
 
       - name: Install PrismQuant and dev tooling
         run: |
@@ -108,7 +123,7 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          ref: ${{ needs.quality.outputs.sha }}
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -161,6 +176,9 @@ jobs:
 
       - name: Build sdist and wheel
         run: python -m build
+
+      - name: 签名前强制检查两种分发包
+        run: python quant_system/security/release_audit.py --dist
 
       - name: Verify build artifacts match the release version
         run: |
@@ -257,7 +275,7 @@ jobs:
 
   github-release:
     name: Create GitHub release
-    needs: build-sign
+    needs: [quality, build-sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -265,7 +283,7 @@ jobs:
       - name: Checkout release tag (for CHANGELOG release notes)
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          ref: ${{ needs.quality.outputs.sha }}
 
       - name: Extract release notes from CHANGELOG.md
         id: changelog
@@ -321,7 +339,7 @@ jobs:
 
   publish-win-desktop-preview:
     name: Build & attach Windows Desktop Preview Installer (.exe & .zip)
-    needs: github-release
+    needs: [quality, github-release]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -329,7 +347,10 @@ jobs:
       - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          ref: ${{ needs.quality.outputs.sha }}
+
+      - name: 桌面版打包前检查源码与文档
+        run: python quant_system/security/release_audit.py --tracked
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4

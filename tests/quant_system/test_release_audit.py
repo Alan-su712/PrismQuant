@@ -64,12 +64,29 @@ def test_audit_entries_blocks_data_and_secrets():
     warns = {f.path for f in findings if f.severity == "warn"}
     assert "research/data_layer/output/factor.parquet" in blocked
     assert "research/data_layer/output/coverage_rows.csv" in blocked
-    assert "research/data_layer/output_v2/spots.json" not in blocked
-    assert "research/data_layer/output_v2/spots.json" in warns
+    assert "research/data_layer/output_v2/spots.json" in blocked
     assert "deploy/id_ed25519" in blocked
     assert "quant_system/security/release_keys.json" not in blocked
     assert "README.md" not in blocked
-    assert "research/trials.csv" in warns
+    assert "research/trials.csv" in blocked
+    assert "research/trials.csv" not in warns
+
+
+def test_private_research_cannot_be_renamed_or_repackaged(tmp_path: Path):
+    root = _clean_repo(tmp_path / "root")
+    for path in (".runtime/a", ".prismquant/x", "docs/research/H1_report.md",
+                 "COPY/TRIALS.CSV", "snapshot.zip", "x/strategy-fingerprint.txt",
+                 "research/notes.md", "reports/results.md", "weights.safetensors"):
+        assert any(f.severity == "block" for f in audit_entries([(path, 1)])), path
+    for payload in (b'{"formula":"example(x)"}', b'{"parent_trial_id": 1}',
+                    b'{"parameter_grid":[1]}', b'{"model_fingerprint":"example"}',
+                    b'trial_id,batch_id,status', b'{"training_records":[1]}'):
+        sample = root / "notes.txt"
+        sample.write_bytes(payload)
+        assert not audit_repository(root, use_git=False)["ok"]
+        sample.unlink()
+        assert not audit_repository(root, wheel=_wheel(tmp_path, {"notes.txt": payload}), use_git=False)["ok"]
+    assert not audit_repository(root, wheel=tmp_path / "missing.whl", use_git=False)["ok"]
 
 
 def test_clean_repository_passes(tmp_path: Path):
@@ -126,3 +143,20 @@ def test_wheel_with_keys_passes_and_model_blocked(tmp_path: Path):
     assert report["ok"] is False
     blocked = [str(item["path"]) for item in report["blocked"]]
     assert any(p.endswith("model.pth") for p in blocked)
+
+
+def test_approved_evidence_is_bound_to_path_and_content(tmp_path: Path):
+    from quant_system.security.release_audit import PUBLIC_EVIDENCE, approved
+
+    assert len(PUBLIC_EVIDENCE) >= 93
+    name = "docs/research/falsification_ledger.json"
+    data = (Path(__file__).resolve().parents[2] / name).read_bytes()
+    assert approved(name, data)
+    assert not approved("copy.json", data)
+    assert not approved(name, data + b" ")
+    root = _clean_repo(tmp_path / "root")
+    (root / name).parent.mkdir(parents=True)
+    (root / name).write_bytes(data)
+    assert audit_repository(root, use_git=False)["ok"]
+    (root / name).write_bytes(data + b" ")
+    assert not audit_repository(root, use_git=False)["ok"]

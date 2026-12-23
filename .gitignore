@@ -87,3 +87,22 @@ runtime/
 .agents/
 skills-lock.json
 .tmp_missing_cjk.json
+
+# 新增科研资产默认私有，已跟踪的公开证据由摘要校验
+/research/
+/reports/
+/docs/research/*
+*.csv
+*.jsonl
+*.ckpt
+*.safetensors
+*.onnx
+*.joblib
+*.pkl
+*.npz
+*.npy
+*.pt
+*.pth
+*.pqv
+*.dpapi
+**/daily_logs/

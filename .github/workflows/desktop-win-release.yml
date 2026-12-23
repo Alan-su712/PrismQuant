@@ -18,6 +18,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 桌面版打包前检查源码与文档
+        run: |
+          python quant_system/security/release_audit.py --tracked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python quant_system/security/release_audit.py --history
 
       - name: Setup .NET 10 SDK
         uses: actions/setup-dotnet@v4

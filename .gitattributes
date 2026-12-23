@@ -2,3 +2,4 @@
 # so byte-budget audits (scripts/frontend_audit.py) are deterministic on every OS.
 quant_system/dashboard/*.js text eol=lf
 quant_system/dashboard/locales/*.json text eol=lf
+.githooks/* text eol=lf

@@ -28,7 +28,7 @@ AUTHOR_ENV = {
 SOURCE_FILES = {
     "pyproject.toml": '[project]\nname = "prismquant-test"\nversion = "0.10.0"\n',
     "README.md": "# PrismQuant test fixture\n",
-    "research/trials.csv": "trial,sharpe\n001,1.42\n",
+    "research/private_trials.csv": "trial,sharpe\n001,1.42\n",
     # Must be dropped: private data, recursively matched by research/data_layer/*.
     "research/data_layer/x.parquet": "PAR1 private parquet payload\n",
     "research/data_layer/raw/notes.csv": "private,data\n",
@@ -121,12 +121,12 @@ def test_seed_exports_tracked_files_and_excludes_private_paths(
     assert payload["ok"] is True
     assert Path(payload["target"]) == target.resolve()
     assert payload["version"] == "0.10.0"
-    assert payload["files"] == 3
-    assert payload["excluded"] == 3
+    assert payload["files"] == 2
+    assert payload["excluded"] == 4
     assert isinstance(payload["commit"], str) and len(payload["commit"]) == 40
 
-    # Public evidence survives, private tracked paths do not.
-    assert (target / "research" / "trials.csv").read_text(encoding="utf-8") == SOURCE_FILES["research/trials.csv"]
+    # 即使误跟踪实验明细也不得导出。
+    assert not (target / "research" / "private_trials.csv").exists()
     assert not list(target.rglob("*.parquet"))
     assert not (target / "research" / "data_layer").exists()
     assert not (target / "models").exists()
@@ -175,8 +175,8 @@ def test_dry_run_reports_plan_and_writes_nothing(tmp_path: Path, source_repo: di
     payload = json.loads(result.stdout)
 
     assert payload["ok"] is True
-    assert payload["files"] == 3
-    assert payload["excluded"] == 3
+    assert payload["files"] == 2
+    assert payload["excluded"] == 4
     assert payload["commit"] is None
     assert not target.exists()
     assert _git(source, env, "status", "--porcelain").stdout.strip() == ""  # type: ignore[arg-type]
@@ -196,7 +196,7 @@ def test_force_replaces_existing_target(tmp_path: Path, source_repo: dict[str, o
     payload = json.loads(forced.stdout)
     assert payload["ok"] is True
     assert not (target / "PRIVATE_TO_BE_WIPED.txt").exists()
-    assert (target / "research" / "trials.csv").is_file()
+    assert not (target / "research" / "private_trials.csv").exists()
     assert _git(target, env, "status", "--porcelain").stdout.strip() == ""  # type: ignore[arg-type]
 
 
@@ -275,3 +275,14 @@ def test_keeps_guard_py_and_drops_internal_org_docs(tmp_path: Path, source_repo:
     assert not (target / "docs" / "LAUNCH_PLAYBOOK.md").exists()
     assert not (target / "docs" / "PUBLIC_README_DRAFT.md").exists()
     assert not (target / ".env").exists()
+
+
+def test_modified_approved_ledger_blocks_seed(tmp_path: Path, source_repo: dict[str, object]) -> None:
+    source = source_repo["repo"]
+    env = source_repo["env"]
+    (source / "research/trials.csv").write_text("private", encoding="utf-8")
+    _git(source, env, "add", "-f", "research/trials.csv")
+    _git(source, env, "commit", "-m", "追加私有试验")
+    result = _run_seed(source, env, tmp_path / "target", "--json")
+    assert result.returncode != 0
+    assert not (tmp_path / "target").exists()

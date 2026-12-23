@@ -8,8 +8,7 @@ copies the working tree: it exports *only* the files tracked by ``git HEAD``
 ``EXCLUDE_PATTERNS`` and initialises a fresh git repository in the target
 directory with one initial commit.
 
-``research/trials.csv`` is deliberately **not** excluded: it is the public
-trial ledger used as release evidence.
+仅导出与已批准版本逐字匹配的科研证据。
 
 Usage
 -----
@@ -45,6 +44,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import json
 import os
 import posixpath
@@ -64,7 +64,10 @@ DEFAULT_AUTHOR_EMAIL = "release@prismquant.invalid"
 # Private / internal / untracked-risk paths that must never reach the public seed.
 # Matched against POSIX-style repository-relative paths.
 EXCLUDE_PATTERNS: tuple[str, ...] = (
-    "research/data_layer/*",
+    "research/*",
+    "reports/*",
+    "docs/research/*",
+    "*.csv",
     ".runtime/*",
     ".memsearch/*",
     "data_clean/*",
@@ -94,9 +97,6 @@ KEEP_PATTERNS: tuple[str, ...] = (
     "research/data_layer/__init__.py",
     "research/data_layer/guard.py",
 )
-
-# NOTE: research/trials.csv is intentionally public evidence and is NOT matched
-# by any pattern above.  Add it to a keep-list test before changing patterns.
 
 # Git environment variables that would redirect commands away from the repo
 # passed via ``cwd``; they must never leak into the source or target commands.
@@ -416,8 +416,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         _ensure_clean(source)
 
     tracked = _tracked_files(source)
-    kept = [rel for rel in tracked if not _is_excluded(rel)]
-    excluded = [rel for rel in tracked if _is_excluded(rel)]
+    manifest = Path(__file__).resolve().parents[1] / "quant_system/security/public_evidence.json"
+    approved = json.loads(manifest.read_text(encoding="utf-8"))
+    excluded = []
+    for rel in tracked:
+        if rel in approved:
+            data = subprocess.check_output(["git", "show", "HEAD:" + rel], cwd=source, env=_git_env())
+            if hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() != approved[rel]:
+                raise SeedError("科研证据发生变化，禁止导出")
+        elif _is_excluded(rel):
+            excluded.append(rel)
+    kept = set(tracked) - set(excluded)
     if not kept:
         raise SeedError("HEAD has no files to seed after applying the exclusion patterns")
 

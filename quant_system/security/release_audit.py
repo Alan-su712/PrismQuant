@@ -6,14 +6,17 @@
 
 规则分两级：
 - block：命中即发布阻断（数据文件、模型权重、密钥、私有目录、构建产物入库）；
-- warn ：需要人工确认（大文件、trials 明细、.gitignore 覆盖缺口）。
+- warn ：需要人工确认（大文件、.gitignore 覆盖缺口）。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
+import sys
+import tarfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,7 +41,6 @@ BLOCK_EXTENSIONS: dict[str, str] = {
     ".joblib": "scikit-learn 模型",
     ".pt": "PyTorch 权重",
     ".pth": "PyTorch 权重",
-    ".ckpt": "训练 checkpoint",
     ".onnx": "ONNX 模型",
     ".safetensors": "模型权重",
     ".key": "密钥材料",
@@ -46,32 +48,21 @@ BLOCK_EXTENSIONS: dict[str, str] = {
     ".p12": "PKCS#12 密钥容器",
     ".pfx": "PKCS#12 密钥容器",
     ".pqkey": "PrismVault 恢复钥",
+    **dict.fromkeys((".zip", ".7z", ".rar", ".tar", ".gz", ".xz", ".bz2", ".zst", ".pqv", ".dpapi", ".sqlite3", ".csv", ".jsonl", ".bin", ".ckpt", ".dill"), "私有数据或未审计封装"),
     ".whl": "构建产物不应入库",
 }
 
 BLOCK_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(^|/)\.runtime/"), "私有运行时目录（账本/状态/密钥）"),
     (re.compile(r"(^|/)\.prismquant/"), "私有 Agent/插件配置目录"),
-    (re.compile(r"(^|/)research/data_layer/(output|raw)"), "私有富数据仓输出"),
-    (re.compile(r"(^|/)research/results/"), "研究结果/训练记录目录"),
+    (re.compile(r"(^|/)(?<!views/)(research/(?!falsification_ledger\.json$)|reports/|daily_logs/|models/|checkpoints/|holdout/|data_clean/)"), "私有科研目录"),
+    (re.compile(r"(?:model|strategy|factor)[_.-]?fingerprint|training[_.-]?(?:data|record|log)|(?:^|[/_.-])(?:trials?(?!_summary\.json$)|trial_counter|parameter_grid|evolution_lineage|alpha_ablation|generation_value|generation_diagnosis|earned_(?:single|memory|evolution))(?:[\d_.-].*)?\.(?:json|txt|md|yaml|yml)$"), "科研明细或指纹"),
     (re.compile(r"(^|/)dist/"), "构建产物目录"),
     (re.compile(r"(^|/)logs?/(?!\.gitkeep)"), "运行日志"),
-    (re.compile(r"(model|strategy)_fingerprint", re.IGNORECASE), "模型/策略指纹"),
-    (re.compile(r"training_(data|record|log)", re.IGNORECASE), "训练记录"),
 )
 
 WARN_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"trials\.csv$", re.IGNORECASE), "试验明细（需确认不含特征公式/参数网格）"),
     (re.compile(r"(^|/)screenshots?/", re.IGNORECASE), "截图目录（确认无账户/持仓信息）"),
-)
-
-# 数据层输出中已明确作为“公开覆盖证据”随仓库发布的小体积聚合文件（不含行情/参数）；
-# 这些文件被 BLOCK_PATH_PATTERNS 命中时降级为 warn，其余私人数据（parquet/duckdb/原始输出）仍 block。
-PUBLIC_EVIDENCE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"^research/data_layer/output(_v2)?/"
-        r"(coverage_summary(_before_3b)?\.json|spots\.json|flagged_months\.csv|focus_year\.csv)$"
-    ),
 )
 
 GITIGNORE_EXPECTED: tuple[tuple[str, str], ...] = (
@@ -84,7 +75,6 @@ GITIGNORE_EXPECTED: tuple[tuple[str, str], ...] = (
 
 LARGE_BLOCK_BYTES = 8 * 1024 * 1024
 LARGE_WARN_BYTES = 4 * 1024 * 1024
-ALLOWED_LARGE_FILES = {"research/trials.csv"}
 TRACKED_SECRET_FILES = ("id_rsa", "id_ed25519", ".env", "credentials.json", "secrets.json")
 
 
@@ -99,11 +89,38 @@ class AuditFinding:
 
 
 def _norm(path: str) -> str:
-    return str(path).replace("\\", "/").lstrip("./")
+    return str(path).replace("\\", "/").removeprefix("./")
 
 
-def _is_public_evidence(path: str) -> bool:
-    return any(pattern.match(path) for pattern in PUBLIC_EVIDENCE_PATTERNS)
+PUBLIC_EVIDENCE = json.loads(Path(__file__).with_name("public_evidence.json").read_text(encoding="utf-8"))
+
+
+def approved(path: str, data: bytes) -> bool:
+    return path in PUBLIC_EVIDENCE and hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == PUBLIC_EVIDENCE[path]
+
+
+def private_content(path: str, data: bytes) -> bool:
+    """识别改名、复制进文档或藏入汇总文件的研究明细。"""
+    if path in PUBLIC_EVIDENCE:
+        return not approved(path, data)
+    if data.startswith((b"PK\x03\x04", b"\x1f\x8b", b"\x80\x04", b"\x80\x05")):
+        return True
+    if b"\0" in data[:4096]:
+        return False
+    if re.search(rb"(?im)^trial_id,batch_id,|^version https://git-lfs.github.com/spec/", data):
+        return True
+    if ("是否共用被污染" + "的市值口径,").encode() in data:
+        return True
+    if re.search(rb'(?i)"(?:model_fingerprint|strategy_fingerprint|parameter_grid|parent_trial_id|training_records)"\s*:\s*"(?:[a-z0-9_-]{12,})"', data):
+        return True
+    if re.search(rb'(?im)^\s*(?:strategy_fingerprint|model_fingerprint|training_records?|parameter_grid|parent_trial_id)\s*=\s*["\x27][a-z0-9_-]{12,}', data):
+        return True
+    if Path(path).suffix.lower() in {".py", ".js", ".rs", ".cs", ".ps1"}:
+        return False
+    return bool(re.search(
+        rb"""(?i)(?:^|[\s,{|])["']?(?:(?:model|strategy|code|factor)[_-]?fingerprint|formula|factor_formula|parameter_grid|param_grid|best_params|parent_trial_id|trial_id|parent_genome|mutation_depth|training_records?|training_log|feature_weights|train_loss|panel_sha256|registry_sha256)["']?\s*[:=]\s*(?!\s*(?:null|""|''))[\w"'[{.-]""",
+        data,
+    ))
 
 
 def audit_entries(entries: Iterable[tuple[str, int]]) -> list[AuditFinding]:
@@ -113,24 +130,21 @@ def audit_entries(entries: Iterable[tuple[str, int]]) -> list[AuditFinding]:
         path = _norm(raw_path)
         if not path:
             continue
+        if path.startswith("/") or ".." in path.split("/"):
+            findings.append(AuditFinding("block", path, "路径越界"))
         suffix = Path(path).suffix.lower()
         if suffix in BLOCK_EXTENSIONS:
             findings.append(AuditFinding("block", path, f"禁止入库的文件类型 {suffix}：{BLOCK_EXTENSIONS[suffix]}"))
         for pattern, rule in BLOCK_PATH_PATTERNS:
-            if pattern.search(path):
-                if _is_public_evidence(path):
-                    findings.append(
-                        AuditFinding("warn", path, f"数据层公开覆盖证据白名单（请人工确认不含私有行情/参数）：{rule}")
-                    )
-                else:
-                    findings.append(AuditFinding("block", path, rule))
+            if pattern.search(path.lower()):
+                findings.append(AuditFinding("block", path, rule))
                 break
         name = Path(path).name.lower()
         if name in TRACKED_SECRET_FILES:
             findings.append(AuditFinding("block", path, "疑似凭据/私钥文件"))
-        if size > LARGE_BLOCK_BYTES and path not in ALLOWED_LARGE_FILES:
+        if size > LARGE_BLOCK_BYTES:
             findings.append(AuditFinding("block", path, f"文件过大（{size / 1024 / 1024:.1f} MiB），疑似数据/模型/训练记录"))
-        elif size > LARGE_WARN_BYTES and path not in ALLOWED_LARGE_FILES:
+        elif size > LARGE_WARN_BYTES:
             findings.append(AuditFinding("warn", path, f"大文件（{size / 1024 / 1024:.1f} MiB），请确认可公开"))
         for pattern, rule in WARN_PATH_PATTERNS:
             if pattern.search(path):
@@ -175,13 +189,8 @@ def _collect_tracked_files(root: Path, *, use_git: bool = True) -> list[tuple[st
 
 
 def _wheel_entries(wheel_path: Path) -> list[tuple[str, int]]:
-    entries: list[tuple[str, int]] = []
     with zipfile.ZipFile(wheel_path) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            entries.append((info.filename, info.file_size))
-    return entries
+        return [(i.filename, i.file_size) for i in zf.infolist() if not i.is_dir()]
 
 
 def _gitignore_gaps(root: Path) -> list[dict[str, str]]:
@@ -205,7 +214,18 @@ def audit_repository(
     """审计仓库（及可选 wheel），返回结构化报告。"""
     root_path = Path(root).resolve()
     tracked = _collect_tracked_files(root_path, use_git=use_git)
-    findings = audit_entries(tracked)
+    findings = []
+    for name, size in tracked:
+        path = root_path / name
+        if path.is_symlink() or size > LARGE_BLOCK_BYTES:
+            findings.append(AuditFinding("block", name, "链接或超大文件"))
+            continue
+        data = path.read_bytes()
+        if approved(name, data):
+            continue
+        findings.extend(audit_entries([(name, size)]))
+        if private_content(name, data):
+            findings.append(AuditFinding("block", name, "链接或私有科研内容"))
     wheel_path: Path | None = None
     if wheel:
         wheel_path = Path(wheel).resolve()
@@ -214,19 +234,23 @@ def audit_repository(
         wheel_path = candidates[0] if candidates else None
     wheel_count = 0
     wheel_bytes = 0
-    if wheel_path is not None and wheel_path.is_file():
+    if wheel_path is not None:
         try:
             wheel_entries = _wheel_entries(wheel_path)
             wheel_count = len(wheel_entries)
             wheel_bytes = sum(size for _, size in wheel_entries)
             for finding in audit_entries(wheel_entries):
                 findings.append(AuditFinding(finding.severity, f"wheel:{finding.path}", finding.rule))
+            with zipfile.ZipFile(wheel_path) as archive:
+                for entry in archive.infolist():
+                    if entry.file_size <= LARGE_BLOCK_BYTES and private_content(entry.filename, archive.read(entry)):
+                        findings.append(AuditFinding("block", entry.filename, "安装包含私有科研内容"))
             if not any(_norm(p) == "quant_system/security/release_keys.json" for p, _ in wheel_entries):
                 findings.append(
                     AuditFinding("warn", f"wheel:{wheel_path.name}", "wheel 中缺少 security/release_keys.json（发布验签会 fail-closed）")
                 )
         except (zipfile.BadZipFile, OSError) as exc:
-            findings.append(AuditFinding("warn", f"wheel:{wheel_path.name}", f"wheel 读取失败：{exc}"))
+            findings.append(AuditFinding("block", f"wheel:{wheel_path.name}", f"wheel 读取失败：{exc}"))
     for gap in _gitignore_gaps(root_path):
         findings.append(AuditFinding("warn", gap["path"], gap["rule"]))
     blocks = [f for f in findings if f.severity == "block"]
@@ -275,3 +299,84 @@ def format_report_text(report: dict[str, Any]) -> str:
 
 def report_json(report: dict[str, Any]) -> str:
     return json.dumps(report, ensure_ascii=False, indent=2)
+
+
+def check_push(lines: Iterable[str]) -> None:
+    """检查待推送历史的每次新增或修改，防止先提交后删除。"""
+    def git(*args: str) -> bytes:
+        return subprocess.check_output(["git", *args])
+
+    seen = set()
+    for line in lines:
+        _, tip, _, old = line.split()
+        if not tip.strip("0"):
+            continue
+        if git('cat-file', '-t', tip).strip() == b'tag' and private_content('message', git('cat-file', '-p', tip)):
+            raise SystemExit("拒绝推送私有元数据")
+        revisions = [tip]
+        root = git("rev-list", "--max-parents=0", tip).splitlines()
+        if root != [b"a78fba156fc88293440b1ce54c4f8ffe22486dc8"]:
+            raise SystemExit("拒绝推送未审计的历史根节点")
+        if old.strip("0"):
+            revisions.append("^" + old)
+        else:
+            revisions.append("^2b2b135a6aac6a69bc71e2507caf35f74b2d697f")
+        raw = git("log", "--format=", "--raw", "--root", "-m", "--no-renames",
+                  "--no-abbrev", "-z", "--diff-filter=AMT", *revisions)
+        records = iter(raw.rstrip(b"\0").split(b"\0") if raw else [])
+        for header in records:
+            name = next(records).decode("utf-8")
+            mode, oid = header.split()[1:4:2]
+            if name in PUBLIC_EVIDENCE and mode == b"100644" and approved(name, git("cat-file", "blob", oid.decode())):
+                continue
+            if mode not in (b"100644", b"100755") or any(
+                f.severity == "block" for f in audit_entries([(name, 0)])
+            ):
+                raise SystemExit("拒绝推送私有路径或链接")
+            key = (oid, Path(name).suffix)
+            if key in seen:
+                continue
+            seen.add(key)
+            if int(git("cat-file", "-s", oid.decode())) > LARGE_BLOCK_BYTES or private_content(
+                name, git("cat-file", "blob", oid.decode())
+            ):
+                raise SystemExit("拒绝推送私有研究内容")
+        for message in git("log", "--format=%B", "-z", *revisions).split(b"\0"):
+            if private_content("message", message):
+                raise SystemExit("拒绝推送私有提交说明")
+
+
+def check_dist(directory: Path) -> None:
+    wheels = list(directory.glob("*.whl"))
+    sources = list(directory.glob("*.tar.gz"))
+    if len(wheels) != 1 or len(sources) != 1 or not audit_repository(".", wheel=wheels[0])["ok"]:
+        raise SystemExit("仓库或安装包审计失败")
+    with tarfile.open(sources[0], "r:gz") as archive:
+        for member in archive:
+            if member.isdir():
+                continue
+            name = member.name
+            if not member.isfile() or any(f.severity == "block" for f in audit_entries([(name, member.size)])):
+                raise SystemExit("源码包含私有路径或链接")
+            with archive.extractfile(member) as stream:
+                if private_content(name, stream.read()):
+                    raise SystemExit("源码包含私有内容")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--push"]:
+        check_push(sys.stdin)
+    elif sys.argv[1:] == ["--history"]:
+        check_push(["HEAD HEAD refs/heads/master 0"])
+    elif sys.argv[1:] == ["--dist"]:
+        check_dist(Path("dist"))
+    elif sys.argv[1:] == ["--tracked"]:
+        result = audit_repository(".")
+        tracked = set(subprocess.check_output(["git", "ls-files", "-z"]).decode().split("\0"))
+        if not PUBLIC_EVIDENCE.keys() <= tracked:
+            raise SystemExit("缺少已授权的公开证据")
+        if not result["ok"]:
+            print([item["path"] for item in result["blocked"]])
+            raise SystemExit("发布阻断")
+    else:
+        raise SystemExit("必须指定审计范围")
