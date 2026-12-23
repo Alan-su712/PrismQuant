@@ -353,7 +353,7 @@ jobs:
         run: python quant_system/security/release_audit.py --tracked
 
       - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
 
