@@ -97,7 +97,7 @@ jobs:
 
       - name: 配置桌面测试环境
         if: matrix.os == 'windows-latest' && matrix.python-version == '3.12'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
 
