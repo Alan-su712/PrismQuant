@@ -4,18 +4,7 @@
 
 Open the lab in the desktop or web research workspace. In the console, run `lab` to list available reports or `lab us 1 1` for the first comparison. Replace `us` with `crypto` or `prediction` to switch markets. Local reports are optional. The public ledger and backtesting tools work without them.
 
-```mermaid
-flowchart TB
-  A["Historical prices and filings"] --> B["Lumen OS 2.0 · Point-in-time checks"]
-  B --> C["Factor research and backtests"]
-  C --> D["Paper trading and fill review"]
-  E["US equities · Crypto · Prediction markets"] --> F["Local research reports"]
-  F --> G["Digest and arithmetic checks"]
-  G --> H["Desktop"]
-  G --> I["Local web dashboard"]
-  G --> J["CLI lab"]
-  K["User authorization and risk checks"] --> L["Trading gateway"]
-```
+![Local architecture](docs/assets/v042/system-en.svg)
 
 The following component notes describe earlier designs. See the changelog for current availability.
 
