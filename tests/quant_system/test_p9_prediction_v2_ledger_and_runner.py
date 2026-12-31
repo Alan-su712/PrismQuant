@@ -630,6 +630,7 @@ def test_slow_lp_maker_rewards_min_size_dynamic_tick_and_shadow_flag(tmp_path: P
 
 def test_dual_ws_feed_pong_timeout_reconnect_clear_books_crossed_and_debounce(monkeypatch) -> None:
     """验证交叉盘口拦截、旧资产内存清理、PONG 超时强制断线重连清 _books 及资产轮换防抖。"""
+    monkeypatch.setattr("quant_system.net.market_proxy.read_pin", lambda: "http://127.0.0.1:18765")
     # 1) 交叉盘口拦截 (book / price_change / best_bid_ask)
     books: dict[str, ClobTokenBookState] = {}
     upd_ok = parse_polymarket_ws_message(

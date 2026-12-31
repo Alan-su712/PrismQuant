@@ -98,6 +98,48 @@ def _perp_paper(cfg, stopped: bool) -> dict[str, Any]:
 class TelemetryCommandsMixin:
     """只读状态快照、TUI 实时监控、盘口账本、V4.5/V5 实验室、风控雷达与衍生品/预测市场遥测指令。"""
 
+    def _cmd_lab(self, args: list[str], as_json: bool) -> int:
+        from quant_system.research_os.lab_reports import GROUPS, STATES, load_report
+
+        if len(args) > 3 or (args and args[0] not in GROUPS):
+            self.print_fn("用法  lab [us|crypto|prediction [研究编号 [情景编号]]] [--json]")
+            return 1
+        result = {}
+        for group in ([args[0]] if args else GROUPS):
+            try:
+                report = load_report(group)
+                studies = report["studies"]
+                for level, key in enumerate(args[1:]):
+                    items = studies if level == 0 else studies[0]["cases"]
+                    if not key.isascii() or not key.isdecimal() or not 1 <= int(key) <= len(items):
+                        raise ValueError
+                    items[:] = [items[int(key)-1]]
+            except (OSError, ValueError, ArithmeticError, RecursionError):
+                result[group] = None
+                if not as_json:
+                    self.print_fn(f"{GROUPS[group]} · 报告缺失、核验失败或编号无效")
+                continue
+            result[group] = report
+            if as_json:
+                continue
+            self.print_fn(f"{GROUPS[group]} · {report['as_of_utc']} · 只读")
+            for i, study in enumerate(studies, 1):
+                self.print_fn(f"{args[1] if len(args)>1 else i}. {study['name']} · {STATES[study['status']]}  {study['finding']}")
+                if len(args) < 2:
+                    continue
+                self.print_fn(study["limit"] + "  " + study["source"])
+                for j, case in enumerate(study["cases"], 1):
+                    self.print_fn(f"  {args[2] if len(args)>2 else j}. {case['name']} · {case['period']}")
+                    if len(args) == 3:
+                        self.print_fn(case["note"])
+                        self.print_fn("指标 | " + " | ".join(case["columns"]))
+                        for row in case["rows"]:
+                            values = ["—" if x is None else f"{x:,.{row['digits']}f}" for x in row["values"]]
+                            self.print_fn(f"{row['label']}（{row['unit']}） | " + " | ".join(values))
+        if as_json:
+            self.print_fn(json.dumps(result, ensure_ascii=False, allow_nan=False))
+        return int(None in result.values())
+
     def _perp_lines(self, snap):
         if not snap["available"]:
             return [self._t("No matching paper ledger", "暂无匹配的合约模拟账本")]

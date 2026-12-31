@@ -277,6 +277,7 @@ def test_auto_chart_keeps_symbol_and_fallback_policy_across_caches(terminal, mon
     from quant_system.dashboard import kline_service as charts
     from quant_system.runtime_config import UserRuntimeConfig
 
+    monkeypatch.setattr("quant_system.net.market_proxy.read_pin", lambda: "http://127.0.0.1:18765")
     cfg = UserRuntimeConfig(venue="schwab", tradfi_kline_source="auto", kline_fallback_enabled=fallback)
     monkeypatch.setattr(charts, "load_runtime_config", lambda *_: cfg)
     monkeypatch.setattr(secrets_store, "get_secret", lambda *a, **kw: "")

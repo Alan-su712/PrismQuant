@@ -440,48 +440,6 @@ class QuantDeveloperConsole(TelemetryCommandsMixin, ConfigAndControlCommandsMixi
             return 1
 
     # ---------------- Core shell commands ----------------
-    def _cmd_lab(self, args: list[str], as_json: bool) -> int:
-        from quant_system.research_os.lab_reports import GROUPS, STATES, load_report
-
-        if len(args) > 3 or (args and args[0] not in GROUPS):
-            self.print_fn("用法  lab [us|crypto|prediction [研究编号 [情景编号]]] [--json]")
-            return 1
-        result = {}
-        for group in ([args[0]] if args else GROUPS):
-            try:
-                report = load_report(group)
-                studies = report["studies"]
-                for level, key in enumerate(args[1:]):
-                    items = studies if level == 0 else studies[0]["cases"]
-                    if not key.isascii() or not key.isdecimal() or not 1 <= int(key) <= len(items):
-                        raise ValueError
-                    items[:] = [items[int(key)-1]]
-            except (OSError, ValueError, ArithmeticError, RecursionError):
-                result[group] = None
-                if not as_json:
-                    self.print_fn(f"{GROUPS[group]} · 报告缺失、核验失败或编号无效")
-                continue
-            result[group] = report
-            if as_json:
-                continue
-            self.print_fn(f"{GROUPS[group]} · {report['as_of_utc']} · 只读")
-            for i, study in enumerate(studies, 1):
-                self.print_fn(f"{args[1] if len(args)>1 else i}. {study['name']} · {STATES[study['status']]}  {study['finding']}")
-                if len(args) < 2:
-                    continue
-                self.print_fn(study["limit"] + "  " + study["source"])
-                for j, case in enumerate(study["cases"], 1):
-                    self.print_fn(f"  {args[2] if len(args)>2 else j}. {case['name']} · {case['period']}")
-                    if len(args) == 3:
-                        self.print_fn(case["note"])
-                        self.print_fn("指标 | " + " | ".join(case["columns"]))
-                        for row in case["rows"]:
-                            values = ["—" if x is None else f"{x:,.{row['digits']}f}" for x in row["values"]]
-                            self.print_fn(f"{row['label']}（{row['unit']}） | " + " | ".join(values))
-        if as_json:
-            self.print_fn(json.dumps(result, ensure_ascii=False, allow_nan=False))
-        return int(None in result.values())
-
     def _cmd_exit(self, _args: list[str], _as_json: bool) -> int:
         self._should_exit = True
         self.out(self._t("Exited PrismQuant CLI.", "已退出 PrismQuant 开发者量化操作台。"), style="bright_black")

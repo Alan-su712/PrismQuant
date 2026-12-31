@@ -248,7 +248,6 @@ function populateSettingsDrawer(snap, opts = {}) {
   if (shouldAdoptCfgLang && cfg.language && cfg.language !== _curLang) {
     setLanguage(cfg.language, false);
   } else if (opts.fromDrawerLoad === true && savedLang && cfg.language && cfg.language !== _curLang) {
-    // 保留浏览器中当前激活的语言偏好，并静默修复服务端 user_config.json 中的语言字段保持一致
     cfg.language = _curLang;
     postJsonApi('/api/settings', { config: { language: _curLang } }).catch(() => {});
   }
@@ -257,7 +256,6 @@ function populateSettingsDrawer(snap, opts = {}) {
     resetPollTimer(cfg.dashboard_poll_seconds);
   }
 
-  // 通用与外观自定义下拉框（完整 8 语种实时切换）
   pqSelectInit('pqLang', [
     { value: 'zh-CN', label: '简体中文', sub: 'Simplified Chinese' },
     { value: 'zh-TW', label: '繁體中文', sub: 'Traditional Chinese' },
@@ -353,7 +351,6 @@ function populateSettingsDrawer(snap, opts = {}) {
   $('cfgLlmApiKey').value = '';
   refreshLlmProviderMeta(false);
 
-  // 渠道（优先对齐本标签页已锁定的独立渠道，防止多标签页互串）
   const tabPinned = (typeof _tabPinnedVenue !== 'undefined' && _tabPinnedVenue) ? _tabPinnedVenue : '';
   _selectedVenue = opts.syncLangFromCfg === false
     ? (prevVenue || tabPinned || cfg.venue || 'schwab')
@@ -382,7 +379,6 @@ function populateSettingsDrawer(snap, opts = {}) {
   if (typeof renderCloudExecutorSettings === 'function') renderCloudExecutorSettings(snap);
   if (typeof renderSettingsOverviewHub === 'function') renderSettingsOverviewHub(snap);
 
-  // 加密综合平台与 Alpha-X 独立配置页回填
   if ($('pqCryptoRiskProfile')) {
     pqSelectInit('pqCryptoRiskProfile', [
       { value: 'standard', label: loc('标准稳健档 (Standard · 1.5% 单笔风险)', 'Standard (1.5% Risk/Trade)') },
@@ -399,7 +395,6 @@ function populateSettingsDrawer(snap, opts = {}) {
     $('cfgCryptoTrailAtr').value = Number(cfg.crypto_trailing_atr_mult ?? 1.8);
   }
 
-  // 预测市场独立配置页（Polymarket Route A / Binance Prediction）全量回填
   if ($('pane-prediction')) {
     if ($('pqPredLiveProvider')) {
       pqSelectInit('pqPredLiveProvider', [
@@ -507,7 +502,6 @@ function populateSettingsDrawer(snap, opts = {}) {
 
   // K 线数据源与自定义行情接入
   populateKlineSourceSettings(snap);
-  // GitHub 项目实时更新与自主通知设置
   populateGithubUpdateSettings(snap);
 
   // 诊断与默认策略
@@ -537,7 +531,6 @@ function populateSettingsDrawer(snap, opts = {}) {
   const rawPre = $('rawConfigPreview');
   if (rawPre) rawPre.textContent = JSON.stringify(cfg, null, 2);
 
-  // 开发者设置（独立底层工程工作台）
   const dPort = $('cfgDashPort');
   if (dPort) dPort.value = Number(cfg.dashboard_port ?? 8770);
   const dProxy = $('cfgHttpProxy');
@@ -2238,7 +2231,6 @@ function applyDomainAndSubTabDom(forceFetch) {
     return;
   }
 
-  // 加密综合平台顶级域：物理隐藏传统金融主视图，顶栏保留 4 枚互斥工作台（行情与交易 / 量化与风控 / 研究台 / 预测市场）
   if (usTop) usTop.style.display = 'none';
   if (usBot) usBot.style.display = 'none';
   const supTradfi = ep.supports_tradfi_perps === true;
@@ -2252,7 +2244,6 @@ function applyDomainAndSubTabDom(forceFetch) {
   if (btnScopeTradfi) btnScopeTradfi.style.display = supTradfi ? '' : 'none';
   if (btnScopeBoth) btnScopeBoth.style.display = supTradfi ? '' : 'none';
 
-  // 兼容旧配置中的 tradfi_perps 顶栏值：自动归并至衍生品主台并定位到传统映射观察池
   if (_curCryptoSubTab === 'tradfi_perps') {
     _curCryptoSubTab = 'derivatives';
     if (supTradfi && !_poolUserPinned) _curCryptoPool = 'tradfi_perps';
@@ -2353,7 +2344,6 @@ async function switchCryptoSubTab(subTab, persist) {
   }
 }
 
-// 键盘数字快捷键 1/2/3/4/5/6/7 极速切换顶栏工作台（输入框或弹窗打开时自动静默）
 document.addEventListener('keydown', (ev) => {
   if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
   const tag = String((ev.target && ev.target.tagName) || '').toUpperCase();
@@ -2395,7 +2385,6 @@ async function setCryptoTradeScope(scope) {
   _scopeUserPinned = true;
   _curCryptoTradeScope = clean;
   syncCryptoScopeButtons();
-  // 若切到纯传统映射执行池，顺带将下方行情矩阵同步切过去便于一眼查看
   if (clean === 'tradfi_perps' && _curCryptoPool !== 'tradfi_perps') {
     _curCryptoPool = 'tradfi_perps';
     _poolUserPinned = true;
@@ -2603,7 +2592,6 @@ async function switchCryptoPool(pool) {
   const meta = $('cryptoScanMeta');
   const poolLabel = _cryptoPoolDisplayName(cleanPool);
 
-  // 第 1 级：命中客户端内存缓存则 0ms 瞬切渲染，不加阻塞遮罩
   const memCached = _cryptoOmniPoolCache[key];
   if (memCached && memCached.ok) {
     _cryptoOmniCache = memCached;
@@ -2617,7 +2605,6 @@ async function switchCryptoPool(pool) {
     if (meta) meta.textContent = loc(`正在加载 ${poolLabel} 矩阵快照…`, `Loading ${poolLabel} matrix snapshot...`);
   }
 
-  // 第 2 级：~10ms 极速读取本机最新落盘快照（/api/crypto/omni）
   const snap = await loadCryptoOmni({ venue, pool: cleanPool, seq });
   if (seq !== _cryptoPoolSwitchSeq) return;
 
@@ -2627,7 +2614,6 @@ async function switchCryptoPool(pool) {
   if (hasRows) {
     _clearCryptoMatrixLoading();
     if (_isCryptoScanStale(scan)) {
-      // 快照已秒出但略旧：不遮挡表格，仅在标签与状态条轻提示并后台静默保鲜
       if (meta) {
         meta.textContent = loc(
           `${_activeExchangeLabel()} · ${poolLabel} · 正在后台静默同步最新报价…`,
@@ -2641,7 +2627,6 @@ async function switchCryptoPool(pool) {
     return;
   }
 
-  // 第 3 级：首次访问该池尚无本地落盘快照，保持清晰加载提示执行实时扫描
   _showCryptoMatrixLoading(
     cleanPool,
     loc(`正在拉取 ${poolLabel} 实时行情矩阵…`, `Fetching live ${poolLabel} matrix...`),
@@ -2683,7 +2668,6 @@ async function loadCryptoOmni(opts) {
       const respVenue = String(d.venue || targetVenue || _activeVenueId || 'binance').toLowerCase();
       const respPool = String((d.scan && d.scan.pool_mode) || targetPool || 'crypto_major').toLowerCase();
       _cryptoOmniPoolCache[_cryptoPoolCacheKey(respVenue, respPool)] = d;
-      // 防竞态：若用户在请求飞行期间已切换去别的池子或交易所，仅写缓存不覆盖当前视图
       if (reqSeq !== null && reqSeq !== _cryptoPoolSwitchSeq) return d;
       if (targetPool !== String(_curCryptoPool || 'crypto_major').toLowerCase()) return d;
       if (targetVenue && _activeVenueId && targetVenue !== String(_activeVenueId).toLowerCase()) return d;
@@ -2892,7 +2876,6 @@ function renderCryptoOmni(d) {
       ? loc('加密+传统联合', 'Crypto + TradFi')
       : loc('仅加密主流', 'Crypto Major'));
 
-  // WebSocket 秒级实时流遥测徽标更新
   const wsEl = $('wsRealtimePill');
   const wsSt = (d.ws_realtime && d.ws_realtime.status) || null;
   if (wsEl) {
@@ -2911,7 +2894,6 @@ function renderCryptoOmni(d) {
     }
   }
 
-  // 风控约束矩阵（单行紧凑机构级表述，杜绝折行）
   const lockStrip = $('cryptoLockStrip');
   if (lockStrip) {
     const ctaCap = Number((ax && ax.cta_meta && ax.cta_meta.cta_hard_leverage_cap) || d.cta_hard_leverage_cap || 3);
@@ -2952,7 +2934,6 @@ function renderCryptoOmni(d) {
     lockStrip.innerHTML = `<b style="margin-right:2px;white-space:nowrap;">${loc('风控矩阵：', 'Risk:')}</b>` + items.join('');
   }
 
-  // KPI 卡片：展示自研 Alpha-X 独立合约模拟账户净值与归因
   const eqUsd = ax?.equity_usd;
   const initCap = ax?.initial_capital_usd;
   const capInputEl = $('cryptoPaperCapInput');
@@ -3029,7 +3010,6 @@ function renderCryptoOmni(d) {
     $('futUniverseSub').textContent = ep.perp_api_label || exName;
   }
 
-  // 行情评分矩阵（支持交易所能力差异提示）
   const scanBox = $('cryptoScanBox');
   const meta = $('cryptoScanMeta');
   const renderedPoolKey = `${String(d.venue || _activeVenueId || 'binance').toLowerCase()}:${String((scan && scan.pool_mode) || _curCryptoPool || 'crypto_major').toLowerCase()}`;
@@ -3182,7 +3162,6 @@ function renderCryptoOmni(d) {
     attrBox.style.display = attrBox.textContent ? 'flex' : 'none';
   }
 
-  // 杠杆压力测试矩阵（专业机构术语）
   const levBox = $('levAuditBox');
   if (audit && Array.isArray(audit.tiers)) {
     let lh = `<div class="table-box lev-audit-wrap"><table class="lev-audit-table"><thead><tr>
@@ -4926,8 +4905,6 @@ function renderAutopilotModal() {
     return;
   }
 
-  // 若当前域与语言的骨架已在 DOM 中，仅局部原地更新变化槽位：
-  // 中间拓扑 SVG 节点绝对不从 document 拔出再插回，彻底消除每 4 秒 CSS 流动动画卡顿重启！
   const existingWrap = body.querySelector('.mc-wrap');
   if (
     existingWrap
@@ -5035,7 +5012,6 @@ async function loadAutopilotCenter(explicitDomain = '') {
   try {
     const res = await fetch(`/api/autopilot/center?domain=${encodeURIComponent(dom)}`, { cache: 'no-store' });
     const d = await readJsonSafe(res);
-    // 若请求在途期间用户触发了开关/暂停等写操作，丢弃过期的旧轮询快照避免把开关盖回旧状态
     if (res.ok && d.ok && reqSeq === _autopilotCtrlSeq) {
       _autopilotCenterState.data = d;
       _autopilotCenterState.lastFetchMs = Date.now();
@@ -5597,7 +5573,6 @@ function renderCryptoLogsFromCache() {
   const maxDdPct = Number.isFinite(ax.max_drawdown_pct) ? -Math.abs(ax.max_drawdown_pct) : null;
   const avgPnl = closed.length ? (realized / closed.length) : 0;
 
-  // 1) 卡片一：完全复用美股 .risk-strip + .held-strip + .table-box + .card-foot 结构
   if (evoMetaEl) {
     evoMetaEl.className = 'pill ' + (closed.length === 0 ? 'pill-mute' : (pf >= 1.3 ? 'pill-gain' : 'pill-warn'));
     evoMetaEl.textContent = paper.ax ? paperEvidence(paper) : paperClockText(paper);
@@ -5665,7 +5640,6 @@ function renderCryptoLogsFromCache() {
   evoBox.classList.remove('empty');
   pqSetHtml(evoBox, paper.ax ? evoHtml : escapeHtml(paperClockText(paper)));
 
-  // 2) 卡片二：1:1 复用美股 renderEvents 的 .m3-timeline-list.events-flow 与 .m3-timeline-card 结构
   const rawEvs = [];
   const dashEvs = (_lastData && Array.isArray(_lastData.events)) ? _lastData.events.toReversed() : [];
   for (const ev of dashEvs) {
@@ -6191,20 +6165,16 @@ function _sortCryptoArenaRowsStable(rows) {
     const bIv = Math.max(60, Number(b.short_interval_sec || 300));
     const aClk = _computePredWindowClock(a.event_start_utc || '', a.end_date || '', aIv, a.seconds_to_expiry, a.window_started !== false, nowMs);
     const bClk = _computePredWindowClock(b.event_start_utc || '', b.end_date || '', bIv, b.seconds_to_expiry, b.window_started !== false, nowMs);
-    // 1) 正在交易中的盘口永远在前，即将开盘在后
     const aUp = aClk.phase === 'upcoming' ? 1 : 0;
     const bUp = bClk.phase === 'upcoming' ? 1 : 0;
     if (aUp !== bUp) return aUp - bUp;
-    // 2) 周期固定：5m 在前，15m 在后
     if (aIv !== bIv) return aIv - bIv;
-    // 3) 币种固定槽位：BTC -> ETH -> SOL -> XRP -> 其余按字母
     const aSym = String(a.underlying_symbol || '').replace('USDT', '') || String(a.slug || '').split('-')[0].toUpperCase() || 'ZZZ';
     const bSym = String(b.underlying_symbol || '').replace('USDT', '') || String(b.slug || '').split('-')[0].toUpperCase() || 'ZZZ';
     const aRank = _PRED_COIN_ORDER[aSym] ?? 99;
     const bRank = _PRED_COIN_ORDER[bSym] ?? 99;
     if (aRank !== bRank) return aRank - bRank;
     if (aSym !== bSym) return aSym.localeCompare(bSym);
-    // 4) 同币同周期按到期时间固定
     const aEnd = String(a.end_date || '');
     const bEnd = String(b.end_date || '');
     if (aEnd !== bEnd) return aEnd.localeCompare(bEnd);
@@ -6252,7 +6222,6 @@ function _renderCryptoArenaCards(rows) {
     const gaussUp = Number(r.bsm_gaussian_prob_up || r.calibrated_prob_yes || 0.5) * 100;
     const vol1m = Number(r.sigma_1m_pct || 0);
 
-    // 量化微结构完整参数折叠进 tooltip，界面只留 3 秒能懂的关键信息
     const quantTip = loc(
       `模型: Student-t (ν=${nuDf.toFixed(1)}, 高斯对照 ${gaussUp.toFixed(1)}%) | 1m 波动率: ${vol1m.toFixed(2)}% | 盘口: ${isClob ? `CLOB L2 滑点 ${slipBps.toFixed(1)}bps · 深度 ${fmtCompactUsd(depthUsd)}` : `Gamma 流动性 ${fmtCompactUsd(depthUsd)}`}`,
       `Model: Student-t (nu=${nuDf.toFixed(1)}, Gauss ${gaussUp.toFixed(1)}%) | 1m Vol: ${vol1m.toFixed(2)}% | Book: ${isClob ? `CLOB L2 ${slipBps.toFixed(1)}bps · Depth ${fmtCompactUsd(depthUsd)}` : `Gamma ${fmtCompactUsd(depthUsd)}`}`
@@ -6587,7 +6556,6 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
     return;
   }
 
-  // 自动交易日志 Tab（账本卡第 3 签）
   if (pLogs.length === 0) {
     pqSetHtml(posBox, `<div class="empty">${loc('暂无自动交易动作记录：开启自动交易后，每轮建仓、盘中止盈、尾盘保护与到期结算都会实时记录于此。', 'No auto-trade events yet.')}</div>`);
     return;
@@ -7000,7 +6968,6 @@ function _renderRouteAPanel(d) {
       </div>
     </div>`;
 
-  // 支柱 B 表格：Deribit 期权曲面 + 影子对冲与条款风险
   html += `<div style="margin-top:12px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
       <strong style="font-size:13px;">${loc('支柱 B · Deribit 期权曲面与影子对冲矩阵（超级复制边际 / 基差风险 / 条款审计）', 'Pillar B · Deribit Surface & Shadow Hedge Matrix')}</strong>
@@ -7040,7 +7007,6 @@ function _renderRouteAPanel(d) {
   }
   html += `</div>`;
 
-  // 支柱 C 表格：尾盘客观源债息搬砖矩阵
   html += `<div style="margin-top:14px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
       <strong style="font-size:13px;">${loc('支柱 C · 尾盘客观预言机债息扫描矩阵（仅放行 LOW 级条款 · 跑赢无风险年化）', 'Pillar C · Tail Bond Carry Matrix (LOW Objective Oracles Only)')}</strong>
@@ -7071,7 +7037,6 @@ function _renderRouteAPanel(d) {
   }
   html += `</div>`;
 
-  // 支柱 D 表格：慢速事件盘官方 LP 双边做市 + 5m 毒流 Markout 状态
   html += `<div style="margin-top:14px;">
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
       <strong style="font-size:13px;">${loc('支柱 D · 慢速事件盘官方 LP 双边挂单与 5m 毒流监控（0% Maker 费率）', 'Pillar D · Slow-Event Official LP Quotes & 5m Toxic Markout Guard')}</strong>
@@ -7789,7 +7754,6 @@ function _renderRouteAEventCards(ra, filterMode, queryStr) {
     </div>`;
   }).join('');
 
-  // 防空洞原则：双列网格若为奇数项，末位自动补齐一张「期权曲面与赔率走廊速览卡」，杜绝右下角大空白
   let fillerCard = '';
   if (filtered.length % 2 === 1) {
     const actCount = filtered.filter(r => r.action === 'BET_YES' || r.action === 'BET_NO').length;
@@ -7835,7 +7799,6 @@ function renderPredictionOverview(d) {
     btn.classList.toggle('active', btn.dataset.eflt === _predEventFilter);
   });
 
-  // 0) 预测市场执行模式与实盘开关指挥条（明确区分模拟盘 vs Polymarket CLOB 实盘）
   const predLiveOn = Boolean(cfg.prediction_live_enabled);
   const pModePill = $('predModePill');
   const pModeDesc = $('predModeDesc');
@@ -7865,7 +7828,6 @@ function renderPredictionOverview(d) {
       : loc('开启预测实盘自动下注', 'Enable Prediction Live');
   }
 
-  // 1) 顶部自治驾驶舱状态同步（含 Hawkes 连败冷静熔断可视态）
   const autoPill = $('predAutoPill');
   const autoText = $('predAutoText');
   const autoBtn = $('btnPredAutoToggle');
@@ -7955,7 +7917,6 @@ function renderPredictionOverview(d) {
       `CLOB L2 live on ${clobCount} mkts · ${Number(cfg.prediction_kelly_fraction || 0.25).toFixed(2)}x Kelly`
     );
 
-  // 实盘准入进度条（100 笔样本外校准）+ 单日熔断线
   const gatePct = Math.min(100, Math.round((brierCount / 100) * 100));
   const gateValEl = $('predGateVal');
   const gateBarEl = $('predGateBar');
@@ -7968,7 +7929,6 @@ function renderPredictionOverview(d) {
     `Today <b class="${dailyPnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dailyPnl)}</b> · Cap -${Number(cfg.prediction_daily_loss_cap_pct || 15).toFixed(0)}% · $${maxStakeDisp.toFixed(0)}/bet`
   );
 
-  // 3) 盘口主区：默认呈现 Route A 事件预测高清卡片矩阵；切换宏观/全部市场时展示机构校准表
   const meta = $('predScanMeta');
   const badge = $('predScanBadge');
   const clobBadge = $('predClobBadge');
@@ -8042,7 +8002,6 @@ function renderPredictionOverview(d) {
     box.classList.remove('empty');
   }
 
-  // 4) 底部纯粹 3 签账本 + 独立量化引擎工作台 + 实盘门禁体检卡
   renderPredictionLedgerPanel(d);
   renderPredictionEnginePanel(d);
   _renderPredLiveGateSummary(d);
@@ -8145,7 +8104,6 @@ function applyCryptoRealtimeMtm(payload) {
     }
   }
 
-  // 同步更新本地缓存，避免切换语言/重绘时回退到旧值
   if (_cryptoOmniCache && _cryptoOmniCache.alpha_x) {
     _cryptoOmniCache.alpha_x.equity_usd = mtm.equity_usd;
     _cryptoOmniCache.alpha_x.unrealized_pnl_usd = mtm.unrealized_pnl_usd;
@@ -8292,7 +8250,6 @@ async function pollRealtimeMtm() {
   const klineSym = (typeof window.getActiveKlineSymbol === 'function')
     ? String(window.getActiveKlineSymbol(domain === 'crypto' ? 'crypto' : 'tradfi') || '')
     : '';
-  // 盯市只会更新价格。定期重新读取整份账本，才能发现换仓和计算中断。
   if (domain === 'crypto' && ['derivatives', 'crypto_logs'].includes(_curCryptoSubTab) && Date.now() >= _nextPaperRead) {
     void loadCryptoOmni();
   }

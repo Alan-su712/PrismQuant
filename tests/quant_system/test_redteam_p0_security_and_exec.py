@@ -307,6 +307,7 @@ def test_p0_s2_http_5xx_and_408_classified_as_network_and_preserve_wal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """make_json_transport 的 httpx 与 urllib 两条分支遇到 500/502/503/504/408 均归类为 network，绝不销毁 LiveBroker WAL 意图。"""
+    monkeypatch.setattr("quant_system.net.market_proxy.read_pin", lambda: "http://127.0.0.1:18765")
     # 1) urllib 分支（monkeypatch open_url_live 强制走 urllib 分支）
     for code in (408, 500, 502, 503, 504):
         def _raise_urllib(_req: Any, *, timeout: float = 10.0, ssl_context: Any = None, proxies: Any = None, _code: int = code) -> Any:
