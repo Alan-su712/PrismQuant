@@ -5,29 +5,134 @@ All notable changes to **PrismQuant** are documented in this file.
 
 ---
 
-## [v0.42.0] · 三市场研究与桌面预览 · 2026-12-31
+## [v0.42.0] — 2026-12-31 · Lumen OS 2.0 | 三市场研究台、模拟盘止损与交易确认修复、Windows 桌面升级 | Research Labs, Paper Execution & Desktop
 
-### 研究与复核
+**这次升级解决三个日常问题。** 看盘时，能否确认行情来自选定的市场？模拟盘没有动作时，能否分清是策略没发信号、行情缺失，还是引擎在等模型？复盘时，能否核对一笔收益使用了哪天的数据、按什么价格成交？
 
-- 桌面、网页研究台和命令行共用本机研究报告。运行 `pquant console -c "lab"` 查看已安装的报告。缺少报告时显示不可用，公开版不预装个人研究。
-- 加密模拟执行修正自动档被固定倍数覆盖的问题。已有持仓与新订单分别处理。预测市场支持读取独立模拟状态，未配置时不显示模拟成交。
-- 桌面更新创意工坊、辅助功能、行情图与设置。实验室功能仍处于测试阶段。
+**升级前请读**　Windows 提供安装版和便携版。请先退出旧客户端，备份本机配置与模拟账本。研究报告需要在本机单独提供。升级不会根据研究结果开启实盘交易。
 
-- 在研究台的「实验室」里切换美股、加密市场和预测市场。选两组方案，比较收益、费用和回撤，也可以按单个指标看图。缺少数据时不会按零处理。
-- 本地研究文件按摘要核对。开启隐匿后清空研究内容。安装包不附带个人实验、授权、账户或交易记录。
-- 美股期权链加入收盘采集与报价清洗检查。跨代实验按实际完成的轮次单独核账。公开测试使用人工行情，不能拿来证明收益。
+> **Windows 预览版已知问题**　GitHub 的 Windows 发布环境中，窗口宽度设为 1500 时，内容区宽度和文字侧栏展开两项检查未通过。本机两次复验均通过。发布页的安装包与便携包由本机构建。云端差异仍待定位。
+>
+> **Windows Preview**　Two layout checks failed on the hosted Windows release runner at a requested width of 1500. They cover content width and expanded navigation. Both passed on two local runs. The installer and portable ZIP were built locally. The discrepancy remains open.
 
-### 看盘与操作
+### 版本对照与验收 / Release telemetry
 
-- 桌面端更新市场终端、研究台、设置、新闻和多语言界面。可切换报价来源和产品，报价不可用时会提示。
-- 手工委托按登录会话授权。逐笔确认后再次核对标的、方向、价格和账户。模拟持仓与实盘信息分开显示。
-- 预测市场支持按合约核对报价。界面区分下单意向、模拟成交和最终结算。
+| 范围 / Scope | v0.41.0 → v0.42.0 |
+|---|---|
+| 标签差异 / Tagged changes | 609 个文件有变化，新增 101,471 行，删除 30,858 行。统计包括文档、测试和资源。 |
+| 桌面与看板 / Clients | Windows 桌面目录 165 个文件，网页看板 28 个文件，命令行模块 3 个文件有变化。 |
+| 研究内核 / Research OS | 29 个文件有变化。新增 `availability.py`、`earned_evolution.py`、`lab_reports.py`、`opra_defense.py`。 |
+| 回归测试 / Regression | 测试目录 243 个文件有变化。发布任务中的 Python 测试 **7,478 通过，6 跳过**。 |
+| 桌面实测 / Desktop | 本机离线功能 **841/841**，视觉 **2,498/2,498**。云端 Windows 另有上述两项失败。 |
+| 持续集成 / CI | Ubuntu Python 3.11、3.12 与 Windows Python 3.11 通过。Windows Python 3.12 在桌面终端检查阶段失败。 |
 
-### 安装与升级
+以上为两个版本标签的文件差异和本版各自的测试结果。文件数不代表新增功能数。不同测试集存在交叉，不合计为总用例数。
 
-- Windows 预览包随附导航组件及运行环境，另提供便携压缩包。便携版使用独立数据目录。
-- 升级前请保留原有数据。历史对照与模拟成交均不代表未来收益。本次更新不会根据研究结果自动开启交易。
+### 中文更新详情
 
+#### 1. 美股模拟盘 · 止损不再等模型，股票池缺价有迹可查
+
+- **修复本地模型拖慢止损检查。** 以前生成风险灯时，模型迟迟不返回，下一轮止损检查也会跟着等。现在模拟盘可以先检查风险。模型结果必须在本轮决策前收到，且仍属于同一套筛选规则，才可以使用。
+- **修复缺报价时股票池看起来像没启动。** 无有效价格时保留逐只标的的缺价说明。没有价格的股票不会据此生成模拟委托。排查时可以先看哪些股票缺行情，再判断策略是否真的没有信号。
+- **修复账户状态混淆。** 选择美股账户时，不再把其他渠道的账本当成本账户。缺少账户快照时显示未知。只有只读风险快照可用时，可以查看风险，但不能据此宣称模拟引擎正在运行。
+- **修复回测时点错位。** 交易信号、下一次可成交时间和实际持有期分开计算。停牌、报价空档或样本结束时没有可执行价格，就保留未成交状态。信号出现前已经发生的涨幅不能记到新仓上。
+
+#### 2. 嘉信 OPRA 期权链 · 防止把残缺采集当成完整交易日
+
+- **大请求按到期日拆分。** 对 SPY、QQQ 等合约数量多的标的，完整请求遇到容量限制时，按到期日拆分再合并。认证或其他请求错误不会被当成容量问题反复拆分。
+- **检查最后一页和最后收件时间。** 缺到期日、重复远期页或只取到部分链时，不计作完整样本。整批数据最早只能从最后一页收到之后使用，不能把整条链回填到第一页的时间。
+- **修复收盘附近的调度。** 补历史数据后重新读取时间，等待期间跨过收盘点也会重新判断。优先补必需的标的日线，不能仅凭库里有足够多行就认定日期完整。
+- **修复失败计数。** 全部请求失败不能显示为采集成功。数据库暂时被占用时先保留采集原件，便于重试。归档读取失败也不能直接认定旧报价已经被新报价替代。
+
+#### 3. Alpha-X 加密模拟 · 盘口在动，止损价格也要单独检查
+
+- **修复币安永续行情订阅。** 盘口持续刷新时，止损依赖的标记价仍可能没有更新。现在分别检查两条数据流，连接过程中新增的标的也要完成订阅。不能拿盘口消息数量当作标记价正常的证明。
+- **修复自动杠杆被固定设置覆盖。** 模拟盘分别核对下单金额、杠杆模式和可用风险额度。已有固定倍数的委托不会因为用户后来切到自动档而自行升档。不同标的共用风险预算，余额太小时不生成无法成交的小单。
+- **修复资金费率显示。** 核对交易所、合约类型、费率和计费周期。来源降级时不把其他交易所的数据标成当前渠道。缺少周期时不再统一标成八小时，缺少费率也不显示成零。
+- **区分现货与永续。** 同名交易对的行情、图表和账户价值分开读取。现货成本未知时不把当前市值填成成本，也不据此显示盈亏为零。
+
+#### 4. 预测市场 · 预演、成交和结算分别核对
+
+- **修复合约找不到时预演了另一场市场。** 指定市场不存在时停止预演。刷新盘口时同时核对市场和买入方向，避免把肯定方向的报价套给否定方向。
+- **修复概率为零时被替换成 50%。** 明确的零值继续保留。缺失的概率、没有成交和已经结算但收益为零，会分别记录。
+- **修复旧确认可能平掉新仓。** 在确认窗口打开期间，如果原仓已经平掉并重新开仓，提交时核对开仓时间、方向、合约和份额。条件不符则拒绝旧请求。
+- **新增独立模拟盘只读页签。** 可查看第三套模拟状态，原有两套账本保持独立。公开安装包不附带模型、历史账本或常驻采集任务。没有本机状态文件时不会编造交易。
+
+#### 5. Lumen OS 2.0 · AlphaForge、EDFS 与跨代进化
+
+- **EDFS 事件调度。** 数据条数足够，但最后一根行情仍是旧的，或者当前这根还没结束，都不能算作新一轮研究。检查没有获得新数据时，不推进研究进度，也不覆盖上一份有效报告。
+- **AlphaForge（CADS）跨代对照。** 只有实际完成、次序正确且没有重复的记录才能计入贡献。父代和子代给出相同排名时，不因为换了一代就调整资金。未完成轮次不能拿来增加有效试验数。
+- **修复因子方向展示。** 同时保留原始高低组收益差和事后选向结果。原始差额为负时，界面可以直接看到负号。全样本表现再好也不能替代最近一段时间的证据。
+- **修复研究指标串用。** 样本内、样本外和全期指标分别读取。夏普比率为零时不再借用另一段数据。CTA 回测回传实际调仓间隔，图表抽样时保留最后一根行情。
+- **影子模拟与竞技场。** 操作前核对部署编号和状态版本。确认期间部署被替换时，旧操作不能推进新部署。价格、时间或来源证据不完整时，不推进对照结果。
+- **防止事后数据影响历史判断。** 回归用例覆盖延迟到达的行情、后续上市的股票、未来价格变动和停牌。检查重点是改动未来数据后，早先的选股和成交记录是否仍保持一致。
+
+#### 6. 桌面、网页和命令行 · 三端查看同一份研究报告
+
+- 在桌面或网页打开 **研究台 → 实验室**，选择美股、加密市场或预测市场，再选两组情景。可以逐项比较收益、费用和回撤。任一侧缺数据时，差额保留为空。
+- 本机报告要通过分组、摘要和内容检查。报告缺失或校验失败时显示不可用。开启隐匿后清除已展示的研究内容。
+- 命令行增加 `lab` 查询。下面第一条列出本机报告，第二条打开美股第一项研究的第一个情景。将 `us` 换成 `crypto` 或 `prediction` 可切换市场。
+
+```sh
+pquant console -c "lab"
+pquant console -c "lab us 1 1"
+```
+
+#### 7. Windows 桌面 · 终端、导航、登录与设置
+
+- **市场终端。** 在美股与期权、加密订单流、多周期联动和板块热力之间切换。修复高缩放下分组标题截字、四档盘口显示不全、短窗口报价区被挤没，以及期权链出现滚动条后末列表头被遮挡。
+- **行情联动。** 切换代码、周期或渠道后，迟到的旧响应不能覆盖新图。自选列表使用批量报价。盘口标明来源和单位，行情不足时不把参考报价当成可交易的实时深度。
+- **首次启动与登录。** 选择密码保护时，后端未就绪或写入失败不能把设置标成完成。移除登录页没有生效的动态口令输入，金库验证仍单独处理。
+- **隐私与会话。** 登录前不恢复上一个账户的首页。锁屏、退出或切换服务地址后，旧请求不能把账户响应写入新会话。账户、持仓与研究明细一并响应隐匿操作。
+- **工作台。** 更新导航、全局搜索、创意工坊、设置、关于页和更新日志阅读器。修复界面动效开关方向与实际效果相反的问题。首次进入总览时跟随已配置的渠道。
+
+#### 8. 委托、实盘授权与风险对账
+
+- **修复确认的是一笔，发出去的是另一笔。** 弹窗打开时记录标的、方向、金额、单型和价格。确认期间改动关键字段会让旧确认失效。按钮和快捷键共用防重复提交检查，回执按原委托显示。
+- **实盘逐笔确认。** 旧版保存的免确认偏好不能跳过实盘手工确认。提交前复核账户、报价来源、时效和权限。遇到已经进入对账的请求，不把它显示成新成交。
+- **区分自动执行授权和进程状态。** 开启授权不证明守护进程已启动。核对渠道、执行模式、配置版本和心跳后再展示运行状态。另一窗口已切换策略或账户时，旧确认不能覆盖新配置。
+- **修复单边数据被标为已对账。** 两边都为空，或只有一个来源，不能算匹配。模拟与实盘持有同一标的时，分别列出来源。急停界面也不再把已发出降级请求写成全部撤单成功。
+
+### English highlights
+
+#### 1. US equities and OPRA collection
+
+- Local model inference no longer blocks the paper stop check. A result must arrive before the decision and still belong to the active filter. Missing marks produce per-symbol diagnostics without generating orders.
+- Paper and live snapshots retain separate ownership. A read-only risk snapshot does not establish that a paper engine is running. A missing account no longer implies a fresh starting balance.
+- Oversized Schwab option-chain responses can be fetched by expiration. The collector checks completeness and duplicate pages. The combined chain becomes available only after the final receipt.
+- Collection rechecks the clock after backfills, prioritizes required daily prices and preserves raw receipts when the warehouse is locked. An all-failed request batch cannot count as a successful close.
+
+#### 2. Alpha-X and prediction markets
+
+- Binance futures depth and stop-reference marks have separate subscription checks. A busy order book cannot establish that mark prices are current.
+- Paper sizing now distinguishes leverage mode, notional and remaining risk capacity. A pending fixed-leverage ticket cannot silently upgrade when the profile changes. Spot and perpetual balances remain separate.
+- Funding views retain the actual source and settlement interval. Unknown costs, rates and intervals stay unknown.
+- Prediction previews reject unknown market IDs. Book refreshes bind the market and side. A zero probability remains zero. Early exits check that the position confirmed by the user still exists unchanged.
+- A third paper monitor can display independent local state. The Windows download does not install a private model, account history or a background collector.
+
+#### 3. Lumen OS 2.0 and research integrity
+
+- EDFS checks for new, completed observations before advancing a research cycle. A scheduled check without eligible data leaves the previous report intact.
+- AlphaForge generation accounting rejects incomplete, duplicated and out-of-order receipts. Identical parent and child rankings do not trigger a capital shift.
+- Raw quantile spreads retain their sign alongside retrospective direction selection. A zero Sharpe ratio stays in its own evaluation period. CTA results report the applied rebalance interval and sampled charts retain the final bar.
+- Shadow operations check deployment identity and revision. Historical regression cases change later prices and listing dates to check that earlier decisions remain unchanged. These tests do not establish profitability.
+
+#### 4. Desktop, dashboard and command line
+
+- The three clients expose the same locally supplied lab reports. Compare two scenarios by return, fees and drawdown. Missing inputs produce an unavailable difference. The CLI commands above work from the installed console.
+- The Windows terminal includes equity options, crypto order flow, linked time frames and sector heatmaps. Fixes cover clipped headers, the last options column, short windows and stale quote responses after symbol changes.
+- First-run password setup requires a successful backend response. Session changes invalidate late cache writes. Signing in no longer restores another account’s home view.
+- Manual order confirmation captures the original request. Edits invalidate confirmation, repeated clicks share a submission guard and live orders require explicit confirmation. Automation permission and daemon activity are reported separately.
+- Reconciliation distinguishes single-source evidence from a verified match. A missing counterpart or two empty snapshots cannot establish agreement.
+
+### 下载与公开范围 / Downloads and disclosure
+
+- [Windows x64 安装程序 / Installer](https://github.com/Alan-su712/PrismQuant/releases/download/v0.42.0/PrismQuant-Setup-v0.42.0-Preview-win-x64.exe) · [Windows x64 便携包 / Portable ZIP](https://github.com/Alan-su712/PrismQuant/releases/download/v0.42.0/PrismQuant-Windows-x64-Preview.zip)
+- [完整代码差异 / Full comparison](https://github.com/Alan-su712/PrismQuant/compare/v0.41.0...v0.42.0) · [中文使用指南](https://github.com/Alan-su712/PrismQuant/blob/v0.42.0/docs/QUICK_START_ZH.md) · [Quick start](https://github.com/Alan-su712/PrismQuant/blob/v0.42.0/docs/QUICK_START.md)
+- 公开版保留证伪账本与公开研究证据。私人模型和策略指纹、训练记录、未公开实验、凭据与个人账本不随包分发。回测及模拟成交不构成收益承诺。
+- Public evidence remains available. Private fingerprints, training records, unpublished experiments, credentials and personal ledgers are excluded. This release does not enable live trading automatically.
+
+---
 
 ## [v0.41.0] — 2026-12-22 · `[AlphaForge (CADS) Autonomous Research Core, Deribit Barrier Pricing Hardening, Zero-Trust P0 Audit Cleanup, Research Integrity Audits & Embedded Windows 11 All-in-One Workstation · AlphaForge (CADS) 自主科研内核 × Deribit 障碍期权定价物理纠偏 × 零信任 P0 审计大清零 × 因子增量与跨代进化严谨审计 × Windows 11 内嵌引擎一体机]` · **Lumen OS 2.0**
 
