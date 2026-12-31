@@ -2369,9 +2369,13 @@ internal static partial class TerminalCheck
                         .SelectMany(t => t.TextLayout.TextLines.SelectMany(line => line.TextRuns))
                         .OfType<Avalonia.Media.TextFormatting.ShapedTextRun>()
                         .Where(r => r.GlyphRun.Characters.ToString().Any(c => c is >= '一' and <= '鿿'))
-                        .Select(r => r.GlyphRun.GlyphTypeface.FamilyName).ToList();
-                    Check(chinese.Count > 0 && chinese.All(f => f.StartsWith("MiSans", StringComparison.Ordinal)),
-                        prefix + key + " 中文回退到其他字体");
+                        .Select(r => r.GlyphRun).ToList();
+                    bool bundled = FontManagerService.HasBundledMiSans;
+                    Check(chinese.Count > 0 && chinese.All(run =>
+                            (bundled ? run.GlyphTypeface.FamilyName.StartsWith("MiSans", StringComparison.Ordinal)
+                                     : run.GlyphTypeface.FamilyName is "Microsoft YaHei UI" or "Microsoft YaHei")
+                            && run.GlyphInfos.All(info => info.GlyphIndex != 0)),
+                        prefix + key + " 中文字体或字形异常 " + string.Join(",", chinese.Select(run => run.GlyphTypeface.FamilyName).Distinct()));
                     foreach (var box in shell.GetVisualDescendants().OfType<TextBox>()
                         .Where(b => b.IsEffectivelyVisible && b.Classes.Contains("terminal-search")))
                     {

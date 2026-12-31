@@ -8,7 +8,10 @@ import pytest
 from quant_system.prism_core.alpha_x import crypto_runner as runner
 from quant_system.prism_core.alpha_x.paper_drift_audit import audit_alpha_x_paper_drift
 from quant_system.prism_core.realtime.ws_stream import ingest_exchange_message
-from tests.quant_system.test_meta_carry_paper_orders import SYM, T, market  # noqa: F401
+from tests.quant_system.test_meta_carry_paper_orders import SYM, T
+from tests.quant_system import test_meta_carry_paper_orders as orders
+
+market = orders.market
 from tests.quant_system.test_p5_crypto_meta_carry_and_drift import _FakeMetaCarry4hAdapter
 
 

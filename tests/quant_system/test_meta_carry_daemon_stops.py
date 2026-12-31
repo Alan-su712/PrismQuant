@@ -9,7 +9,10 @@ import pytest
 from quant_system.engine import runner as supervisor
 from quant_system.prism_core.alpha_x import crypto_runner as runner
 from quant_system.prism_core.realtime import ws_stream as ws
-from tests.quant_system.test_meta_carry_paper_orders import SYM, T, market
+from tests.quant_system.test_meta_carry_paper_orders import SYM, T
+from tests.quant_system import test_meta_carry_paper_orders as orders
+
+market = orders.market
 from tests.quant_system.test_p5_crypto_meta_carry_and_drift import _FakeMetaCarry4hAdapter
 
 

@@ -4,7 +4,10 @@ from datetime import datetime, timezone
 import pytest
 
 from quant_system.venues.perps.binance_perp import BinanceOmniAdapter
-from tests.quant_system.test_meta_carry_paper_orders import SYM, market  # noqa: F401
+from tests.quant_system.test_meta_carry_paper_orders import SYM
+from tests.quant_system import test_meta_carry_paper_orders as orders
+
+market = orders.market
 from tests.quant_system.test_p5_crypto_meta_carry_and_drift import _FakeMetaCarry4hAdapter
 
 HOUR = 3_600_000
