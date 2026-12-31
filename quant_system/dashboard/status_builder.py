@@ -45,7 +45,7 @@ from quant_system.symbol_names import SYMBOL_NAMES_CN
 _CACHE_LOCK = threading.RLock()
 _OPTIONS_SUMMARY_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _SPY_SPOTS_CACHE: OrderedDict[tuple, dict[str, float]] = OrderedDict()
-_JSON_FILE_CACHE: OrderedDict[Path, tuple[int, int, dict]] = OrderedDict()
+_JSON_FILE_CACHE: OrderedDict[Path, tuple[int, int, dict, int]] = OrderedDict()
 _OLLAMA_PROBE_CACHE: OrderedDict[str, tuple[float, bool]] = OrderedDict()
 _OLLAMA_PROBE_TTL_SEC = 3.0
 _MAX_OPTIONS_SUMMARY_CACHE_ENTRIES = 64
@@ -166,8 +166,9 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
-def _read_json_cached_ro(path: Path) -> dict | None:
+def _read_json_cached_ro(path: Path, *, fresh: bool = False) -> dict | None:
     """只读零拷贝 JSON 缓存（按 mtime_ns + size 失效），免除状态聚合路径上的重复 deepcopy 开销。"""
+    started = time.perf_counter_ns()
     try:
         st = path.stat()
     except OSError:
@@ -176,12 +177,17 @@ def _read_json_cached_ro(path: Path) -> dict | None:
         return None
     with _CACHE_LOCK:
         cached = _lru_get_locked(_JSON_FILE_CACHE, path)
-        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        if not fresh and cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
             return cached[2]
     data = _read_json(path)
-    if data is not None:
-        with _CACHE_LOCK:
-            _lru_set_locked(_JSON_FILE_CACHE, path, (st.st_mtime_ns, st.st_size, data), _MAX_JSON_FILE_CACHE_ENTRIES)
+    with _CACHE_LOCK:
+        current = _JSON_FILE_CACHE.get(path)
+        if current is None or current[3] <= started:
+            if data is not None:
+                entry = (st.st_mtime_ns, st.st_size, data, started)
+                _lru_set_locked(_JSON_FILE_CACHE, path, entry, _MAX_JSON_FILE_CACHE_ENTRIES)
+            elif fresh:
+                _JSON_FILE_CACHE.pop(path, None)
     return data
 
 
@@ -391,8 +397,8 @@ def _system_info(
 
     return {
         "brand_name": "PrismQuant",
-        "version": "0.41.0",
-        "version_display": "v0.41.0",
+        "version": "0.42.0",
+        "version_display": "v0.42.0",
         "ui_mode": rt_cfg.ui_mode,
         "language": rt_cfg.language,
         "dashboard_poll_seconds": rt_cfg.dashboard_poll_seconds,
@@ -430,6 +436,10 @@ def _system_info(
         "crypto_live_max_dd_stop_pct": rt_cfg.crypto_live_max_dd_stop_pct,
         "crypto_ws_fast_mode": rt_cfg.crypto_ws_fast_mode,
         "execution_mode": rt_cfg.execution_mode,
+        "config_updated_at": rt_cfg.updated_at,
+        "dry_run_orders": rt_cfg.dry_run_orders,
+        "strategy_mode": rt_cfg.strategy_mode,
+        "crypto_strategy_mode": rt_cfg.crypto_strategy_mode,
         "live_auto_trade_enabled": rt_cfg.live_auto_trade_enabled,
         "live_unlock_all_strategies": rt_cfg.live_unlock_all_strategies,
         "live_tradfi_capital_cap_usd": rt_cfg.live_tradfi_capital_cap_usd,
@@ -772,6 +782,28 @@ def _build_curves_payload(
     }
 
 
+def _tradfi_paper_snapshot(row: Any, venue: str) -> dict | None:
+    """只读引擎自身写明来源的快照。它不能证明另一份账本的归属。"""
+    from quant_system.dashboard.routes_institutional import _account_source_matches
+    from quant_system.engine.paper_validation import evidence_time
+
+    if (not isinstance(row, dict) or row.get("venue") != venue or row.get("domain") != "tradfi"
+            or row.get("mode") != "paper" or not isinstance(row.get("positions"), dict)
+            or not _account_source_matches(row, "tradfi", paper_venue=venue)):
+        return None
+    scope = row.get("paper_scope", {})
+    if (not isinstance(scope, dict) or scope.get("venue", venue) != venue
+            or scope.get("market", "us_equity") != "us_equity"
+            or scope.get("strategy_mode", row.get("strategy_mode")) != row.get("strategy_mode")):
+        return None
+    try:
+        if not 0 < evidence_time(row["heartbeat_utc"]).timestamp() <= evidence_time(row["updated_at"]).timestamp():
+            return None
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None
+    return row
+
+
 def build_status_payload(
     *,
     status_path: Path | None = None,
@@ -791,10 +823,31 @@ def build_status_payload(
     security_vault: Any = None,
     auto_start_feeds: bool = False,
     venue_override: str | None = None,
+    fresh: bool = False,
 ) -> dict:
-    rt_cfg = _with_venue_override(load_runtime_config(runtime_config_path), venue_override)
+    configured = load_runtime_config(runtime_config_path)
+    rt_cfg = _with_venue_override(configured, venue_override)
     is_crypto_default = rt_cfg.market_track == "crypto_spot"
     c_root = PAPER_LEDGER_PATH.parents[1] / f"crypto_{rt_cfg.venue}"
+
+    if venue_override or is_crypto_default:
+        # 与执行端一致，独立运行目录里的美股与各加密渠道不能复用同一份账户文件。
+        ledger = Path(paper_ledger_path or live_ledger_path or PAPER_LEDGER_PATH)
+        root = ledger.parent.parent if ledger.parent.name in {"paper", "live"} else ledger.parent
+        if status_path is not None:
+            root = Path(status_path).parent
+        from_crypto = root.name.startswith("crypto_") and root.name[7:] in VENUE_PRESETS
+        if from_crypto:
+            root = root.parent
+        if is_crypto_default or from_crypto:
+            c_root = root / f"crypto_{rt_cfg.venue}" if is_crypto_default else root
+            status_path = c_root / "status.json"
+            paper_ledger_path = c_root / "paper" / "ledger.json"
+            live_ledger_path = c_root / "live" / "ledger.json"
+            validation_path = c_root / "paper_validation.json"
+            logs_dir = c_root / "logs"
+            alpha_state_path = c_root / "alpha_state.json"
+            genome_path = c_root / "evolved_genome.json"
 
     eff_logs_dir = Path(logs_dir) if logs_dir is not None else ((c_root / "logs") if is_crypto_default else LOGS_DIR)
     eff_status_path = Path(status_path) if status_path is not None else ((c_root / "status.json") if is_crypto_default else STATUS_PATH)
@@ -820,9 +873,33 @@ def build_status_payload(
     )
 
     journal = Journal(eff_logs_dir)
-    _raw_st = _read_json_cached_ro(eff_status_path)
+    _raw_st = _read_json_cached_ro(eff_status_path, fresh=fresh)
     status_data = dict(_raw_st) if isinstance(_raw_st, dict) else None
-    paper_ledger = _read_json_cached_ro(eff_paper_ledger_path)
+    paper_ledger = _read_json_cached_ro(eff_paper_ledger_path, fresh=fresh)
+    live_ledger = _read_json_cached_ro(eff_live_ledger_path, fresh=fresh)
+    identities = [(row or {}).get("venue") for row in (status_data, paper_ledger, live_ledger)]
+    scope = (paper_ledger or {}).get("paper_scope")
+    if isinstance(scope, dict):
+        identities.append(scope.get("venue"))
+    conflict = any(v and str(v).strip().lower() != rt_cfg.venue for v in identities)
+    # 兼容旧嘉信目录，其他美股券商使用共享目录时还必须能核实归属。
+    # 共享目录中只有嘉信兼容无标记的旧文件。单个已标记的状态不能为其他文件证明归属。
+    anonymous = (
+        (status_data and not status_data.get("venue"))
+        or (paper_ledger and not paper_ledger.get("venue") and not (isinstance(scope, dict) and scope.get("venue")))
+        or (live_ledger and not live_ledger.get("venue"))
+    )
+    wrong_owner = rt_cfg.venue != configured.venue or (rt_cfg.venue != "schwab" and (anonymous or not any(identities)))
+    from quant_system.risk_radar import radar_path_for_venue, radar_source_matches
+
+    raw_radar = _read_json_cached_ro(radar_path_for_venue(rt_cfg.venue, risk_radar_path), fresh=fresh)
+    if not radar_source_matches(raw_radar, rt_cfg.venue, rt_cfg.market_track):
+        raw_radar = None
+
+    isolated = conflict or (not is_crypto_default and wrong_owner)
+    if isolated:
+        status_data = None if is_crypto_default else _tradfi_paper_snapshot(status_data, rt_cfg.venue)
+        paper_ledger = live_ledger = None
 
     # 严格域防污过滤：传统金融域 (schwab/ibkr) 绝不向前端透出任何加密交易对 (USDT/USDC/BUSD)
     if rt_cfg.active_domain == "tradfi" and isinstance(status_data, dict):
@@ -851,6 +928,7 @@ def build_status_payload(
                 DEFAULT_TRADFI_WATCH_SYMBOLS,
                 get_tradfi_realtime_feed,
                 overlay_tradfi_realtime_mtm,
+                peek_tradfi_tick,
             )
 
             pos_syms: list[str] = []
@@ -860,17 +938,82 @@ def build_status_payload(
                 pos_syms.extend(str(k).upper() for k in paper_ledger["positions"].keys())
             sig_syms: list[str] = []
             if isinstance(status_data, dict) and isinstance(status_data.get("signals"), dict):
-                sig_syms.extend(str(k).upper() for k in list(status_data["signals"].keys())[:12])
-            watch_syms = list(dict.fromkeys([*pos_syms, *sig_syms, *DEFAULT_TRADFI_WATCH_SYMBOLS]))[:24]
-            t_feed = get_tradfi_realtime_feed(rt_cfg.venue, symbols=watch_syms, auto_start=bool(auto_start_feeds))
-            t_ticks = t_feed.all_snapshots()
-            status_data, t_mtm = overlay_tradfi_realtime_mtm(status_data, paper_ledger, t_ticks)
+                sig_syms.extend(str(k).upper() for k in list(status_data["signals"])[:12] if not str(k).startswith("_"))
+            watch_syms = list(dict.fromkeys([*DEFAULT_TRADFI_WATCH_SYMBOLS, *pos_syms, *sig_syms]))[:200]
+            if auto_start_feeds:
+                t_feed = get_tradfi_realtime_feed(rt_cfg.venue, symbols=watch_syms, auto_start=True)
+                t_ticks = t_feed.all_snapshots()
+                feed_status = t_feed.status()
+            else:
+                now_ms = time.time() * 1000
+                t_ticks = {
+                    sym: tick for sym in watch_syms if (tick := peek_tradfi_tick(rt_cfg.venue, sym))
+                    and type(tick.get("updated_ms")) in (float, int) and 0 <= now_ms - tick["updated_ms"] < 30_000
+                }
+                feed_status = {"venue": rt_cfg.venue, "connected": bool(t_ticks),
+                               "source": f"{rt_cfg.venue}_live" if t_ticks else "idle"}
+            t_ticks = {sym: row for sym, row in t_ticks.items()
+                       if isinstance(row, dict) and row.get("venue", rt_cfg.venue) == rt_cfg.venue
+                       and row.get("symbol", sym) == sym}
+            live = (status_data or {}).get("mode") == "live"
+            overlay, t_mtm = overlay_tradfi_realtime_mtm(
+                None if live else status_data, None if live else paper_ledger, t_ticks
+            )
+            if status_data is not None and not live:
+                status_data = overlay
+            if live or (isolated and status_data is None):
+                t_mtm = {k: t_mtm[k] for k in ("indices", "sectors", "quotes", "market_session")}
             tradfi_realtime_payload = {
-                "status": t_feed.status(),
+                "status": feed_status,
                 "mtm": t_mtm,
             }
         except Exception:  # noqa: BLE001
             pass
+
+    sys_info = _system_info(
+        runtime_config_path=runtime_config_path,
+        secrets_path=secrets_path,
+        security_vault=security_vault,
+        venue_override=venue_override,
+    )
+
+    if isinstance(status_data, dict) and isinstance(status_data.get("llm"), dict):
+        raw_llm = status_data["llm"]
+        if "last_error" in raw_llm:
+            cleaned_err = _clean_llm_last_error(
+                raw_llm.get("last_error"),
+                llm_enabled=bool(sys_info.get("llm_enabled", True)),
+                llm_provider=str(sys_info.get("llm_provider") or rt_cfg.llm_provider),
+                llm_reachable=sys_info.get("llm_reachable"),
+            )
+            if cleaned_err != raw_llm.get("last_error"):
+                status_data = dict(status_data)
+                llm_copy = dict(raw_llm)
+                llm_copy["last_error"] = cleaned_err
+                status_data["llm"] = llm_copy
+
+    if isolated or rt_cfg.venue != configured.venue:
+        sys_info.update(view_only=True, configured_venue=configured.venue)
+        if rt_cfg.venue != configured.venue:
+            # 浏览其他渠道不继承主渠道的实盘授权。
+            sys_info.update(live_auto_trade_enabled=False, execution_mode="paper"
+                            if (status_data or {}).get("mode") == "paper" else None)
+
+    if isolated:
+        from quant_system.dashboard.routes_institutional import _account_source_matches
+
+        independent = (not is_crypto_default and raw_radar is not None
+                       and raw_radar.get("read_only") is True and "generated_utc" in raw_radar
+                       and _account_source_matches(raw_radar, "tradfi"))
+        return {
+            "system": sys_info, "status": status_data, "paper_ledger": None, "live_ledger": None,
+            "paper_progress": {}, "paper_validation": {}, "events": [], "curves": {},
+            "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
+            "account_source": "paper_snapshot" if status_data else "unavailable",
+            "reason": "仅显示模拟引擎快照，历史账本归属未核实" if status_data else "缺少与所选交易渠道匹配的独立账户记录",
+            "risk_radar": raw_radar if independent else None, "tradfi_realtime": tradfi_realtime_payload,
+            "symbol_names": SYMBOL_NAMES_CN,
+        }
 
     raw_cash = 0.0
     if isinstance(status_data, dict) and isinstance(status_data.get("cash"), (int, float)):
@@ -923,19 +1066,6 @@ def build_status_payload(
         genome_path=eff_genome_path,
     )
 
-    from quant_system.risk_radar import radar_path_for_venue
-
-    eff_radar_path = (
-        Path(risk_radar_path)
-        if risk_radar_path is not None
-        else radar_path_for_venue(rt_cfg.venue)
-    )
-    raw_radar = _read_json_cached_ro(eff_radar_path)
-    if risk_radar_path is None and isinstance(raw_radar, dict):
-        r_venue = str(raw_radar.get("venue") or "schwab").strip().lower()
-        if r_venue != rt_cfg.venue:
-            raw_radar = None
-
     from quant_system.survival_discipline import compute_survival_discipline_report
 
     survival_discipline = compute_survival_discipline_report(
@@ -962,44 +1092,31 @@ def build_status_payload(
         merged_events.append(ev)
     merged_events.sort(key=lambda x: str(x.get("time") or x.get("ts") or ""))
 
-    sys_info = _system_info(
-        runtime_config_path=runtime_config_path,
-        secrets_path=secrets_path,
-        security_vault=security_vault,
-        venue_override=venue_override,
+    progress = paper_progress(
+        logs_dir=eff_logs_dir, ledger_path=eff_paper_ledger_path,
+        venue=rt_cfg.venue, strategy_mode=rt_cfg.strategy_mode,
     )
-
-    if isinstance(status_data, dict) and isinstance(status_data.get("llm"), dict):
-        raw_llm = status_data["llm"]
-        if "last_error" in raw_llm:
-            cleaned_err = _clean_llm_last_error(
-                raw_llm.get("last_error"),
-                llm_enabled=bool(sys_info.get("llm_enabled", True)),
-                llm_provider=str(sys_info.get("llm_provider") or rt_cfg.llm_provider),
-                llm_reachable=sys_info.get("llm_reachable"),
-            )
-            if cleaned_err != raw_llm.get("last_error"):
-                status_data = dict(status_data)
-                llm_copy = dict(raw_llm)
-                llm_copy["last_error"] = cleaned_err
-                status_data["llm"] = llm_copy
-
+    report_path = Path(validation_path or PAPER_VALIDATION_PATH)
+    if is_crypto_default and report_path == PAPER_VALIDATION_PATH:
+        report_path = c_root / "paper_validation.json"
+    report = _read_json_cached_ro(report_path, fresh=fresh)
+    if (not progress["paper_id"] or not isinstance(report, dict)
+            or any(progress[k] != report.get(k) for k in ("market", "venue", "strategy_mode", "paper_id"))
+            or (report.get("pass") and not progress["ready"])):
+        report = {}
     return {
-        "paper_progress": paper_progress(
-            logs_dir=eff_logs_dir,
-            ledger_path=eff_paper_ledger_path,
-        ),
+        "paper_progress": progress,
         "system": sys_info,
         "status": status_data,
         "paper_ledger": paper_ledger,
-        "live_ledger": _read_json_cached_ro(eff_live_ledger_path),
-        "paper_validation": _read_json_cached_ro(Path(validation_path or PAPER_VALIDATION_PATH)),
+        "live_ledger": live_ledger,
+        "paper_validation": report,
         "kill_switch": is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH),
         "events": merged_events,
         "risk_radar": raw_radar,
-        "h19_watchlist": _read_json_cached_ro(Path(h19_watchlist_path or H19_WATCHLIST_PATH)),
+        "h19_watchlist": _read_json_cached_ro(Path(h19_watchlist_path or H19_WATCHLIST_PATH), fresh=fresh),
         "options_snapshots": _latest_options_summary(eff_options_dir),
-        "evolution_report": _read_json_cached_ro(Path(evolution_report_path or EVOLUTION_REPORT_PATH)),
+        "evolution_report": _read_json_cached_ro(Path(evolution_report_path or EVOLUTION_REPORT_PATH), fresh=fresh),
         "calm_bull_turbo": calm_bull_turbo,
         "experimental_v45": experimental_v45,
         "curves": curves,

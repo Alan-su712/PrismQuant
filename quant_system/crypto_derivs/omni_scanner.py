@@ -201,6 +201,13 @@ def _score_futures_row(
         "volume_24h_usd": round(vol_24h, 0),
         "funding_rate_pct": round(fr_pct, 4),
         "annualized_funding_pct": round(ann_funding, 2),
+        # 原有评分字段可能是缺报时的零值或折算值；只读展示另存未经折算的单期观测。
+        "observed_funding_pct": prem.get("observed_funding_pct"),
+        "observed_mark_price": prem.get("observed_mark_price"),
+        "observed_basis_bps": prem.get("observed_basis_bps"),
+        "observed_open_interest_usd": oi.get("observed_open_interest_usd", oi.get("open_interest_usd") or None),
+        "funding_rate_verified": prem.get("observed_funding_pct") is not None,
+        "funding_interval_sec": prem.get("observed_funding_interval_sec", prem.get("funding_interval_sec")),
         "open_interest_usd": round(float(oi.get("open_interest_usd") or 0.0), 0),
         "oi_change_pct": round(oi_chg, 2),
         "oi_quadrant": quadrant,
@@ -409,6 +416,7 @@ def scan_crypto_omni_matrix(
             import urllib.request as _ureq
 
             from quant_system.security.host_sentinel import HostSecuritySentinel
+            from quant_system.venues.base import open_url_live
 
             _vision_ssl_ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
 
@@ -417,7 +425,7 @@ def scan_crypto_omni_matrix(
                     f"https://data-api.binance.vision{path}",
                     headers={"User-Agent": "PrismQuant-Scanner/1.0", "Accept": "application/json"},
                 )
-                with _ureq.urlopen(req, timeout=float(rt_cfg.api_timeout_seconds), context=_vision_ssl_ctx) as resp:
+                with open_url_live(req, timeout=float(rt_cfg.api_timeout_seconds), ssl_context=_vision_ssl_ctx) as resp:
                     return json.loads(resp.read(4 * 1024 * 1024).decode("utf-8"))
 
             try:

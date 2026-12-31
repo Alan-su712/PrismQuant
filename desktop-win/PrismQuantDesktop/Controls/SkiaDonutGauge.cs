@@ -1,3 +1,4 @@
+using PrismQuantDesktop.Services;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -22,20 +23,10 @@ public sealed class SkiaDonutGauge : Control
     private static SKTypeface UiSemiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
     private static event Action? GlobalFontChanged;
 
-    public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath)
+    internal static void SetGlobalFont(SKTypeface? reg, SKTypeface? bold)
     {
-        try
-        {
-            SKTypeface? reg = (!string.IsNullOrEmpty(regularTtfPath) && System.IO.File.Exists(regularTtfPath))
-                ? SKTypeface.FromFile(regularTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            SKTypeface? bold = (!string.IsNullOrEmpty(boldTtfPath) && System.IO.File.Exists(boldTtfPath))
-                ? SKTypeface.FromFile(boldTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            if (reg != null) UiRegular = reg;
-            if (bold != null) UiSemiBold = bold;
-        }
-        catch { }
+        if (reg != null) UiRegular = reg;
+        if (bold != null) UiSemiBold = bold;
         GlobalFontChanged?.Invoke();
     }
 
@@ -143,9 +134,9 @@ public sealed class SkiaDonutGauge : Control
             float titleSize = Math.Clamp(radius * 0.34f, 12f, 18f);
             using var tPaint = KlineChartControl.MakeTextPaint(UiSemiBold, titleSize, txtPrimary, SKTextAlign.Center);
             using var sPaint = KlineChartControl.MakeTextPaint(UiRegular, 10.2f, txtMuted, SKTextAlign.Center);
-            c.DrawText(centerTitle, cx, cy + (string.IsNullOrEmpty(centerSub) ? 5f : 1f), tPaint);
+            c.DrawText(LocaleService.Tr(centerTitle), cx, cy + (string.IsNullOrEmpty(centerSub) ? 5f : 1f), tPaint);
             if (!string.IsNullOrEmpty(centerSub))
-                c.DrawText(centerSub, cx, cy + 16f, sPaint);
+                c.DrawText(LocaleService.Tr(centerSub), cx, cy + 16f, sPaint);
 
             // 右侧图例明细
             if (sideLegend)
@@ -167,7 +158,7 @@ public sealed class SkiaDonutGauge : Control
                     c.DrawRoundRect(new SKRect(lx, y - 8f, lx + 8f, y), 2.5f, 2.5f, dotP);
                     float valW = dPaint.MeasureText(sl.DetailText);
                     float maxLblW = Math.Max(28f, lw - valW - 18f);
-                    string lbl = sl.Label;
+                    string lbl = LocaleService.Tr(sl.Label);
                     while (lbl.Length > 1 && lPaint.MeasureText(lbl) > maxLblW) lbl = lbl[..^1];
                     c.DrawText(lbl, lx + 13f, y, lPaint);
                     c.DrawText(sl.DetailText, lx + lw, y, dPaint);

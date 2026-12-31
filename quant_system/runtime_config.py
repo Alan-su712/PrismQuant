@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -1011,17 +1012,37 @@ def _save_runtime_config_unlocked(
     cfg_path: Path,
     *,
     prev_strategy_mode: str | None = None,
+    commit_guard: Callable[[], None] | None = None,
 ) -> UserRuntimeConfig:
     clean_cfg = UserRuntimeConfig.from_dict(cfg.to_dict())
     _strip_mismatched_risk_overrides(clean_cfg, prev_strategy_mode=prev_strategy_mode)
+    if clean_cfg.execution_mode == "live" and clean_cfg.live_auto_trade_enabled and cfg_path.is_file():
+        # 主题、预测降级等无关写入可能补齐旧配置，不能由此恢复原本无效的实盘授权。
+        try:
+            raw = read_strict_settings_json(cfg_path)
+            valid = isinstance(raw, dict) and verified_execution_fields(raw, UserRuntimeConfig.from_dict(raw))
+        except (OSError, TypeError, ValueError, OverflowError, RecursionError):
+            valid = False
+        if not valid:
+            if commit_guard is not None:
+                raise RuntimeConfigConflict()
+            clean_cfg.execution_mode = "paper"
+            clean_cfg.live_auto_trade_enabled = False
+            clean_cfg.live_unlock_all_strategies = False
     clean_cfg.updated_at = datetime.now(timezone.utc).isoformat()
-    atomic_write_json(cfg_path, clean_cfg.to_dict(), indent=2)
+    atomic_write_json(cfg_path, clean_cfg.to_dict(), indent=2, **({"before_replace": commit_guard} if commit_guard else {}))
     return clean_cfg
 
 
-def load_runtime_config(path: Path | str | None = None) -> UserRuntimeConfig:
+def load_runtime_config(
+    path: Path | str | None = None, *, strict_prediction: bool = False, expected: dict[str, Any] | None = None,
+    strict_live: bool = False,
+) -> UserRuntimeConfig:
     """安全加载用户运行期配置；瞬态文件锁冲突自动重试，损坏文件自动备份并回退至安全默认值。"""
     cfg_path = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
+    if strict_prediction or strict_live or expected is not None:
+        with FileLock(_runtime_config_lock_path(cfg_path)):
+            return _load_checked_config_unlocked(cfg_path, expected, strict_live=strict_live)
     if not cfg_path.exists():
         return UserRuntimeConfig()
     lock_path = _runtime_config_lock_path(cfg_path)
@@ -1038,22 +1059,129 @@ def save_runtime_config(cfg: UserRuntimeConfig, path: Path | str | None = None) 
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = _runtime_config_lock_path(cfg_path)
     with FileLock(lock_path):
-        prev_mode = _load_runtime_config_unlocked(cfg_path).strategy_mode if cfg_path.is_file() else None
+        current = _load_runtime_config_unlocked(cfg_path) if cfg_path.is_file() else None
+        # 插件、界面偏好等整份保存不能把别的窗口已撤回的权限和额度写回去。
+        if cfg.updated_at and (current is None or current.updated_at != cfg.updated_at):
+            raise RuntimeConfigConflict()
+        prev_mode = current.strategy_mode if current is not None else None
         _save_runtime_config_unlocked(cfg, cfg_path, prev_strategy_mode=prev_mode)
     return cfg_path
+
+
+class RuntimeConfigConflict(ValueError):
+    """旧值与当前配置不符，或文件损坏而无法确认旧值。"""
+
+
+def parse_strict_json(raw: bytes) -> Any:
+    """配置和请求统一按严格 UTF-8 解码，拒绝重复字段与非有限数字。"""
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise RuntimeConfigConflict()
+        return fields
+
+    def finite_number(value: str) -> float:
+        number = finite_float(float(value))
+        if number is None:
+            raise RuntimeConfigConflict()
+        return number
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields, parse_float=finite_number, parse_constant=finite_number)
+
+
+def read_strict_settings_json(path: Path) -> Any:
+    return parse_strict_json(path.read_bytes())
+
+
+def stable_execution_config(check: Callable[[], bool], path: Path | None = None) -> bool:
+    """本地核验前后比对整份配置。金库和验收读取期间允许别的线程随时降级。"""
+    source = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
+    try:
+        before = source.read_bytes()
+        return check() and source.read_bytes() == before
+    except OSError:
+        return False
+
+
+def verified_execution_fields(raw: dict[str, Any], cfg: UserRuntimeConfig) -> bool:
+    """开启实盘和实际递交共用原始证据，禁止以兼容默认值补齐授权范围。"""
+    required = (
+        "venue", "market_track", "execution_mode", "strategy_mode", "crypto_strategy_mode",
+        "live_auto_trade_enabled", "live_unlock_all_strategies", "prediction_live_enabled", "dry_run_orders",
+        "crypto_exec_mode", "crypto_trade_scope", "crypto_leverage_mode", "futures_leverage",
+        "futures_margin_mode", "futures_allow_high_leverage_sandbox", "live_tradfi_capital_cap_usd",
+        "futures_live_capital_cap_usd", "updated_at", "crypto_risk_profile", "crypto_maker_only_entry",
+        "futures_max_risk_per_trade_pct", "crypto_live_max_dd_stop_pct", "crypto_ws_fast_mode",
+    )
+    for key in required:
+        value = getattr(cfg, key)
+        if raw.get(key) != value or isinstance(raw[key], bool) != isinstance(value, bool):
+            return False
+    try:
+        updated = datetime.fromisoformat(cfg.updated_at)
+        return (updated.utcoffset() is not None and updated.isoformat() == cfg.updated_at
+                and updated <= datetime.now(timezone.utc))
+    except (ValueError, OverflowError):
+        return False
+
+
+def _load_checked_config_unlocked(
+    cfg_path: Path, expected: dict[str, Any] | None = None, *, strict_live: bool = False,
+) -> UserRuntimeConfig:
+    # 条件写入不能把解析失败或模式缺失当成首次启动的模拟盘默认值。
+    try:
+        raw = read_strict_settings_json(cfg_path)
+    except FileNotFoundError:
+        raw = UserRuntimeConfig().to_dict()
+    except (OSError, ValueError, RecursionError):
+        raise RuntimeConfigConflict() from None
+    if not isinstance(raw, dict):
+        raise RuntimeConfigConflict()
+    current = UserRuntimeConfig.from_dict(raw)
+    if strict_live and not verified_execution_fields(raw, current):
+        raise RuntimeConfigConflict()
+    if expected is None:
+        # 两个预测开关必须是明确的布尔值。允许旧的双开状态通过关闭其中一项修复。
+        if not all(isinstance(raw.get(key), bool) for key in ("prediction_auto_enabled", "prediction_live_enabled")):
+            raise RuntimeConfigConflict()
+        for key, value in current.to_dict().items():
+            if key.startswith("prediction_") and key in raw:
+                if isinstance(value, bool) != isinstance(raw[key], bool) or raw[key] != value:
+                    raise RuntimeConfigConflict()
+        return current
+    if raw.get("market_track", current.market_track) != current.market_track or any(
+        raw.get(key) != value or isinstance(raw.get(key), bool) != isinstance(value, bool)
+        for key, value in expected.items()
+    ):
+        raise RuntimeConfigConflict()
+    if raw.get("live_auto_trade_enabled", False) is not False or raw.get("prediction_live_enabled", False) is not False:
+        raise RuntimeConfigConflict()
+    if any(getattr(current, key, None) != value for key, value in expected.items()):
+        raise RuntimeConfigConflict()
+    return current
 
 
 def update_runtime_config_atomic(
     mutator: Callable[[UserRuntimeConfig], Any],
     path: Path | str | None = None,
+    *,
+    expected: dict[str, Any] | None = None,
+    strict_prediction: bool = False,
+    strict_live: bool = False,
+    commit_guard: Callable[[], None] | None = None,
 ) -> UserRuntimeConfig:
     """在统一文件锁保护下原子执行“读取 -> mutator 修改 -> 校验落盘”，防止并发写丢失更新。"""
     cfg_path = Path(path or DEFAULT_RUNTIME_CONFIG_PATH)
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = _runtime_config_lock_path(cfg_path)
     with FileLock(lock_path):
-        current = _load_runtime_config_unlocked(cfg_path)
+        original = cfg_path.read_bytes() if commit_guard and cfg_path.is_file() else None
+        if expected is not None or strict_prediction or strict_live:
+            current = _load_checked_config_unlocked(cfg_path, expected, strict_live=strict_live)
+        else:
+            current = _load_runtime_config_unlocked(cfg_path)
         prev_mode = current.strategy_mode
+        previous = current.to_dict() if commit_guard else None
         mutated = mutator(current)
         if isinstance(mutated, UserRuntimeConfig):
             candidate = mutated
@@ -1063,7 +1191,22 @@ def update_runtime_config_atomic(
             candidate = UserRuntimeConfig.from_dict(merged)
         else:
             candidate = current
-        return _save_runtime_config_unlocked(candidate, cfg_path, prev_strategy_mode=prev_mode)
+        def confirm():
+            commit_guard()
+            if (cfg_path.read_bytes() if cfg_path.is_file() else None) != original:
+                raise RuntimeConfigConflict()
+
+        saved = _save_runtime_config_unlocked(
+            candidate, cfg_path, prev_strategy_mode=prev_mode, commit_guard=confirm if commit_guard else None,
+        )
+        if commit_guard and previous is not None:
+            # 急停文件独立于配置锁。写入期间状态变化时，在释放配置锁前撤回本次授权。
+            try:
+                commit_guard()
+            except Exception:
+                _save_runtime_config_unlocked(UserRuntimeConfig.from_dict(previous), cfg_path)
+                raise
+        return saved
 
 
 def build_alpha_params(

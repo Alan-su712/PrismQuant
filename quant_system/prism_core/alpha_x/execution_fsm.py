@@ -7,10 +7,11 @@ import math
 import os
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from quant_system.calendar import is_regular_session
 from quant_system.crypto_derivs.futures_risk_guard import (
@@ -23,6 +24,7 @@ from quant_system.crypto_derivs.futures_risk_guard import (
 )
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import crypto_alpha_state_path, crypto_attribution_path
+from quant_system.prism_core.alpha_x import meta_carry_paper
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal
 
 # re-exports restored after lint autofix
@@ -194,10 +196,12 @@ def load_alpha_x_state(
 
 def build_attribution_report(state: dict[str, Any]) -> dict[str, Any]:
     """根据已平仓成交构建 MFE/MAE、分体制胜率与费率占比归因诊断（供 3 天模拟期调优）。"""
-    closed = list(state.get("closed_trades") or [])
+    all_closed = state.get("closed_trades") or []
+    meta_paper = state.get("strategy_mode") == "meta_carry_4h" and state.get("execution_mode") == "paper"
+    closed = [tr for tr in all_closed if not meta_paper or tr.get("funding_complete") is True]
     n = len(closed)
     init_cap = max(1.0, float(state.get("initial_capital_usd") or 10_000.0))
-    cur_eq = float(state.get("equity_usd") or init_cap)
+    cur_eq = float(state["equity_usd"]) if state.get("equity_usd") is not None else init_cap
     ret_pct = (cur_eq - init_cap) / init_cap * 100.0
     fees = float(state.get("fees_paid_usd") or 0.0)
 
@@ -263,7 +267,8 @@ def build_attribution_report(state: dict[str, Any]) -> dict[str, Any]:
         "current_drawdown_pct": round(float(state.get("current_drawdown_pct") or 0.0), 2),
         "max_drawdown_pct": round(float(state.get("max_drawdown_pct") or 0.0), 2),
         "realized_pnl_usd": round(float(state.get("realized_pnl_usd") or 0.0), 2),
-        "closed_trades_count": n,
+        "closed_trades_count": len(all_closed),
+        "unverified_trades_count": len(all_closed) - n,
         "win_rate_pct": round(win_rate, 1),
         "payoff_ratio": round(payoff_ratio, 2),
         "profit_factor": round(min(99.0, profit_factor), 2) if profit_factor != float("inf") else 99.0,
@@ -333,6 +338,25 @@ class ConvexityExecutionFSM:
             risk_profile=risk_profile,
         )
 
+        self._paper_scope: dict[str, str] = {}
+
+    def bind_paper_scope(self, strategy_mode: str) -> None:
+        """仅全新或同来源的合约模拟状态可计证。旧仓位不追认。"""
+        expected = dict(market="usdm_futures", venue=self.venue_id, strategy_mode=strategy_mode)
+        scope = self.state.get("paper_scope")
+        if not self.state_path.exists() or (
+            not self.state.get("positions") and not self.state.get("closed_trades")
+            and not self.state.get("cycles_run") and not scope
+        ):
+            scope = {**expected, "paper_id": uuid.uuid4().hex}
+            self.state["paper_scope"] = scope
+        if (self.state.get("venue") == self.venue_id and isinstance(scope, dict)
+                and all(scope.get(k) == v for k, v in expected.items())):
+            self._paper_scope = dict(scope)
+            self.state.update(strategy_mode=strategy_mode, execution_mode="paper")
+        elif scope:
+            self.state["paper_scope"] = {}
+
     def set_capital_cap(self, cap_usd: float | None) -> None:
         """动态更新实盘仓位定容有效本金上限（例如 min(真实账户权益, 实盘本金锁)）。"""
         self.capital_cap_usd = max(0.0, float(cap_usd)) if cap_usd is not None else None
@@ -377,6 +401,27 @@ class ConvexityExecutionFSM:
         atomic_write_json(self.state_path, self.state)
         atomic_write_json(self.attribution_path, build_attribution_report(self.state))
 
+    def _meta_paper(self) -> bool:
+        return self.state.get("strategy_mode") == "meta_carry_4h" and self.state.get("execution_mode") == "paper"
+
+    def _book_value(self, value: float) -> float:
+        # 现金与费用共用一笔四位金额。重算定容不能拿未舍入数与已入账数反复相减。
+        return round(value, 4) if self._meta_paper() else value
+
+    def _stale_tick(self, now: datetime) -> bool:
+        # 首拍不能用加载账本的系统时间作基准。同一时刻仍可独立开仓、止损及补齐费率。
+        last = self.state.get("last_position_update_utc")
+        return bool(self._meta_paper() and last and now < datetime.fromisoformat(last))
+
+    @staticmethod
+    def _mark_position(pos: dict, px: float) -> None:
+        qty = float(pos["quantity"])
+        upnl = (px - float(pos["entry_price"])) * qty * (1 if str(pos["side"]).upper() == "LONG" else -1)
+        pos["mark_price"] = round(px, 6)
+        pos["notional_usd"] = round(qty * px, 2)
+        pos["unrealized_pnl_usd"] = round(upnl, 4)
+        pos["roe_pct"] = round(upnl / max(1e-6, float(pos["isolated_margin_usd"])) * 100.0, 2)
+
     def try_open_from_signal(
         self,
         sig: AlphaXSignal,
@@ -391,6 +436,7 @@ class ConvexityExecutionFSM:
         max_slots_override: int | None = None,
         maker_entry: bool | None = None,
         funding_interval_sec: int = 28_800,
+        mark_price: float | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         """校验 7 道风控与 MIN_NOTIONAL，采用 Maker 限价省费开仓。"""
@@ -398,6 +444,10 @@ class ConvexityExecutionFSM:
             return {"ok": False, "reason": "信号为观望"}
         self._recompute()
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        if self._stale_tick(ref_now):
+            return {"ok": False, "reason": "开仓时刻早于已处理的持仓时刻"}
+        if mark_price is not None and (type(mark_price) not in (int, float) or not math.isfinite(mark_price) or mark_price <= 0):
+            return {"ok": False, "reason": "无法核实开仓标记价"}
         now_ts = ref_now.timestamp()
 
         # 1) 实时当前回撤三段式分级保护 + 冷静期后空仓低倍爬坑试探（打破 0 持仓永久死锁）
@@ -468,13 +518,18 @@ class ConvexityExecutionFSM:
                 }
         dd_risk_mult = 0.25 if recovery_probe else (0.50 if cur_dd >= min(8.0, self.max_dd_stop_pct * 0.6) else 1.0)
 
-        # 2) 同币种硬止损 45 分钟防反手冷却保护（杜绝多空连挨两记重锤）
+        # 2) 同币种硬止损后，按该笔止损记录的截止时间等待。
         cd_map = self.state.setdefault("symbol_stop_cooldowns", {})
         if isinstance(cd_map, dict):
-            expired_syms = [k for k, v in cd_map.items() if float(v or 0.0) <= now_ts]
+            if self._meta_paper():
+                expired_syms = [k for k in cd_map if meta_carry_paper.stop_wait_over(self.state, k, ref_now)]
+                cooling = sig.symbol in cd_map and sig.symbol not in expired_syms
+            else:
+                expired_syms = [k for k, v in cd_map.items() if float(v or 0.0) <= now_ts]
+                cooling = float(cd_map.get(sig.symbol) or 0.0) > now_ts
             for k in expired_syms:
                 cd_map.pop(k, None)
-            if float(cd_map.get(sig.symbol) or 0.0) > now_ts:
+            if cooling:
                 return {"ok": False, "reason": f"{sig.symbol} 刚触发硬止损冷却保护中，防反手连打"}
 
         eff_eq = min(raw_eq, self.capital_cap_usd) if self.capital_cap_usd is not None else raw_eq
@@ -621,8 +676,8 @@ class ConvexityExecutionFSM:
             }
 
         iso_margin = notional / eff_lev
-        fee_usd = notional * fee_rate_in
-        ts = ref_now.isoformat(timespec="seconds")
+        fee_usd = self._book_value(notional * fee_rate_in)
+        ts = ref_now.isoformat()
 
         self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) - fee_usd), 4)
         self.state["realized_pnl_usd"] = round(float(self.state.get("realized_pnl_usd") or 0.0) - fee_usd, 4)
@@ -663,6 +718,13 @@ class ConvexityExecutionFSM:
             "entry_fee_mode": "MAKER" if use_maker_in else "TAKER",
             "rationale": sig.rationale,
         }
+        if self._paper_scope:
+            positions[sig.symbol].update(paper_scope=self._paper_scope, trade_id=uuid.uuid4().hex)
+        if self._meta_paper():
+            positions[sig.symbol]["funding_net_usd"] = 0.0
+            if mark_price is not None:
+                self._mark_position(positions[sig.symbol], mark_price)
+            self._recompute()
         self.state["updated_utc"] = ts
         self._append_curve(ts, force_append=True)
         self.save()
@@ -682,6 +744,8 @@ class ConvexityExecutionFSM:
         pos = positions.get(symbol)
         if not isinstance(pos, dict):
             return {"ok": False, "reason": f"{symbol} 不在 FSM 持仓中，无法对齐风控参数"}
+        if self._meta_paper() and (pos.get("partial_tp_taken") or pos.get("pyramided")):
+            return {"ok": False, "reason": "已有分批成交，不能重新定容原始开仓"}
 
         eff_lev = int(effective_leverage)
         if eff_lev < 1 or eff_lev > HARD_MAX_LEVERAGE:
@@ -761,7 +825,7 @@ class ConvexityExecutionFSM:
                 "reason": f"{symbol} 对齐至 {eff_lev}x 后强平距 ({liq_dist_pct:.2f}%) 不足止损距 ({stop_dist_pct:.2f}%) 的 2.2 倍",
             }
 
-        new_fee = notional * fee_rate_in
+        new_fee = self._book_value(notional * fee_rate_in)
         fee_delta = new_fee - old_fee
         self.state["wallet_balance_usd"] = round(max(0.0, wallet - fee_delta), 4)
         self.state["realized_pnl_usd"] = round(float(self.state.get("realized_pnl_usd") or 0.0) - fee_delta, 4)
@@ -774,7 +838,11 @@ class ConvexityExecutionFSM:
         pos["isolated_margin_usd"] = round(new_margin, 4)
         pos["liquidation_price"] = round(liq_px, 6)
         pos["entry_fee_usd"] = round(new_fee, 4)
+        if self._meta_paper():
+            self._mark_position(pos, pos["mark_price"])
         self._recompute()
+        if self._meta_paper():
+            self._append_curve(self.state.get("last_position_update_utc") or pos["opened_utc"], force_append=True)
         self.save()
         return {"ok": True, "position": pos, "old_margin_usd": old_margin}
 
@@ -785,22 +853,49 @@ class ConvexityExecutionFSM:
         *,
         funding_rates_pct: dict[str, float] | None = None,
         funding_intervals_sec: dict[str, int] | None = None,
+        funding_settlement: Callable[[str, int, int], tuple[float, float] | None] | None = None,
+        mark_times_ms: dict[str, float] | None = None,
         now: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """状态机演进：按真实周期(1h/4h/8h)资金费结算 -> 强平 -> 服务端止损 -> 1.2R 提保本 -> 2.2R 减仓 40% + ATR 追踪。"""
         ref_now = now or datetime.now(timezone.utc)
-        ts = ref_now.astimezone(timezone.utc).isoformat(timespec="seconds")
+        ts = ref_now.astimezone(timezone.utc).isoformat()
+        if self._stale_tick(ref_now):
+            return []
         now_epoch = int(ref_now.timestamp())
         events: list[dict[str, Any]] = []
         positions = self.state.get("positions") or {}
+        if self._meta_paper() and funding_settlement and self.state.get("closed_funding_pending"):
+            for row in self.state["closed_trades"]:
+                if row.get("pending_funding"):
+                    meta_carry_paper.settle(self.state, row, ref_now, funding_settlement, events)
+            self.state["closed_funding_pending"] = any(t.get("pending_funding") for t in self.state["closed_trades"])
 
         for sym in list(positions.keys()):
             pos = positions[sym]
             if isinstance(pos, dict) and bool(pos.get("pending_reconcile")):
                 continue
-            px = float(marks.get(sym) or pos.get("mark_price") or 0.0)
+            if pos.get("opened_utc"):
+                try:
+                    opened = datetime.fromisoformat(pos["opened_utc"].replace("Z", "+00:00"))
+                    if opened.tzinfo is None or opened > ref_now:
+                        continue
+                except (ValueError, TypeError, AttributeError):
+                    continue
+            raw_mark = marks.get(sym)
+            if self.state.get("strategy_mode") == "meta_carry_4h" and (
+                type(raw_mark) not in (int, float) or not math.isfinite(raw_mark) or raw_mark <= 0
+            ):
+                # 同刻成交复查只带新成交的标的，不能用其余持仓的旧价触发退出或结算。
+                continue
+            px = float(raw_mark or pos.get("mark_price") or 0.0)
             if px <= 0.0:
                 continue
+            if self._meta_paper():
+                stamp = (mark_times_ms or {}).get(sym, ref_now.timestamp() * 1000)
+                if type(stamp) not in (int, float) or not pos.get("last_priced_ms", 0) <= stamp <= ref_now.timestamp() * 1000:
+                    continue
+                pos["last_priced_ms"] = stamp
             side = str(pos["side"]).upper()
 
             # 0) 永续合约按各标的真实结算周期 (1h/2h/4h/8h，默认 8h) 幂等资金费率结算
@@ -821,7 +916,21 @@ class ConvexityExecutionFSM:
                     prev_slot = anchor_ts // iv_sec
                     pos["funding_interval_sec"] = iv_sec
                     pos["last_funding_slot"] = prev_slot
-                if cur_funding_slot > int(prev_slot):
+                if self._meta_paper():
+                    if cur_funding_slot > int(prev_slot):
+                        due = pos.setdefault("pending_funding", [])
+                        if isinstance(due, dict):
+                            due = pos["pending_funding"] = [due]
+                        for slot in range(int(prev_slot) + 1, cur_funding_slot + 1):
+                            if not due or slot * iv_sec > due[-1]["ts"]:
+                                due.append(dict(ts=slot * iv_sec, quantity=pos["quantity"],
+                                                notional=pos["quantity"] * px, interval=iv_sec))
+                        pos.update(funding_interval_sec=iv_sec, last_funding_slot=cur_funding_slot,
+                                   last_funding_ts=cur_funding_slot * iv_sec)
+                    if pos.get("pending_funding"):
+                        meta_carry_paper.settle(self.state, pos, ref_now, funding_settlement, events,
+                                                rate=(funding_rates_pct or {}).get(sym))
+                elif cur_funding_slot > int(prev_slot):
                     if funding_rates_pct and sym in funding_rates_pct:
                         max_slots = max(3, min(12, int(28_800 // iv_sec) * 3))
                         slots_passed = min(max_slots, cur_funding_slot - int(prev_slot))
@@ -1048,13 +1157,15 @@ class ConvexityExecutionFSM:
                 if 0.0 < close_qty < old_qty:
                     raw_pnl = ((px - entry) * close_qty) if side == "LONG" else ((entry - px) * close_qty)
                     # 市价部分减仓按真实 Taker 吃单费率记账（不再低估为 Maker 费率）
-                    fee = close_qty * px * TAKER_FEE_RATE
-                    net = raw_pnl - fee
+                    fee = self._book_value(close_qty * px * TAKER_FEE_RATE)
+                    net = self._book_value(raw_pnl - fee)
                     self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)
                     self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)
                     self.state["fees_paid_usd"] = round(float(self.state["fees_paid_usd"]) + fee, 4)
                     pos["partial_realized_pnl_usd"] = round(float(pos.get("partial_realized_pnl_usd") or 0.0) + net, 4)
                     pos["partial_fees_usd"] = round(float(pos.get("partial_fees_usd") or 0.0) + fee, 4)
+                    if self._meta_paper():
+                        pos["partial_exit_notional_usd"] = close_qty * px
                     new_qty = round(old_qty - close_qty, 6)
                     rem_ratio = new_qty / max(1e-12, old_qty)
                     pos["quantity"] = new_qty
@@ -1085,13 +1196,7 @@ class ConvexityExecutionFSM:
                     if cand < float(pos["server_stop_price"]):
                         pos["server_stop_price"] = cand
 
-            qty = float(pos["quantity"])
-            upnl = ((px - entry) * qty) if side == "LONG" else ((entry - px) * qty)
-            iso_m = max(1e-6, float(pos["isolated_margin_usd"]))
-            pos["mark_price"] = round(px, 6)
-            pos["notional_usd"] = round(qty * px, 2)
-            pos["unrealized_pnl_usd"] = round(upnl, 4)
-            pos["roe_pct"] = round(upnl / iso_m * 100.0, 2)
+            self._mark_position(pos, px)
 
         self.state["updated_utc"] = ts
         self._recompute()
@@ -1121,8 +1226,8 @@ class ConvexityExecutionFSM:
         raw_pnl = ((exit_price - entry) * qty) if side == "LONG" else ((entry - exit_price) * qty)
         # 主动触发的全仓平仓（止损/强平/目标止盈/超时换仓）统一按保守 Taker 费率计费，不低估摩擦
         fee_rate = MAKER_FEE_RATE if (not liquidated and "MAKER" in reason.upper()) else TAKER_FEE_RATE
-        fee = qty * exit_price * fee_rate
-        net = -iso_m if liquidated else (raw_pnl - fee)
+        fee = self._book_value(qty * exit_price * fee_rate)
+        net = -iso_m if liquidated else self._book_value(raw_pnl - fee)
 
         self.state["wallet_balance_usd"] = round(max(0.0, float(self.state["wallet_balance_usd"]) + net), 4)
         self.state["realized_pnl_usd"] = round(float(self.state["realized_pnl_usd"]) + net, 4)
@@ -1136,12 +1241,15 @@ class ConvexityExecutionFSM:
                 close_dt = datetime.now(timezone.utc)
             cd_map = self.state.setdefault("symbol_stop_cooldowns", {})
             if isinstance(cd_map, dict):
-                cd_map[symbol] = round(close_dt.timestamp() + self.stop_cooldown_seconds, 2)
+                # 四小时模拟盘的决定可能落在分钟末的最后一毫秒。
+                cd_map[symbol] = round(close_dt.timestamp() + self.stop_cooldown_seconds, 6 if self._meta_paper() else 2)
 
         partial_pnl = float(pos.get("partial_realized_pnl_usd") or 0.0)
         partial_fee = float(pos.get("partial_fees_usd") or 0.0)
         entry_fee = float(pos.get("entry_fee_usd") or 0.0)
-        total_trade_pnl = round(partial_pnl + net - entry_fee, 4)
+        # 资金费已按期入钱包。这里只计入整笔归因，禁止再次扣款。
+        funding = float(pos.get("funding_net_usd") or 0.0) if self._meta_paper() else 0.0
+        total_trade_pnl = round(partial_pnl + net - entry_fee + funding, 4)
         total_trade_fee = round(entry_fee + partial_fee + fee, 4)
         entry_notional = abs(qty * entry)
         exit_notional = abs(qty * exit_price)
@@ -1178,6 +1286,25 @@ class ConvexityExecutionFSM:
             "reason": reason,
             "closed_utc": ts,
         }
+        if self._meta_paper():
+            complete = "funding_net_usd" in pos and not pos.get("pending_funding") and not pos.get("funding_incomplete")
+            rec.update(funding_complete=complete, funding_net_usd=funding if complete else None)
+            if pos.get("pending_funding"):
+                self.state["closed_funding_pending"] = True
+                rec.update(pending_funding=pos["pending_funding"], funding_recorded_usd=pos.get("funding_net_usd"),
+                           funding_incomplete=bool(pos.get("funding_incomplete")))
+            if pos.get("partial_tp_taken") and "partial_exit_notional_usd" in pos:
+                initial = float(pos["initial_quantity"]) + float(pos.get("pyramid_add_qty", 0.0))
+                rec.update(initial_quantity=initial, notional_usd=round(initial * entry, 4),
+                           exit_notional_usd=round(exit_notional + pos["partial_exit_notional_usd"], 4),
+                           partial_exit_notional_usd=round(pos["partial_exit_notional_usd"], 4))
+            if reason.startswith("META_CARRY_"):
+                self._recompute()
+                self._append_curve(ts, force_append=True)
+        if self._paper_scope and pos.get("paper_scope") == self._paper_scope:
+            rec.update(trade_id=pos["trade_id"], opened_utc=pos["opened_utc"])
+            if rec.get("funding_complete", True):
+                rec["paper_scope"] = self._paper_scope
         self.state.setdefault("closed_trades", []).append(rec)
         self.state["closed_trades"] = self.state["closed_trades"][-300:]
         return {"event": "CLOSED", "status": "CLOSED", **rec}
@@ -1185,6 +1312,21 @@ class ConvexityExecutionFSM:
     def _append_curve(self, ts: str, *, force_append: bool = False) -> None:
         curve = self.state.setdefault("equity_curve", [])
         eq_val = round(float(self.state.get("equity_usd") or 0.0), 4)
+        if self._meta_paper():
+            # 单日回撤跨零点重置。昨收至今首笔的跳空仍计入今天，历史总回撤另行保留。
+            today = datetime.fromisoformat(ts).astimezone(timezone.utc).date().isoformat()
+            day = self.state.get("meta_carry_day")
+            if not day or day["date"] != today:
+                prior = day["last"] if day else max(self.state["initial_capital_usd"], self.state["peak_equity_usd"])
+                day = self.state["meta_carry_day"] = {"date": today, "peak": prior, "max_loss": 0.0}
+            day["last"] = eq_val
+            day["peak"] = max(day["peak"], eq_val)
+            if day["peak"] > 0:
+                day["max_loss"] = max(day["max_loss"], (day["peak"] - eq_val) / day["peak"])
+            self.state["last_position_update_utc"] = ts
+            if curve and curve[-1]["t"] == ts:
+                curve[-1]["equity"] = eq_val
+                return
         if curve and not force_append:
             last = curve[-1]
             if isinstance(last, dict) and last.get("t"):

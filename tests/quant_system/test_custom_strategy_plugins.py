@@ -118,6 +118,11 @@ def test_custom_strategy_http_api_roundtrip(tmp_path: Path):
         assert st == 200 and tpl_res["ok"] is True
         tpl_code = tpl_res["code"]
 
+        status, checked = _post("/api/strategies/custom/check", {"filename": "Sample.py", "code": tpl_code})
+        assert status == 200 and checked["ok"] and checked["file"] == "sample.py"
+        assert all(item["status"] == "passed" for item in checked["checks"])
+        assert not list(tmp_path.rglob("sample.py"))
+
         # 拒绝恶意代码（并验证返回 6 关结构化安检报告）
         st_bad, bad_res = _post("/api/strategies/custom/upload", {"filename": "evil.py", "code": "import os\ndef compute_target_weights(b, h): return {}"})
         assert st_bad == 400 and bad_res["ok"] is False

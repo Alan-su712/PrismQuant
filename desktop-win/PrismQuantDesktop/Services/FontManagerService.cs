@@ -5,6 +5,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Microsoft.Win32;
+using SkiaSharp;
 using PrismQuantDesktop.Controls;
 
 namespace PrismQuantDesktop.Services;
@@ -18,8 +19,28 @@ public static class FontManagerService
     private const string DesktopPrefRegPath = @"Software\PrismQuant\Desktop";
     private const string ConfigFileName = "desktop_font.json";
 
+    internal static string Credits(string preset) => preset switch
+    {
+        "yahei_ui" => "Microsoft YaHei UI © Microsoft",
+        "yahei" => "Microsoft YaHei © Microsoft",
+        "win11_default" => "Segoe UI © Microsoft",
+        "noto_sc" => "Noto Sans SC © Adobe / Google (OFL 1.1)",
+        _ => "MiSans © Xiaomi",
+    };
+
+    internal static readonly (string Label, string Tag)[] Presets =
+        [("MiSans", "misans"), ("微软雅黑 UI", "yahei_ui"), ("微软雅黑标准", "yahei"), ("思源黑体", "noto_sc"), ("Win11 默认", "win11_default")];
+
     public static string CurrentFontPreset { get; private set; } = "misans";
     public static string CurrentRenderMode { get; private set; } = "smooth";
+
+    // 等宽数字缺少汉字时，先用当前界面字体，避免直接落到系统的中文字体。
+    private static readonly FontFallback Chinese = new()
+    {
+        FontFamily = new FontFamily(ExternalFontCollection.FamilyUri),
+        UnicodeRange = UnicodeRange.Parse("U+2E80-9FFF, U+F900-FAFF, U+FF00-FFEF"),
+    };
+    public static FontManagerOptions Options { get; } = new() { FontFallbacks = [Chinese] };
 
     public static string FontsDir => Path.Combine(AppContext.BaseDirectory, "Assets", "Fonts");
 
@@ -114,9 +135,19 @@ public static class FontManagerService
         if (persist) SavePrefs();
 
         var avFont = ResolveAvaloniaFontFamily(CurrentFontPreset);
+        string family = CurrentFontPreset == "misans" && HasBundledMiSans
+            ? ExternalFontCollection.FamilyUri
+            : CurrentFontPreset switch
+            {
+                "yahei" => "Microsoft YaHei",
+                "noto_sc" => "Noto Sans SC",
+                _ => "Microsoft YaHei UI",
+            };
+        Chinese.FontFamily = new FontFamily(family);
         if (Application.Current != null)
         {
             Application.Current.Resources["FontUi"] = avFont;
+            Application.Current.Resources["FontMono"] = new FontFamily($"Cascadia Mono, Consolas, {family}, Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic");
             Application.Current.Resources["ContentControlThemeFontFamily"] = avFont;
             if (Application.Current.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
             {
@@ -133,28 +164,35 @@ public static class FontManagerService
 
         string? regFile = null;
         string? boldFile = null;
-        string familyName = CurrentFontPreset switch
-        {
-            "misans" => "MiSans",
-            "yahei" => "Microsoft YaHei",
-            "noto_sc" => "Noto Sans SC",
-            _ => "Microsoft YaHei UI",
-        };
+        string familyName = family == ExternalFontCollection.FamilyUri ? "MiSans" : family;
         if (CurrentFontPreset == "misans" && HasBundledMiSans)
         {
             regFile = Path.Combine(FontsDir, "MiSans-Regular.ttf");
             string semi = Path.Combine(FontsDir, "MiSans-Semibold.ttf");
             boldFile = File.Exists(semi) ? semi : regFile;
         }
-        SkiaMarketGrid.SetGlobalFont(familyName, regFile, boldFile, CurrentRenderMode);
-        KlineChartControl.SetGlobalFont(familyName, regFile, boldFile);
-        LineChartControl.SetGlobalFont(familyName, regFile, boldFile);
-        SkiaMarketHeatmap.SetGlobalFont(familyName, regFile, boldFile);
-        SkiaMetricBars.SetGlobalFont(familyName, regFile, boldFile);
-        SkiaDonutGauge.SetGlobalFont(familyName, regFile, boldFile);
-        SkiaMatrixHeatmap.SetGlobalFont(familyName, regFile, boldFile);
-        SkiaHistogramChart.SetGlobalFont(familyName, regFile, boldFile);
-        SkiaRadarChart.SetGlobalFont(familyName, regFile, boldFile);
+        // 每档字重只打开一次，图表与行情表共享同一原生字体，切换时让在途绘制自然结束。
+        SKTypeface? Face(string? file, SKFontStyleWeight weight)
+        {
+            try
+            {
+                if (file != null && SKTypeface.FromFile(file) is { } face) return face;
+            }
+            catch (IOException) { }
+            return SKTypeface.FromFamilyName(familyName, weight, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+        }
+
+        var regular = Face(regFile, SKFontStyleWeight.Normal);
+        var bold = boldFile != null && boldFile == regFile ? regular : Face(boldFile, SKFontStyleWeight.SemiBold);
+        SkiaMarketGrid.SetGlobalFont(regular, bold, CurrentRenderMode);
+        KlineChartControl.SetGlobalFont(regular, bold);
+        LineChartControl.SetGlobalFont(regular, bold);
+        SkiaMarketHeatmap.SetGlobalFont(regular, bold);
+        SkiaMetricBars.SetGlobalFont(regular, bold);
+        SkiaDonutGauge.SetGlobalFont(regular, bold);
+        SkiaMatrixHeatmap.SetGlobalFont(regular, bold);
+        SkiaHistogramChart.SetGlobalFont(regular, bold);
+        SkiaRadarChart.SetGlobalFont(regular, bold);
         return ResolveCssFontFamily(CurrentFontPreset);
     }
 }

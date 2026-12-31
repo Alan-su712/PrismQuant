@@ -9,18 +9,22 @@
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import math
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from quant_system.io_utils import FileLock, atomic_write_json
 from quant_system.paths import RUNTIME
 from quant_system.research_os.autopsy_synthesizer import (
     AutopsyGraveyard,
+    _long_short_path,
     canonical_ast_hash,
     diagnose_factor_autopsy,
 )
@@ -31,6 +35,7 @@ from quant_system.research_os.factor_lab import (
     compute_distribution_audit,
     evaluate_factor_expression,
 )
+from quant_system.research_os.hmm_regime import _bars_per_year
 from quant_system.research_os.orderflow_features import _rankdata, extract_microstructure_features
 from quant_system.research_os.panel_alpha_algebra import (
     CRYPTO_FORBIDDEN_FIELD_NAMES,
@@ -318,7 +323,8 @@ def _compact_autopsy_report(factor_id: str, rep: Mapping[str, Any]) -> dict[str,
         "cause": str(rep.get("cause") or "TRUE_NULL_NOISE"),
         "gross_ic_mean": float(rep.get("gross_ic_mean", 0.0)),
         "gross_hac_t": float(rep.get("gross_hac_t", 0.0)),
-        "net_sharpe_is": float(rep.get("net_sharpe_is", 0.0)),
+        "net_sharpe_is": rep.get("net_sharpe_is"),
+        "unpriced_positions": int(rep.get("unpriced_positions", 0)),
         "ar1": float(rep.get("ar1", 0.0)),
         "sign_consistency": float(rep.get("sign_consistency", 0.0)),
         "cvar_5_std_ratio": float(rep.get("cvar_5_std_ratio", 0.0)),
@@ -412,27 +418,31 @@ class AsymmetricFactorScheduler:
         }
 
     def _load_ledger(self) -> dict[str, Any]:
+        self._loaded = None
         if not self.ledger_path.exists():
             return self._default_ledger()
         try:
-            raw = json.loads(self.ledger_path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
+            self._loaded = self.ledger_path.read_bytes()
+            raw = json.loads(self._loaded)
+            if isinstance(raw, dict) and "generation" in raw and isinstance(raw.get("pool"), dict):
                 base = self._default_ledger()
                 base.update(raw)
                 # 兼容旧账本缺失 ast_graveyard / effective_trials / last_autopsy_reports 字段
                 base["ast_graveyard"] = AutopsyGraveyard.from_dict(
                     base.get("ast_graveyard") if isinstance(base.get("ast_graveyard"), Mapping) else None
                 ).to_dict()
-                cum_t = int(base.get("cumulative_trials") or 0)
-                base["cumulative_trials"] = max(0, cum_t)
-                eff_t = float(base.get("effective_trials") or cum_t)
-                base["effective_trials"] = round(max(0.0, eff_t), 4)
+                cum_t = base["cumulative_trials"]
+                eff_t = raw.get("effective_trials", cum_t)
+                if (any(type(n) is not int or n < 0 for n in (base["generation"], cum_t))
+                        or type(eff_t) not in (int, float) or not 0 <= eff_t < math.inf):
+                    raise ValueError("因子账本计数无效")
+                base["effective_trials"] = round(float(eff_t or cum_t), 4)
                 if not isinstance(base.get("last_autopsy_reports"), list):
                     base["last_autopsy_reports"] = []
                 return base
-        except Exception:
-            pass
-        return self._default_ledger()
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("因子账本损坏，禁止覆盖或从零计数") from exc
+        raise ValueError("因子账本结构无效，禁止覆盖或从零计数")
 
     def get_graveyard(self) -> AutopsyGraveyard:
         with self._lock:
@@ -440,14 +450,29 @@ class AsymmetricFactorScheduler:
                 self._state.get("ast_graveyard") if isinstance(self._state.get("ast_graveyard"), Mapping) else None
             )
 
-    def _save_ledger(self) -> None:
-        try:
-            self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.ledger_path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(self.ledger_path)
-        except Exception:
-            pass
+    def _save_ledger(self, *, commit_guard: Callable[[], None] | None = None) -> None:
+        self.ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(self.ledger_path.with_suffix(".lock")):
+            try:
+                current = self.ledger_path.read_bytes() if self.ledger_path.exists() else None
+                if current != self._loaded:
+                    raise RuntimeError("因子账本已变化，请重新读取后再评估")
+                atomic_write_json(self.ledger_path, self._state, before_replace=commit_guard)
+                self._loaded = self.ledger_path.read_bytes()
+            except Exception:
+                self._state = self._load_ledger()
+                raise
+
+    def check_history(self, end: int, market: str, interval: str) -> None:
+        """在构造模型提示或读取上一代候选之前验证可用范围。"""
+        with self._lock:
+            meta = self._state["last_data_meta"]
+            if not self._state["generation"]:
+                return
+            if meta.get("market") != market or meta.get("interval") != interval:
+                raise ValueError("不同市场、周期或来源不明的因子记忆不能混用")
+            if not end or end < int(meta["last_is_ts"]):
+                raise ValueError("训练时间倒退，禁止继承未来代")
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -501,6 +526,8 @@ class AsymmetricFactorScheduler:
                     pool[fid]["reason_cn"] = "人工一键封杀剔除（0% 算力与权重）"
                     pool[fid]["reason_en"] = "Manually pruned by operator (0% budget & weight)"
             elif act == "pin_elite":
+                if (pool.get(fid) or {}).get("unpriced_positions"):
+                    return 409, {"ok": False, "error": "该因子有持仓未能估值，请用完整样本复核"}
                 overrides[fid] = "elite"
                 if fid in pool:
                     pool[fid]["tier"] = "elite"
@@ -577,8 +604,53 @@ class AsymmetricFactorScheduler:
         max_autopsy_repairs: int = 2,
         training_only: bool = False,
         trial_budget: int | None = None,
+        persist_memory: bool = True,
+        charge_trials: Callable[[float], None] | None = None,
+        commit_guard: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """动态不公平调度 2.0（Bounded Dynamic）：2D 面板正交残差门 + AST 墓地 0 算力拦截 + 样本内法医尸检修复。"""
+        pending = 0.0
+
+        def count_trial(cost: float = 1.0) -> float:
+            nonlocal pending
+            if commit_guard is not None:
+                commit_guard()
+            pending += cost
+            return pending
+
+        def settle_trials() -> float:
+            # 总账回调可能已经落盘才报错，不能在清理时再扣一次。
+            nonlocal pending
+            spent, pending = pending, 0.0
+            if charge_trials is not None:
+                charge_trials(spent)
+            return spent
+
+        try:
+            return self._evaluate_cycle(
+                anchor_bars, saved_factors=saved_factors, extra_candidate_blueprints=extra_candidate_blueprints,
+                forward_horizon=forward_horizon, interval=interval, allow_incubation=allow_incubation,
+                max_incubate=max_incubate, current_regime=current_regime, panel=panel, force_step=force_step,
+                discount_gamma=discount_gamma, market=market, regime_seq_is=regime_seq_is, fee_bps=fee_bps,
+                max_autopsy_repairs=max_autopsy_repairs, training_only=training_only, trial_budget=trial_budget,
+                persist_memory=persist_memory, count_trial=count_trial, settle_trials=settle_trials,
+                commit_guard=commit_guard,
+            )
+        finally:
+            # 评估中断时仅补记消耗。总账回调必须在因子锁外执行，失败的草稿不得继承。
+            if pending:
+                spent = settle_trials()
+                with self._lock:
+                    self._state["cumulative_trials"] += int(round(spent))
+                    self._state["effective_trials"] = round(self._state["effective_trials"] + spent, 4)
+                    self._save_ledger()
+
+    def _evaluate_cycle(
+        self, anchor_bars, *, saved_factors, extra_candidate_blueprints, forward_horizon, interval,
+        allow_incubation, max_incubate, current_regime, panel, force_step, discount_gamma, market,
+        regime_seq_is, fee_bps, max_autopsy_repairs, training_only, trial_budget, persist_memory,
+        count_trial, settle_trials, commit_guard,
+    ):
         n_total = len(anchor_bars)
         if n_total < 80:
             return {
@@ -599,6 +671,10 @@ class AsymmetricFactorScheduler:
         # 铁律 1：严格切分前 80% 样本内用于打分/淘汰/孵化，绝对禁止触碰最后 20% OOS 盲测集！
         split_idx = n_total if training_only else max(65, int(n_total * 0.80))
         is_bars = list(anchor_bars[:split_idx])
+        if training_only:
+            stamps = [_bar_ts(b) for b in is_bars]
+            if any(t is None for t in stamps) or any(a >= b for a, b in zip(stamps, stamps[1:])):
+                raise ValueError("训练时间轴缺失、乱序或重复")
         extracted_is = extract_microstructure_features(is_bars)
         fields_is = extracted_is["fields"]
         last_ts_now = _bar_last_ts(is_bars)
@@ -650,6 +726,8 @@ class AsymmetricFactorScheduler:
                 panel_2d_ready = False
 
         with self._lock:
+            self.check_history(last_ts_now, resolved_market, interval)
+            revision = self._loaded
             gen_prev = int(self._state.get("generation", 0))
             prev_pool: dict[str, dict[str, Any]] = dict(self._state.get("pool") or {})
             overrides: dict[str, str] = dict(self._state.get("manual_overrides") or {})
@@ -662,11 +740,23 @@ class AsymmetricFactorScheduler:
 
         # P0-3：数据增量门控（防止 24h 空转把同一段历史反复嚼烂、导致 UCB 过早僵化）
         prev_ts = int(prev_meta.get("last_is_ts") or 0)
+        inputs = [resolved_market, interval, is_bars, panel_is_all, reg_key, forward_horizon,
+                  saved_factors, extra_candidate_blueprints, overrides, allow_incubation, max_incubate,
+                  gamma, fee_bps, max_autopsy_repairs, list(regime_seq_is[:split_idx]) if regime_seq_is is not None else None]
+        signature = hashlib.sha256(json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if trial_budget is not None:
             if trial_budget < 0 or not training_only:
                 raise ValueError("限额必须非负且只能使用截断的训练数据")
             if gen_prev and last_ts_now <= prev_ts:
                 raise ValueError("跨代训练时间必须严格向前")
+        if not force_step and trial_budget is None and prev_meta.get("signature") == signature:
+            out = copy.deepcopy(self.get_snapshot())
+            out.update(round_trials_evaluated=0, autopsy_additional_trials_cost=0, newly_incubated=[],
+                       pruned_this_round=[], autopsy_repaired=[], elite_factors=out["last_dispatch"]["elite_factors"],
+                       graveyard_blocked_count=0, graveyard_blocked_formulas=[])
+            out["dynamic_telemetry"].update(data_delta_status="stale_window", round_trials_evaluated=0,
+                                             generation_advanced=False)
+            return out
         prev_len = int(prev_meta.get("is_len") or 0)
         prev_reg = str(prev_meta.get("regime") or "")
         bar_delta = abs(split_idx - prev_len)
@@ -834,7 +924,7 @@ class AsymmetricFactorScheduler:
                 continue
 
             # 实际进入评估：严格 1:1 实计入本轮试验预算
-            round_trials_evaluated += 1.0
+            round_trials_evaluated = count_trial()
 
             # 2A) 资产数 >= 3 时优先执行真 2D 面板因子求值
             f_mat_2d: np.ndarray | None = None
@@ -1139,6 +1229,14 @@ class AsymmetricFactorScheduler:
         elite_mats: list[np.ndarray] = []
         pruned_this_round: list[str] = []
         pre_autopsy_cache: dict[str, dict[str, Any]] = {}
+        periods = _bars_per_year(interval, resolved_market)
+
+        def unpriced_positions(mat: np.ndarray) -> int:
+            if panel_bundle is None or raw_1bar_ret_is is None:
+                return 0
+            end = max(0, len(mat) - max(1, int(forward_horizon)))
+            return _long_short_path(mat[:end], panel_bundle.tradable_mask[:end], raw_1bar_ret_is[:end])[2]
+
         reg_seq_pre_arr: np.ndarray | None = None
         if panel_bundle is not None and regime_seq_is is not None:
             t_p_pre = int(panel_bundle.fields["close"].shape[0])
@@ -1209,9 +1307,11 @@ class AsymmetricFactorScheduler:
             # 2D 面板模式下缺失 2D 评估的因子亦不允许绕过正交残差门晋升 elite
             missing_2d_in_panel_mode = bool(panel_2d_ready and not enforce_2d_ortho_gate)
 
+            unpriced = unpriced_positions(panel_mat_map[fid]) if fid in panel_mat_map else 0
             friction_killed_pre = False
             if (
                 enforce_2d_ortho_gate
+                and not unpriced
                 and len(elite_ids) < 3
                 and item["psi_median"] < 0.18
                 and ortho_passed_2d
@@ -1227,6 +1327,7 @@ class AsymmetricFactorScheduler:
                         raw_1bar_ret_is=raw_1bar_ret_is,
                         regime_seq_is=reg_seq_pre_arr,
                         tradable_mask_is=panel_bundle.tradable_mask,
+                        periods_per_year=periods,
                         fee_bps=float(fee_bps),
                         horizon=forward_horizon,
                     )
@@ -1236,7 +1337,12 @@ class AsymmetricFactorScheduler:
                 except Exception:
                     friction_killed_pre = False
 
-            if forced == "elite":
+            if unpriced:
+                item["unpriced_positions"] = unpriced
+                item["tier"] = "challenger"
+                item["reason_cn"] = "非零持仓缺少后续估值，暂停晋级"
+                item["reason_en"] = "INCOMPLETE_MARKS"
+            elif forced == "elite":
                 item["tier"] = "elite"
                 item["reason_cn"] = "人工置顶 Elite 精英（享受核心权重倾斜）"
                 item["reason_en"] = "Operator-pinned Elite factor"
@@ -1368,6 +1474,7 @@ class AsymmetricFactorScheduler:
                             raw_1bar_ret_is=raw_1bar_ret_is,
                             regime_seq_is=reg_seq_arr,
                             tradable_mask_is=panel_bundle.tradable_mask,
+                            periods_per_year=periods,
                             fee_bps=float(fee_bps),
                             horizon=forward_horizon,
                         )
@@ -1415,7 +1522,7 @@ class AsymmetricFactorScheduler:
                     rep_mat = compile_and_eval_panel_factor(repair_fml, panel_bundle)
                 except Exception:
                     continue
-                round_trials_evaluated += trial_cost
+                round_trials_evaluated = count_trial(trial_cost)
                 autopsy_additional_trials_cost += trial_cost
 
                 rep_ortho = evaluate_panel_orthogonality_and_ic(
@@ -1447,7 +1554,12 @@ class AsymmetricFactorScheduler:
                 if any(x["id"] == rep_fid for x in evaluated):
                     rep_fid = f"{rep_fid}_{len(autopsy_repaired) + 1}"
 
-                if rep_passed_ortho and psi_rep < 0.18 and len(elite_ids) < 3:
+                rep_unpriced = unpriced_positions(rep_mat)
+                if rep_unpriced:
+                    rep_tier = "challenger"
+                    rep_reason_cn = "修复因子仍有持仓无法估值，暂停晋级"
+                    rep_reason_en = "INCOMPLETE_MARKS"
+                elif rep_passed_ortho and psi_rep < 0.18 and len(elite_ids) < 3:
                     rep_tier = "elite"
                     rep_reason_cn = (
                         f"法医尸检单步修复晋级 Elite ({raw_aut['cause']} · |t_perp|={abs(rep_hac_t):.2f} · |ρ|={rep_corr:.2f})"
@@ -1502,6 +1614,7 @@ class AsymmetricFactorScheduler:
                     "max_corr_to_elite": round(rep_corr, 4),
                     "priority_score": round(rep_eff - 1.5 * psi_rep - 0.8 * rep_corr + 0.35, 4),
                     "tier": rep_tier,
+                    "unpriced_positions": rep_unpriced,
                     "skipped_saved_compute": False,
                     "direction": "positive" if rep_ic >= 0.0 else "negative",
                     "reason_cn": rep_reason_cn,
@@ -1561,7 +1674,7 @@ class AsymmetricFactorScheduler:
                         mat_new = compile_and_eval_panel_factor(formula, panel_bundle)
                     except Exception:
                         continue
-                    round_trials_evaluated += 1.0
+                    round_trials_evaluated = count_trial()
                     psi_new, hl_new = _panel_distribution_audit(mat_new, panel_bundle.tradable_mask)
                     if psi_new >= 0.22:
                         continue
@@ -1647,7 +1760,7 @@ class AsymmetricFactorScheduler:
                 if max_c_new >= 0.72:
                     continue
 
-                round_trials_evaluated += 1.0
+                round_trials_evaluated = count_trial()
                 ev_new = evaluate_factor_expression(
                     is_bars,
                     formula,
@@ -1821,15 +1934,27 @@ class AsymmetricFactorScheduler:
             "effective_trials": effective_trials_now,
         }
 
+        # 先在总账确认本轮消耗，再发布可继承的因子。回调期间不持有因子锁。
+        settle_trials()
         with self._lock:
+            if revision != self._loaded:
+                raise RuntimeError("评估期间因子账本已变化，拒绝覆盖")
+            self._state["cumulative_trials"] = cumulative_trials_now
+            self._state["effective_trials"] = effective_trials_now
+            # 来源未核实的评估仍消耗检验次数。保留原来可继承的代数、候选和淘汰记录。
+            if persist_memory is not True:
+                self._save_ledger()
+                return summary_out
+            if commit_guard is not None:
+                # 撤销只阻止发布新一代，已发生的检验次数不能回退。
+                self._save_ledger()
             self._state["generation"] = gen_now
             self._state["updated_utc"] = summary_out["updated_utc"]
             self._state["pool"] = {x["id"]: x for x in evaluated}
             self._state["ast_graveyard"] = graveyard_dict
-            self._state["cumulative_trials"] = cumulative_trials_now
-            self._state["effective_trials"] = effective_trials_now
             self._state["last_autopsy_reports"] = autopsy_reports[-20:]
             self._state["last_data_meta"] = {
+                "market": resolved_market, "interval": interval, "signature": signature,
                 "last_is_ts": last_ts_now,
                 "is_len": split_idx,
                 "regime": reg_key,
@@ -1839,6 +1964,7 @@ class AsymmetricFactorScheduler:
                 hist.append({"gen": gen_now, "utc": summary_out["updated_utc"], **ni})
             self._state["incubated_history"] = hist[-24:]
             self._state["last_dispatch"] = {
+                "elite_factors": elite_payload,
                 "generation": gen_now,
                 "budget_allocation": summary_out["budget_allocation"],
                 "counts": summary_out["counts"],
@@ -1849,7 +1975,7 @@ class AsymmetricFactorScheduler:
                 "graveyard_blocked_count": graveyard_blocked_count,
                 "effective_trials": effective_trials_now,
             }
-            self._save_ledger()
+            self._save_ledger(commit_guard=commit_guard)
 
         return summary_out
 

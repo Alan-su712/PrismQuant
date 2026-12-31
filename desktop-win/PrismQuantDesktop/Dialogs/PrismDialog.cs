@@ -48,29 +48,29 @@ public sealed class PrismDialog : Window
 
         var shell = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Dialog,
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(22, 18),
+            Padding = new Thickness(UiScale.Group, UiScale.Section),
         };
         shell.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfacePopupGlassBrush"));
 
-        var stack = new StackPanel { Spacing = 14 };
+        var stack = new StackPanel { Spacing = UiScale.Inset };
 
         // Header
         var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         var icoBadge = new Border
         {
-            Width = 30,
-            Height = 30,
-            CornerRadius = new CornerRadius(8),
+            Width = UiScale.Control,
+            Height = UiScale.Control,
+            CornerRadius = UiScale.Medium,
             Background = new SolidColorBrush(Color.Parse(accentHex)) { Opacity = 0.16 },
             Child = UiFactory.MakeIcon(iconKey, 16, new SolidColorBrush(Color.Parse(accentHex))),
-            Margin = new Thickness(0, 0, 10, 0),
+            Margin = new Thickness(0, 0, UiScale.Inset, 0),
         };
         var titleTb = new TextBlock
         {
             Text = title,
-            FontSize = 15,
+            FontSize = UiScale.Heading,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
@@ -80,7 +80,7 @@ public sealed class PrismDialog : Window
             Content = UiFactory.MakeIcon("IconClose", 12),
             Classes = { "icon-btn" },
             Width = 28,
-            Height = 28,
+            Height = UiScale.DenseRow,
         };
         xBtn.Click += (_, _) => Close(false);
         Grid.SetColumn(icoBadge, 0);
@@ -96,12 +96,14 @@ public sealed class PrismDialog : Window
         var msgTb = new TextBlock
         {
             Text = message,
-            FontSize = 12.5,
+            FontSize = UiScale.Body,
             TextWrapping = TextWrapping.Wrap,
             LineHeight = 20,
         };
         msgTb.Bind(TextBlock.ForegroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("TextSecondaryBrush"));
-        stack.Children.Add(msgTb);
+        msgTb.Margin = new Thickness(0, 0, UiScale.Group, 0);
+        stack.Children.Add(new ScrollViewer { Content = msgTb, MaxHeight = UiScale.Compact / 2,
+            Margin = new Thickness(0, 0, -UiScale.Group, 0) });
 
         // Optional Prompt
         if (!string.IsNullOrEmpty(promptLabel))
@@ -109,7 +111,7 @@ public sealed class PrismDialog : Window
             _inputBox = UiFactory.MakeInput(promptLabel);
             _valErrTxt = new TextBlock
             {
-                FontSize = 11.5,
+                FontSize = UiScale.Caption,
                 Foreground = new SolidColorBrush(Color.Parse("#EF4444")),
                 IsVisible = false,
             };
@@ -122,7 +124,7 @@ public sealed class PrismDialog : Window
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
-            Spacing = 8,
+            Spacing = UiScale.Gap,
             Margin = new Thickness(0, 4, 0, 0),
         };
         if (isConfirm || !string.IsNullOrEmpty(promptLabel))
@@ -146,9 +148,9 @@ public sealed class PrismDialog : Window
 
         Title = LocaleService.Tr(Title);
         LocaleService.ApplyToTree(this);
+        NativeWindowChrome.ApplyWin11Acrylic(this);
         Opened += (_, _) =>
         {
-            NativeWindowChrome.ApplyWin11Acrylic(this);
             LocaleService.ApplyToTree(this);
             MotionEngine.PlayDialogIn(shell);
             _inputBox?.Focus();

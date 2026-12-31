@@ -1,10 +1,10 @@
 //! Binance REST 冷启与 tokio-tungstenite 异步 WebSocket 订阅中心。
-//! - 现货优先 `data-api.binance.vision` / `data-stream.binance.vision`（免 451 地域限制）
+//! - 现货优先使用币安公开行情站获取历史，实时推送使用公开行情流。
 //! - 合约走 `fapi.binance.com` / `fstream.binance.com`
-//! - 继承 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量代理，支持断线指数退避重连与动态按需订阅。
+//! - 桌面端只连接指定代理，支持断线退避重连与动态按需订阅。
 
 use crate::log;
-use crate::proxy::{connect_via_proxy, resolve_proxy};
+use crate::proxy::connect_via_proxy;
 use crate::state::{Candle, EngineState, Trade, Venue, MAX_CANDLES, MAX_DEPTH_LEVELS, MAX_TRADES};
 use crate::util::{normalize_interval, now_ms, num, truthy};
 use dashmap::DashMap;
@@ -17,55 +17,89 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Mutex};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use url::Url;
 
 pub const DEFAULT_MTM_SYMBOLS: [&str; 6] = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"];
-pub const BOOK_STALE_MS: i64 = 15_000;
+pub const BOOK_STALE_MS: i64 = 4_000;
 pub const KLINE_STALE_MS: i64 = 30_000;
 pub const QUOTE_STALE_MS: i64 = 20_000;
 
-const SPOT_REST_BASES: [&str; 2] = ["https://data-api.binance.vision", "https://api.binance.com"];
+const SPOT_REST_BASES: [&str; 2] = ["https://api.binance.com", "https://data-api.binance.vision"];
 const FUTURES_REST_BASES: [&str; 1] = ["https://fapi.binance.com"];
-const SPOT_WS_URLS: [&str; 2] = [
+const SPOT_WS_URLS: [&str; 3] = [
+    "wss://stream.binance.com/stream",
     "wss://data-stream.binance.vision/stream",
     "wss://stream.binance.com:9443/stream",
 ];
 const FUTURES_WS_URLS: [&str; 1] = ["wss://fstream.binance.com/stream"];
 
-/// Binance HTTP REST 冷启客户端（自动继承系统/环境变量代理）。
+/// 仅在默认首图没有可用快照时分四段请求，缩短大响应的传输等待。
+async fn fetch_first_chart(client: &reqwest::Client, now: i64) -> reqwest::Result<Vec<Candle>> {
+    const HOUR: i64 = 3_600_000;
+    let boundary = now / HOUR * HOUR;
+    let part = |offset: i64| async move {
+        let mut url = format!("{}/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=200", SPOT_REST_BASES[0]);
+        if offset > 0 {
+            url.push_str(&format!("&endTime={}", boundary - (offset - 1) * HOUR - 1));
+        }
+        let response = client.get(url).timeout(Duration::from_secs(2)).send().await?;
+        response.error_for_status()?.json::<Vec<Value>>().await
+    };
+    let (a, b, c, d) = tokio::try_join!(part(600), part(400), part(200), part(0))?;
+    let parts = [a, b, c, d];
+    if parts.iter().any(|rows| rows.len() != 200) { return Ok(Vec::new()); }
+    Ok(parts.iter().flatten().filter_map(parse_rest_candle).collect())
+}
+
+fn history_is_newer(latest: &Trade, pushed: &Trade) -> bool {
+    latest.t_ms > pushed.t_ms || (latest.t_ms == pushed.t_ms &&
+        matches!((latest.aggregate_id, pushed.aggregate_id), (Some(a), Some(b)) if a > b))
+}
+
+fn book_ready(book: &crate::state::Book, now: i64) -> bool {
+    !book.bids.is_empty() && !book.asks.is_empty()
+        && (now - book.rest_ms < 2_500 || (now - book.ws_ms < BOOK_STALE_MS && !book.trades.is_empty()))
+}
+
+/// 复用当前行情代理对应的连接池。
 pub struct BinanceRest {
-    client: reqwest::Client,
+    client: std::sync::Mutex<Option<(String, reqwest::Client)>>,
     /// 单飞/冷却时间戳，避免并发重复冷启打爆 REST。
     book_inflight: DashMap<(Venue, String), Arc<Mutex<()>>>,
     kline_inflight: DashMap<(Venue, String, &'static str), Arc<Mutex<()>>>,
+    first_retry_ms: AtomicU64,
     quote_lock: Mutex<i64>,
 }
 
 impl BinanceRest {
     pub fn new() -> Self {
-        let mut builder = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .connect_timeout(Duration::from_secs(4))
-            .pool_max_idle_per_host(4);
-        // 显式挂接 HTTP/HTTPS 代理，确保与 PowerShell/桌面端环境变量一致。
-        if let Ok(p) = std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
-            if let Ok(px) = reqwest::Proxy::https(p.trim()) {
-                builder = builder.proxy(px);
-            }
-        }
-        if let Ok(p) = std::env::var("HTTP_PROXY").or_else(|_| std::env::var("http_proxy")) {
-            if let Ok(px) = reqwest::Proxy::http(p.trim()) {
-                builder = builder.proxy(px);
-            }
-        }
-        let client = builder.build().unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            client,
+            client: std::sync::Mutex::new(None),
             book_inflight: DashMap::new(),
             kline_inflight: DashMap::new(),
+            first_retry_ms: AtomicU64::new(0),
             quote_lock: Mutex::new(0),
         }
+    }
+
+    fn client_for(&self, pin: &str) -> Result<reqwest::Client, String> {
+        let mut slot = self.client.lock().map_err(|_| "行情连接池不可用")?;
+        if let Some((previous, client)) = slot.as_ref() {
+            if previous == pin {
+                return Ok(client.clone());
+            }
+        }
+        let builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .connect_timeout(Duration::from_secs(4))
+            .pool_max_idle_per_host(6)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .proxy(reqwest::Proxy::all(pin).map_err(|_| "行情代理无效")?);
+        let client = builder.build().map_err(|_| "行情连接池初始化失败")?;
+        *slot = Some((pin.to_owned(), client.clone()));
+        Ok(client)
     }
 
     async fn get_json(&self, venue: Venue, path_and_query: &str) -> Result<Value, String> {
@@ -76,9 +110,11 @@ impl BinanceRest {
         let mut last_err = String::new();
         for base in bases {
             let url = format!("{base}{path_and_query}");
-            match self.client.get(&url).send().await {
+            let pin = market_pin()?;
+            match self.client_for(&pin)?.get(&url).send().await {
                 Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
-                    Ok(v) => return Ok(v),
+                    Ok(v) if market_pin()? == pin => return Ok(v),
+                    Ok(_) => return Err("行情代理已切换".into()),
                     Err(e) => last_err = format!("{base}: json parse failed: {e}"),
                 },
                 Ok(resp) => last_err = format!("{base}: http {}", resp.status()),
@@ -91,25 +127,15 @@ impl BinanceRest {
     /// 冷启订单簿 + 最近成交（WS 新鲜则直接返回）。
     pub async fn ensure_book(&self, state: &EngineState, venue: Venue, sym: &str) {
         let key = (venue, sym.to_string());
-        let now = now_ms();
-        let fresh = state
-            .books
-            .get(&key)
-            .map(|b| !b.bids.is_empty() && !b.asks.is_empty() && (now - b.ws_ms < BOOK_STALE_MS || now - b.rest_ms < 2_500))
-            .unwrap_or(false);
-        if fresh {
+        let ready = |now| state.books.get(&key).is_some_and(|b| book_ready(&b, now));
+        if ready(now_ms()) {
             return;
         }
         let lock = self.book_inflight.entry(key.clone()).or_insert_with(|| Arc::new(Mutex::new(()))).clone();
         let _guard = lock.lock().await;
         // 双检
         let now = now_ms();
-        let still_stale = state
-            .books
-            .get(&key)
-            .map(|b| b.bids.is_empty() || b.asks.is_empty() || (now - b.ws_ms >= BOOK_STALE_MS && now - b.rest_ms >= 2_500))
-            .unwrap_or(true);
-        if !still_stale {
+        if ready(now) {
             return;
         }
 
@@ -123,30 +149,52 @@ impl BinanceRest {
                 format!("/fapi/v1/aggTrades?symbol={sym}&limit={MAX_TRADES}"),
             ),
         };
-        let (depth_res, trades_res) = tokio::join!(self.get_json(venue, &depth_path), self.get_json(venue, &trades_path));
-        if let Ok(d) = depth_res {
-            let bids = parse_levels(d.get("bids"));
-            let asks = parse_levels(d.get("asks"));
-            if !bids.is_empty() || !asks.is_empty() {
-                let ts = now_ms();
-                if let Some(mut b) = state.books.get_mut(&key) {
-                    b.set_depth(bids, asks, ts);
-                    b.rest_ms = ts;
+        // 深度到达即发布，已有实时成交的读者不必等待历史成交返回。
+        let depth = async {
+            let depth_res = self.get_json(venue, &depth_path).await;
+            if let Ok(d) = depth_res {
+                let bids = parse_levels(d.get("bids"));
+                let asks = parse_levels(d.get("asks"));
+                if !bids.is_empty() && !asks.is_empty() {
+                    let ts = now_ms();
+                    if let Some(mut b) = state.books.get_mut(&key) {
+                        let sequence = d.get("lastUpdateId").and_then(Value::as_u64).unwrap_or(0);
+                        if b.ws_ms < now && sequence >= b.depth_sequence {
+                            b.depth_sequence = sequence;
+                            b.set_depth(bids, asks, ts);
+                            b.rest_ms = ts;
+                        }
+                    }
                 }
+            } else if let Err(e) = depth_res {
+                log!("REST depth {venue:?} {sym} failed: {e}");
             }
-        } else if let Err(e) = depth_res {
-            log!("REST depth {venue:?} {sym} failed: {e}");
-        }
+        };
+        let (_, trades_res) = tokio::join!(depth, self.get_json(venue, &trades_path));
         if let Ok(Value::Array(arr)) = trades_res {
             let trades: Vec<Trade> = arr.iter().filter_map(parse_rest_trade).collect();
             if !trades.is_empty() {
                 if let Some(mut b) = state.books.get_mut(&key) {
-                    if b.trades.is_empty() || now_ms() - b.ws_ms >= BOOK_STALE_MS {
+                    // 深度推送可能慢于首笔成交，补历史时不得覆盖较新的推送。
+                    if b.trades.is_empty() || (now_ms() - b.ws_ms >= BOOK_STALE_MS
+                        && trades.last().zip(b.trades.front()).is_some_and(|(last, front)| history_is_newer(last, front))) {
                         b.replace_trades(trades);
+                    } else {
+                        b.backfill_trades(trades);
                     }
                 }
             }
         }
+    }
+
+    /// 正常退出时保留末次真实采样时间，避免将关机时间当作行情更新时间。
+    pub fn save_first_chart(&self, state: &EngineState) {
+        let Some(series) = state.klines.get(&(Venue::Spot, "BTCUSDT".to_owned(), "1h")) else { return };
+        if series.depth < 800 || series.from_snapshot { return; }
+        let stamp = series.rest_ms.max(series.ws_ms);
+        let rows = series.candles.range(series.candles.len().saturating_sub(800)..).copied().collect::<Vec<_>>();
+        drop(series);
+        let _ = crate::first_chart::save(stamp, &rows);
     }
 
     /// 冷启 K 线序列。
@@ -174,21 +222,85 @@ impl BinanceRest {
             return;
         }
         let fetch_n = want.max(200).min(MAX_CANDLES);
+        let initial = venue == Venue::Spot && sym == "BTCUSDT" && interval == "1h" && fetch_n == 800
+            && std::env::var("PRISMQUANT_RS_WARM_SPOT").as_deref() == Ok("1")
+            && state.klines.get(&key).is_some_and(|s| s.depth == 0 && s.candles.is_empty());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut result = None;
+        if initial {
+            let Ok(pin) = market_pin() else { return };
+            if let Some((stamp, rows)) = crate::first_chart::load(now) {
+                // 复用与内存相同的十秒有效期。跨整点时即使未过期，也必须先读取新一根。
+                if now - stamp < 10_000 && now / 3_600_000 == stamp / 3_600_000 {
+                    if let Some(mut s) = state.klines.get_mut(&key) {
+                        if s.candles.is_empty() {
+                            s.replace_all(rows, fetch_n, stamp);
+                            s.from_snapshot = true;
+                            return;
+                        }
+                    }
+                } else {
+                    let count = (now / 3_600_000 - stamp / 3_600_000 + 2) as usize;
+                    if let Some(tail) = self.fetch_candles(venue, sym, interval, count).await {
+                        result = crate::first_chart::join(rows, tail, now_ms());
+                    }
+                }
+            } else {
+                let Ok(client) = self.client_for(&pin) else { return };
+                if (now as u64) < self.first_retry_ms.load(Ordering::Relaxed) { return; }
+                match fetch_first_chart(&client, now).await {
+                    Ok(rows) if crate::first_chart::valid(&rows, now_ms()) => result = Some(rows),
+                    Err(e) if e.status().is_some_and(|s| matches!(s.as_u16(), 418 | 429)) => {
+                        self.first_retry_ms.store(now_ms() as u64 + 60_000, Ordering::Relaxed);
+                        return;
+                    }
+                    _ => {} // 读取失败、缺段或跨整点时，回退至单次全量读取。
+                }
+                if market_pin().as_ref() != Ok(&pin) { return; }
+            }
+        }
+        let candles = match result {
+            Some(rows) => rows,
+            None => {
+                let request = self.fetch_candles(venue, sym, interval, fetch_n);
+                let rows = if initial {
+                    // 桌面首图在 5.5 秒回退，为本机序列化和传输保留余量。
+                    tokio::time::timeout_at(deadline, request).await.ok().flatten()
+                } else {
+                    request.await
+                };
+                let Some(rows) = rows else { return };
+                rows
+            }
+        };
+        let stamp = now_ms();
+        if initial {
+            // 单次回退也必须满足与分段请求相同的完整性要求。
+            if !crate::first_chart::valid(&candles, stamp) { return; }
+            let _ = crate::first_chart::save(stamp, &candles);
+        }
+        if let Some(mut s) = state.klines.get_mut(&key) {
+            let newest = s.candles.back().copied().filter(|_| s.ws_ms >= now);
+            s.replace_all(candles, fetch_n, stamp);
+            if let Some(c) = newest { s.upsert(c); }
+        }
+    }
+
+    async fn fetch_candles(&self, venue: Venue, sym: &str, interval: &str, count: usize) -> Option<Vec<Candle>> {
         let path = match venue {
-            Venue::Spot => format!("/api/v3/klines?symbol={sym}&interval={interval}&limit={fetch_n}"),
-            Venue::Futures => format!("/fapi/v1/klines?symbol={sym}&interval={interval}&limit={fetch_n}"),
+            Venue::Spot => format!("/api/v3/klines?symbol={sym}&interval={interval}&limit={count}"),
+            Venue::Futures => format!("/fapi/v1/klines?symbol={sym}&interval={interval}&limit={count}"),
         };
         match self.get_json(venue, &path).await {
             Ok(Value::Array(arr)) => {
-                let candles: Vec<Candle> = arr.iter().filter_map(parse_rest_candle).collect();
-                if !candles.is_empty() {
-                    if let Some(mut s) = state.klines.get_mut(&key) {
-                        s.replace_all(candles, fetch_n, now_ms());
-                    }
-                }
+                let rows: Vec<Candle> = arr.iter().filter_map(parse_rest_candle).collect();
+                (!rows.is_empty()).then_some(rows)
             }
-            Ok(_) => {}
-            Err(e) => log!("REST klines {venue:?} {sym} {interval} failed: {e}"),
+            Ok(_) => None,
+            Err(e) => {
+                log!("REST klines {venue:?} {sym} {interval} failed: {e}");
+                None
+            }
         }
     }
 
@@ -404,16 +516,23 @@ async fn run_venue_ws(venue: Venue, state: Arc<EngineState>, mut rx: mpsc::Unbou
 
         let ws_url = urls[url_idx % urls.len()];
         url_idx = url_idx.wrapping_add(1);
-        match connect_ws(ws_url).await {
+        let route = market_pin();
+        // 小批量现货订阅随握手发送，首次盘口无需再等一个订阅往返。
+        let initial = if venue == Venue::Spot && active_streams.len() <= 32 {
+            let streams = active_streams.iter().map(String::as_str).collect::<Vec<_>>().join("/");
+            Some(format!("{ws_url}?streams={streams}"))
+        } else {
+            None
+        };
+        match connect_ws(initial.as_deref().unwrap_or(ws_url), &route).await {
             Ok(ws) => {
                 backoff_sec = 1;
                 state.active_ws.fetch_add(1, Ordering::Relaxed);
                 log!("WS connected: {ws_url} ({} streams)", active_streams.len());
                 let (mut write, mut read) = ws.split();
 
-                // 建连后立即全量发送已登记订阅。
-                let init_list: Vec<String> = active_streams.iter().cloned().collect();
-                if !init_list.is_empty() {
+                if initial.is_none() {
+                    let init_list: Vec<String> = active_streams.iter().cloned().collect();
                     let msg = json!({
                         "method": "SUBSCRIBE",
                         "params": init_list,
@@ -428,11 +547,15 @@ async fn run_venue_ws(venue: Venue, state: Arc<EngineState>, mut rx: mpsc::Unbou
                     }
                 }
 
+                let mut route_check = tokio::time::interval(Duration::from_millis(500));
                 let mut idle_ping = tokio::time::interval(Duration::from_secs(20));
                 idle_ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
                 loop {
                     tokio::select! {
+                        _ = route_check.tick() => {
+                            if market_pin() != route { break; }
+                        }
                         cmd = rx.recv() => {
                             match cmd {
                                 Some(SubCmd::Add(s)) => {
@@ -513,20 +636,51 @@ async fn run_venue_ws(venue: Venue, state: Arc<EngineState>, mut rx: mpsc::Unbou
     }
 }
 
-async fn connect_ws(ws_url: &str) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, String> {
-    if let Some(proxy) = resolve_proxy(ws_url) {
-        let u = Url::parse(ws_url).map_err(|e| e.to_string())?;
-        let host = u.host_str().ok_or("ws url missing host")?;
-        let port = u.port_or_known_default().unwrap_or(if u.scheme() == "wss" { 443 } else { 80 });
-        let tcp = connect_via_proxy(&proxy, host, port).await?;
-        let (ws, _) = tokio_tungstenite::client_async_tls(ws_url, tcp)
-            .await
-            .map_err(|e| format!("ws tls handshake via proxy failed: {e}"))?;
-        Ok(ws)
-    } else {
-        let (ws, _) = connect_async(ws_url).await.map_err(|e| format!("ws direct connect failed: {e}"))?;
-        Ok(ws)
+pub(crate) fn pin_path() -> Result<std::path::PathBuf, String> {
+    Ok(match std::env::var_os("PRISMQUANT_MARKET_PROXY_FILE") {
+        Some(p) => std::path::PathBuf::from(p),
+        None if cfg!(windows) => std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("行情代理未配置")?)
+            .join("PrismQuant").join("market-proxy.pin"),
+        None => return Err("未指定行情代理".into()),
+    })
+}
+
+pub(crate) fn proxy_config() -> Result<String, String> {
+    let data = std::fs::read_to_string(pin_path()?).map_err(|_| "行情代理不可读")?;
+    Ok(data.trim().to_owned())
+}
+
+fn market_pin() -> Result<String, String> {
+    let data = proxy_config()?;
+    #[cfg(windows)]
+    if let Some((_, port)) = crate::tunnel::settings(&data) {
+        if !crate::tunnel::listening(port) {
+            return Err("虚拟网卡行情通道未就绪".into());
+        }
+        return Ok(format!("http://127.0.0.1:{port}"));
     }
+    validated_pin(&data)
+}
+
+fn validated_pin(raw: &str) -> Result<String, String> {
+    let port = raw.strip_prefix("http://127.0.0.1:").and_then(|s| s.parse::<u16>().ok()).unwrap_or(0);
+    if port == 0 || raw != format!("http://127.0.0.1:{port}") {
+        return Err("行情代理入口无效".into());
+    }
+    Ok(raw.to_owned())
+}
+
+async fn connect_ws(ws_url: &str, route: &Result<String, String>) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, String> {
+    let pin = route.as_ref().map_err(Clone::clone)?;
+    let proxy = crate::proxy::parse_proxy_url(pin).ok_or("行情代理无效")?;
+    let u = Url::parse(ws_url).map_err(|e| e.to_string())?;
+    let host = u.host_str().ok_or("ws url missing host")?;
+    let port = u.port_or_known_default().unwrap_or(if u.scheme() == "wss" { 443 } else { 80 });
+    let tcp = connect_via_proxy(&proxy, host, port).await?;
+    let (ws, _) = tokio_tungstenite::client_async_tls(ws_url, tcp)
+        .await
+        .map_err(|e| format!("ws tls handshake via proxy failed: {e}"))?;
+    Ok(ws)
 }
 
 /// 解析 combined stream 消息并无锁写入 DashMap。
@@ -544,8 +698,9 @@ pub fn handle_ws_payload(state: &EngineState, venue: Venue, text: &str) {
         // Spot 发送 bids/asks；Futures 发送 b/a
         let bids = parse_levels(data.get("bids").or_else(|| data.get("b")));
         let asks = parse_levels(data.get("asks").or_else(|| data.get("a")));
-        if !bids.is_empty() || !asks.is_empty() {
-            state.apply_depth(venue, &sym, bids, asks);
+        if !bids.is_empty() && !asks.is_empty() {
+            let sequence = data.get("lastUpdateId").or_else(|| data.get("u")).and_then(Value::as_u64).unwrap_or(0);
+            state.apply_depth_sequence(venue, &sym, bids, asks, sequence);
         }
     } else if kind == "aggTrade" {
         if let Some(tr) = parse_rest_trade(data) {
@@ -589,7 +744,7 @@ pub fn parse_rest_trade(v: &Value) -> Option<Trade> {
     let t_ms = v.get("T").and_then(|x| x.as_i64()).unwrap_or_else(now_ms);
     let buyer_is_maker = v.get("m").and_then(|x| x.as_bool()).unwrap_or(false);
     // m=true 表示买方挂单，主动吃单方为卖方
-    Some(Trade { price, qty, buy: !buyer_is_maker, t_ms })
+    Some(Trade { aggregate_id: v.get("a").and_then(Value::as_u64), price, qty, buy: !buyer_is_maker, t_ms })
 }
 
 pub fn parse_rest_candle(v: &Value) -> Option<Candle> {
@@ -620,6 +775,34 @@ pub fn parse_ws_kline(k: &Value) -> Option<Candle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_history_in_same_millisecond_never_replaces_push() {
+        let pushed = Trade { aggregate_id: Some(2), t_ms: 100, price: 1., qty: 1., buy: true };
+        for id in [None, Some(1), Some(2)] {
+            assert!(!history_is_newer(&Trade { aggregate_id: id, ..pushed }, &pushed));
+        }
+        assert!(history_is_newer(&Trade { aggregate_id: Some(3), ..pushed }, &pushed));
+    }
+
+    #[test]
+    fn depth_push_before_first_trade_needs_history() {
+        let mut book = crate::state::Book::new(10_000);
+        book.set_depth(vec![(1., 2.)], vec![(2., 1.)], 10_000);
+        book.ws_ms = 10_000;
+        assert!(!book_ready(&book, 10_001));
+        book.push_trade(Trade { aggregate_id: None, t_ms: 10_002, price: 1., qty: 1., buy: true });
+        assert!(book_ready(&book, 10_003));
+        assert!(!book_ready(&book, 15_000));
+    }
+
+    #[test]
+    fn only_accept_pinned_loopback_proxy() {
+        assert!(validated_pin("http://127.0.0.1:1080").is_ok());
+        for invalid in ["", "direct", "http://127.0.0.1:0", "http://127.0.0.1:65536", "http://example.org:80"] {
+            assert!(validated_pin(invalid).is_err());
+        }
+    }
 
     #[test]
     fn parses_ws_depth_trade_kline_ticker() {

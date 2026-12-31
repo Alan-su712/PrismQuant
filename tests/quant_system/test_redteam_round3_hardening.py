@@ -140,10 +140,11 @@ def test_round3_crypto_not_found_is_never_terminal_proof_and_keeps_pending() -> 
 
 def test_round3_crypto_reconcile_cancels_only_owned_entry_and_preserves_manual_order() -> None:
     fsm = _FSM()
-    intent = _intent(baseline_position_long=1.0, side="LONG")
+    intent = _intent(baseline_position_long=1.0, side="LONG", entry_price=100.)
     fsm.state["pending_live_intents"]["SOLUSDT"] = intent
     initial = [
-        {"symbol": "SOLUSDT", "order_id": "TARGET-1", "client_order_id": "AXCID-ORDER", "side": "BUY", "status": "NEW", "type": "LIMIT", "reduceOnly": False},
+        {"symbol": "SOLUSDT", "order_id": "TARGET-1", "client_order_id": "AXCID-ORDER", "side": "BUY", "status": "NEW", "type": "LIMIT", "reduceOnly": False,
+         "quantity": .5, "price": 100., "filled_quantity": 0.},
         {"symbol": "SOLUSDT", "order_id": "MANUAL-1", "client_order_id": "HUMANCID", "side": "BUY", "status": "NEW", "type": "LIMIT", "reduceOnly": False},
     ]
     cancelled: list[str] = []
@@ -161,7 +162,7 @@ def test_round3_crypto_reconcile_cancels_only_owned_entry_and_preserves_manual_o
                     return {"found": True, **o}
             for o in self.gone:
                 if (cid and o["client_order_id"] == cid) or (oid and o["order_id"] == oid):
-                    return {"found": True, "order_id": o["order_id"], "status": "CANCELED"}
+                    return {**o, "found": True, "status": "CANCELED"}
             return {"found": False, "status": "NOT_FOUND"}
 
         def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:

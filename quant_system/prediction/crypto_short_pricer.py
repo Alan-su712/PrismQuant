@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from quant_system.venues.base import decode_transport_result, make_json_transport, to_float
@@ -35,6 +35,49 @@ DEFAULT_BINANCE_FAPI_KLINES = "https://fapi.binance.com/fapi/v1/klines"
 DEFAULT_BINANCE_SPOT_KLINES = "https://api.binance.com/api/v3/klines"
 DEFAULT_BYBIT_SPOT_KLINES = "https://api.bybit.com/v5/market/kline"
 DEFAULT_OKX_SPOT_KLINES = "https://www.okx.com/api/v5/market/candles"
+_SPOT_SOURCES = ("BINANCE_SPOT", "BYBIT_SPOT", "OKX_SPOT")
+
+
+def verified_short_inputs(row: dict[str, Any], cutoff: float) -> bool:
+    """事件、分钟线、收包与模型的先后关系必须有原始时间佐证。"""
+    observed, decision = row.get("observed_ts"), row.get("decision_ts")
+    close, received = row.get("price_close_ms"), row.get("price_received_ms")
+    return (
+        row.get("event_verified") is True and row.get("price_verified") is True
+        and row.get("price_source") in _SPOT_SOURCES
+        and all(type(v) in (int, float) for v in (observed, decision, close, received, cutoff))
+        and 0 < observed <= decision <= cutoff < math.inf
+        and close % 60000 == 59999 and 0 < close < received <= decision * 1000
+        and cutoff * 1000 - close <= 60000
+    )
+
+
+def verified_short_entry(row: dict[str, Any], cutoff: float) -> bool:
+    """事件窗口和所选盘口必须在生成信号时均已可见，在入账时仍可交易。"""
+    from quant_system.engine.paper_validation import evidence_time
+    from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+
+    if (not verified_short_inputs(row, cutoff) or row.get("is_crypto_short") is not True
+            or row.get("venue") != "polymarket" or row.get("book_source") != "CLOB_L2"
+            or row.get("book_verified") is not True or row.get("research_only")
+            or row.get("market_baseline_source") == "KLINE_PROXY" or row.get("has_real_orderbook") is False):
+        return False
+    try:
+        start = evidence_time(row.get("event_start_utc")).timestamp()
+        end = evidence_time(row.get("end_date")).timestamp()
+    except (ValueError, TypeError, OSError, OverflowError):
+        return False
+    iv = row.get("short_interval_sec")
+    stamp, received = row.get("book_ts"), row.get("book_received_ts")
+    return (
+        type(iv) is int and iv in (300, 900) and end - start == iv and not start % iv
+        and 40 <= end - cutoff <= end - row["decision_ts"] <= min(iv - 15, 840)
+        and type(stamp) in (int, float) and type(received) in (int, float)
+        and 0 < stamp <= received <= row["decision_ts"] and cutoff - stamp <= DEFAULT_MAX_BOOK_AGE_SEC
+        and all(isinstance(row.get(k), str) and row[k].strip() and row[k] == row[k].strip()
+                for k in ("event_id", "condition_id", "clob_token_yes", "clob_token_no"))
+        and row["clob_token_yes"] != row["clob_token_no"]
+    )
 
 
 def _norm_cdf(z: float) -> float:
@@ -177,19 +220,46 @@ def estimate_ewma_vol_and_jump_regime(closes: list[float]) -> dict[str, Any]:
 
 
 def _closed_klines_only(
-    klines: list[dict[str, float]],
-    now_ms: float | None = None,
-) -> list[dict[str, float]]:
-    """过滤尚未收盘闭合的当前 1m 残缺 K 线（仅对携带 close_ms 的真实 K 线生效，兼容无时间戳单测 mock）。"""
-    if not klines or now_ms is None:
-        return list(klines or [])
-    out: list[dict[str, float]] = []
-    for k in klines:
-        c_ms = float(k.get("close_ms") or 0.0)
-        if c_ms > 0.0 and c_ms > now_ms:
+    klines: list[dict[str, Any]], now_ms: float | None = None,
+) -> list[dict[str, Any]]:
+    """先截取决策时可见的完整分钟，再排序去重。同期冲突不能靠输入顺序裁决。"""
+    cutoff = now_ms if now_ms is not None else datetime.now(timezone.utc).timestamp() * 1000
+    visible = {}
+    for bar in klines or []:
+        if not isinstance(bar, dict):
             continue
-        out.append(k)
-    return out
+        start, end = bar.get("open_ms"), bar.get("close_ms")
+        received = bar.get("received_ms", cutoff)
+        if (any(type(t) not in (int, float) for t in (start, end, received))
+                or not 0 < start < end or start % 1 or end != start + 59_999
+                or not start + 60_000 <= received <= cutoff):
+            continue
+        values = [bar.get(k) for k in ("open", "high", "low", "close")]
+        if any(type(x) not in (int, float) or not 0 < x < math.inf for x in values):
+            continue
+        op, hi, lo, cl = values
+        if lo > min(op, cl) or hi < max(op, cl):
+            continue
+        if start in visible and visible[start] != bar:
+            return []
+        visible[start] = bar
+    return [visible[t] for t in sorted(visible)]
+
+
+def _visible_spot(ctx: dict[str, Any], symbol: str, now_ms: float) -> list[dict[str, Any]]:
+    """统一现价、波动率及跨币种投票的时间边界。缓存中的末价可能属于更晚的时点。"""
+    received = ctx.get("received_ms", now_ms)
+    source = ctx.get("price_source")
+    if (ctx.get("symbol", symbol) != symbol or (source is not None and source not in _SPOT_SOURCES)
+            or type(received) not in (int, float) or not 0 < received <= now_ms):
+        return []
+    bars = _closed_klines_only(ctx.get("klines") or [], received)
+    if not bars or now_ms - bars[-1]["close_ms"] > 60000:
+        return []
+    if any(b["open_ms"] % 60_000 or b.get("symbol", symbol) != symbol
+           or b.get("price_source", source) != source for b in bars):
+        return []
+    return bars
 
 
 def _rolling_anchor_return(
@@ -309,15 +379,11 @@ def estimate_parkinson_ewma_vol(klines: list[dict[str, float]]) -> dict[str, Any
 
 
 def _parse_utc_iso(raw: str | None) -> datetime | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
+    from quant_system.engine.paper_validation import evidence_time
+
     try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
-    except ValueError:
+        return evidence_time(raw).astimezone(timezone.utc)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -329,8 +395,8 @@ def fetch_binance_1m_klines(
     end_ms: int | None = None,
     timeout: float = 6.0,
     transport: TransportFn | None = None,
-) -> list[dict[str, float]]:
-    """免密钥拉取 1m 现货 K 线（优先币安 api/v3 -> 币安 fapi -> Bybit V5 现货 -> OKX V5 现货自动多源容灾）。"""
+) -> list[dict[str, Any]]:
+    """拉取一分钟现货行情并保留实际来源。永续合约不得充当现货备源。"""
     sym = str(symbol or "BTCUSDT").strip().upper()
     tx = transport or make_json_transport(venue_label="Crypto Spot 1m")
     eff_limit = max(2, min(1000, int(limit)))
@@ -341,19 +407,14 @@ def fetch_binance_1m_klines(
         params["endTime"] = int(end_ms)
     qs = urllib.parse.urlencode(params)
 
-    rows: Any = None
-    for base_ep in (DEFAULT_BINANCE_SPOT_KLINES, DEFAULT_BINANCE_FAPI_KLINES):
-        try:
-            raw = tx("GET", f"{base_ep}?{qs}", {}, None, timeout)
-            data = decode_transport_result(raw, "Binance 1m Micro")
-            if isinstance(data, list) and data:
-                rows = data
-                break
-        except Exception:  # noqa: BLE001
-            continue
+    try:
+        raw = tx("GET", f"{DEFAULT_BINANCE_SPOT_KLINES}?{qs}", {}, None, timeout)
+        rows = decode_transport_result(raw, "Binance 1m Micro")
+    except Exception:  # noqa: BLE001
+        rows = None
 
     if isinstance(rows, list) and rows:
-        out: list[dict[str, float]] = []
+        out: list[dict[str, Any]] = []
         for item in rows:
             if not isinstance(item, (list, tuple)) or len(item) < 6:
                 continue
@@ -363,9 +424,11 @@ def fetch_binance_1m_klines(
             lo = to_float(item[3], 0.0)
             cl = to_float(item[4], 0.0)
             vol = to_float(item[5], 0.0)
-            c_ms = to_float(item[6], o_ms + 59_999.0) if len(item) > 6 else (o_ms + 59_999.0)
-            if op > 0 and cl > 0:
+            c_ms = to_float(item[6]) if len(item) > 6 else o_ms + 59_999.0
+            if op > 0 and cl > 0 and c_ms == o_ms + 59_999:
                 out.append({
+                    "symbol": sym,
+                    "price_source": "BINANCE_SPOT",
                     "open_ms": o_ms,
                     "close_ms": c_ms,
                     "open": op,
@@ -377,7 +440,7 @@ def fetch_binance_1m_klines(
         if out:
             return out
 
-    # 币安主备均不可达时，自动降级至 Bybit V5 公开现货 1m K 线（倒序返回，需反转为时间升序）
+    # 币安现货不可达时只尝试其他现货渠道。
     try:
         bybit_params: dict[str, Any] = {"category": "spot", "symbol": sym, "interval": "1", "limit": min(200, eff_limit)}
         if start_ms is not None and start_ms > 0:
@@ -387,9 +450,10 @@ def fetch_binance_1m_klines(
         b_qs = urllib.parse.urlencode(bybit_params)
         raw_b = tx("GET", f"{DEFAULT_BYBIT_SPOT_KLINES}?{b_qs}", {}, None, timeout)
         data_b = decode_transport_result(raw_b, "Bybit Spot 1m")
-        b_list = ((data_b or {}).get("result") or {}).get("list") if isinstance(data_b, dict) else None
+        result = (data_b.get("result") or {}) if isinstance(data_b, dict) and str(data_b.get("retCode", 0)) == "0" else {}
+        b_list = result.get("list") if result.get("symbol", sym) == sym and result.get("category", "spot") == "spot" else None
         if isinstance(b_list, list) and b_list:
-            out_b: list[dict[str, float]] = []
+            out_b: list[dict[str, Any]] = []
             for item in b_list:
                 if not isinstance(item, (list, tuple)) or len(item) < 6:
                     continue
@@ -401,6 +465,8 @@ def fetch_binance_1m_klines(
                 vol = to_float(item[5], 0.0)
                 if op > 0 and cl > 0:
                     out_b.append({
+                        "symbol": sym,
+                        "price_source": "BYBIT_SPOT",
                         "open_ms": o_ms,
                         "close_ms": o_ms + 59_999.0,
                         "open": op,
@@ -426,11 +492,13 @@ def fetch_binance_1m_klines(
         o_qs = urllib.parse.urlencode(okx_params)
         raw_o = tx("GET", f"{DEFAULT_OKX_SPOT_KLINES}?{o_qs}", {}, None, timeout)
         data_o = decode_transport_result(raw_o, "OKX Spot 1m")
-        o_list = (data_o or {}).get("data") if isinstance(data_o, dict) else None
+        o_list = data_o.get("data") if isinstance(data_o, dict) and str(data_o.get("code", 0)) == "0" else None
         if isinstance(o_list, list) and o_list:
-            out_o: list[dict[str, float]] = []
+            out_o: list[dict[str, Any]] = []
             for item in o_list:
                 if not isinstance(item, (list, tuple)) or len(item) < 6:
+                    continue
+                if len(item) >= 9 and str(item[8]) != "1":
                     continue
                 o_ms = to_float(item[0], 0.0)
                 op = to_float(item[1], 0.0)
@@ -440,6 +508,8 @@ def fetch_binance_1m_klines(
                 vol = to_float(item[5], 0.0)
                 if op > 0 and cl > 0:
                     out_o.append({
+                        "symbol": sym,
+                        "price_source": "OKX_SPOT",
                         "open_ms": o_ms,
                         "close_ms": o_ms + 59_999.0,
                         "open": op,
@@ -462,60 +532,59 @@ def fetch_crypto_short_context_batch(
     *,
     timeout: float = 6.0,
     transport: TransportFn | None = None,
+    now: datetime | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """并发抓取一批币种的 1m K 线与可选本机 1s WebSocket 实时盘口/CVD 快照。"""
+    """先按真实收包时间截取已闭合现货分钟。外部注入的回放只作诊断。"""
     uniq = sorted({str(s).strip().upper() for s in symbols if str(s).strip()})
-    if not uniq:
+    if not uniq or (now is not None and now.utcoffset() is None):
         return {}
-
+    fixed_ms = now.timestamp() * 1000 if now is not None else None
     ws_snaps: dict[str, dict[str, Any]] = {}
-    try:
-        from quant_system.prism_core.realtime.ws_stream import _FEEDS, is_tick_fresh  # type: ignore[attr-defined]
+    if now is None:
+        try:
+            from quant_system.prism_core.realtime.ws_stream import _FEEDS
 
-        for feed in list(_FEEDS.values()):
-            snaps = feed.all_snapshots()
-            for sym in uniq:
-                tk = snaps.get(sym)
-                if tk and is_tick_fresh(tk, max_age_ms=15_000):
-                    ws_snaps[sym] = tk
-    except Exception:  # noqa: BLE001
-        pass
+            feed = _FEEDS.get("binance")
+            if feed is not None:
+                ws_snaps = feed.all_snapshots()
+        except Exception:  # noqa: BLE001
+            pass
 
-    klines_by_sym: dict[str, list[dict[str, float]]] = {}
+    def fetch(sym: str) -> tuple[list[dict[str, Any]], float]:
+        # 请求发出时尚未闭合的柱不能因网络延迟而被认作完整收盘价。
+        cutoff = fixed_ms if fixed_ms is not None else datetime.now(timezone.utc).timestamp() * 1000
+        rows = fetch_binance_1m_klines(sym, limit=45, end_ms=int(cutoff) - 1, timeout=timeout, transport=transport)
+        received = cutoff if transport is not None and fixed_ms is not None else datetime.now(timezone.utc).timestamp() * 1000
+        if fixed_ms is not None and received > fixed_ms:
+            return [], received
+        return _closed_klines_only(rows, cutoff), received
+
     if len(uniq) == 1 or transport is not None:
-        for sym in uniq:
-            klines_by_sym[sym] = fetch_binance_1m_klines(sym, limit=45, timeout=timeout, transport=transport)
+        snapshots = {sym: fetch(sym) for sym in uniq}
     else:
         with ThreadPoolExecutor(max_workers=min(6, len(uniq))) as pool:
-            futs = {
-                sym: pool.submit(fetch_binance_1m_klines, sym, limit=45, timeout=timeout, transport=None)
-                for sym in uniq
-            }
-            for sym, fut in futs.items():
-                try:
-                    klines_by_sym[sym] = fut.result(timeout=timeout + 2.0)
-                except Exception:  # noqa: BLE001
-                    klines_by_sym[sym] = []
+            snapshots = dict(zip(uniq, pool.map(fetch, uniq)))
 
     out: dict[str, dict[str, Any]] = {}
-    for sym in uniq:
-        kl = klines_by_sym.get(sym) or []
+    for sym, (kl, received) in snapshots.items():
         ws = ws_snaps.get(sym) or {}
-        # 严格防永续/现货基差错配：spot_price 与 window_open_price 必须 100% 同源现货口径！
-        # 严禁拿 USD-M 永续 mark_price 直接减现货开盘价（贴水基差会把真涨盘误判为假跌盘）。
-        spot_kl = float(kl[-1]["close"]) if kl else 0.0
-        spot_ws_fallback = to_float(ws.get("mark_price") or ws.get("last_price"), 0.0)
-        spot = spot_kl if spot_kl > 0 else spot_ws_fallback
-        price_src = "BINANCE_SPOT" if spot_kl > 0 else ("FUTURES_WS_FALLBACK" if spot_ws_fallback > 0 else "NONE")
+        tick = ws.get("last_update_ms")
+        if (type(tick) not in (int, float) or not 0 <= received - tick <= 15000
+                or ws.get("symbol", sym) != sym):
+            ws = {}
         cvd_ratio = to_float(ws.get("cvd_15s_ratio"), 1.0)
         bid_q = to_float(ws.get("bid_qty"), 0.0)
         ask_q = to_float(ws.get("ask_qty"), 0.0)
         obi = ((bid_q - ask_q) / (bid_q + ask_q)) if (bid_q + ask_q) > 0 else 0.0
+        src = kl[-1].get("price_source") if kl else "NONE"
         out[sym] = {
             "symbol": sym,
-            "spot_price": spot,
-            "price_source": price_src,
-            "ws_active": spot_ws_fallback > 0,
+            "spot_price": kl[-1]["close"] if kl else 0.0,
+            "price_source": src,
+            "price_verified": bool(transport is None and now is None and src in _SPOT_SOURCES),
+            "received_ms": received,
+            "ws_update_ms": ws.get("last_update_ms"),
+            "ws_active": bool(ws),
             "cvd_15s_ratio": cvd_ratio if cvd_ratio > 0 else 1.0,
             "obi_imbalance": round(max(-1.0, min(1.0, obi)), 4),
             "klines": kl,
@@ -615,7 +684,7 @@ def compute_cross_asset_breadth(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """跨主流加密币种（BTC/ETH/SOL/XRP）同步广度与龙头方向共振计算（严格过滤未闭合 K 线与精确 60s 锚点）。"""
-    if not isinstance(context_map, dict) or not context_map:
+    if not isinstance(context_map, dict) or not context_map or (now is not None and now.utcoffset() is None):
         return {
             "symbols_count": 0,
             "up_1m_count": 0,
@@ -639,16 +708,13 @@ def compute_cross_asset_breadth(
     for sym, ctx in context_map.items():
         if not isinstance(ctx, dict):
             continue
-        klines = list(ctx.get("klines") or [])
-        closed_kl = _closed_klines_only(klines, now_ms=now_ms)
-        eff_kl = closed_kl if len(closed_kl) >= 2 else klines
-        closes = [float(k.get("close") or 0.0) for k in klines if float(k.get("close") or 0.0) > 0]
-        spot = float(ctx.get("spot_price") or (closes[-1] if closes else 0.0))
-        if spot <= 0 or len(closes) < 2:
+        klines = _visible_spot(ctx, sym, now_ms)
+        if len(klines) < 2:
             continue
-        r1_raw = _rolling_anchor_return(klines, spot, now_ms=now_ms, lookback_ms=60_000.0, fallback_neg_idx=-2)
-        r3_raw = _rolling_anchor_return(klines, spot, now_ms=now_ms, lookback_ms=180_000.0, fallback_neg_idx=-4)
-        if r3_raw == 0.0 and len(closes) < 4:
+        spot, anchor = klines[-1]["close"], klines[-1]["close_ms"]
+        r1_raw = _rolling_anchor_return(klines, spot, now_ms=anchor, lookback_ms=60_000.0, fallback_neg_idx=-2)
+        r3_raw = _rolling_anchor_return(klines, spot, now_ms=anchor, lookback_ms=180_000.0, fallback_neg_idx=-4)
+        if r3_raw == 0.0 and len(klines) < 4:
             r3_raw = r1_raw
         r1 = r1_raw * 100.0
         r3 = r3_raw * 100.0
@@ -657,7 +723,7 @@ def compute_cross_asset_breadth(
             up_cnt += 1
         elif r1 < -0.005:
             dn_cnt += 1
-        vol_info = estimate_parkinson_ewma_vol(eff_kl)
+        vol_info = estimate_parkinson_ewma_vol(klines)
         if str(vol_info.get("jump_regime") or "") == "JUMP_FAT_TAIL":
             shock_cnt += 1
         if str(sym).upper() == "BTCUSDT":
@@ -769,72 +835,45 @@ def price_crypto_short_market(
     if not sym:
         return None
     ctx = (context_map or {}).get(sym)
-    if not ctx or float(ctx.get("spot_price") or 0.0) <= 0.0:
+    if not ctx or (now is not None and now.utcoffset() is None):
         return None
 
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     now_ms = ref_now.timestamp() * 1000.0
+    if "observed_ts" in market:
+        observed = market["observed_ts"]
+        if type(observed) not in (int, float) or not 0 < observed <= ref_now.timestamp():
+            return None
     start_dt = _parse_utc_iso(market.get("event_start_utc"))
     end_dt = _parse_utc_iso(market.get("end_date"))
-    interval_sec = max(60, int(market.get("short_interval_sec") or 300))
-
-    if end_dt is not None:
-        sec_rem = max(1.0, (end_dt - ref_now).total_seconds())
-    else:
-        sec_rem = float(interval_sec)
-
-    window_started = True
-    if start_dt is not None and ref_now < start_dt:
-        window_started = False
-        sec_rem = float(interval_sec)
-
-    klines: list[dict[str, float]] = list(ctx.get("klines") or [])
-    spot = float(ctx["spot_price"])
-    cvd_ratio = float(ctx.get("cvd_15s_ratio") or 1.0)
-    obi_imb = float(ctx.get("obi_imbalance") or 0.0)
-
-    # 严格排除尚未收盘闭合的当前 1m 残缺 K 线，使用 Parkinson 高低极差 + 双速 EWMA 无偏估计波动率
-    closed_klines = _closed_klines_only(klines, now_ms=now_ms)
-    vol_bars = closed_klines if len(closed_klines) >= 6 else (klines[:-1] if len(klines) >= 7 else klines)
-    vol_info = estimate_parkinson_ewma_vol(vol_bars)
+    klines = _visible_spot(ctx, sym, now_ms)
+    if not klines or not start_dt or not end_dt or end_dt <= ref_now or start_dt >= end_dt:
+        return None
+    interval_sec = (end_dt - start_dt).total_seconds()
+    window_started = start_dt <= ref_now
+    sec_rem = (end_dt - ref_now).total_seconds() if window_started else interval_sec
+    spot, anchor = klines[-1]["close"], klines[-1]["close_ms"]
+    tick = ctx.get("ws_update_ms")
+    ws_active = (ctx.get("ws_active") is True and type(tick) in (int, float)
+                 and 0 <= now_ms - tick <= 15000 and tick <= ctx.get("received_ms", now_ms))
+    cvd_ratio = float(ctx.get("cvd_15s_ratio") or 1.0) if ws_active else 1.0
+    obi_imb = float(ctx.get("obi_imbalance") or 0.0) if ws_active else 0.0
+    vol_info = estimate_parkinson_ewma_vol(klines)
     sigma_1m = float(vol_info["sigma_1m"])
     jump_regime = str(vol_info["jump_regime"])
     nu_df = float(vol_info["nu_df"])
 
-    ret_1m = _rolling_anchor_return(klines, spot, now_ms=now_ms, lookback_ms=60_000.0, fallback_neg_idx=-2)
-    ret_3m = _rolling_anchor_return(klines, spot, now_ms=now_ms, lookback_ms=180_000.0, fallback_neg_idx=-4)
+    ret_1m = _rolling_anchor_return(klines, spot, now_ms=anchor, lookback_ms=60_000.0, fallback_neg_idx=-2)
+    ret_3m = _rolling_anchor_return(klines, spot, now_ms=anchor, lookback_ms=180_000.0, fallback_neg_idx=-4)
 
-    # 精确匹配 Chainlink 60s TWAP 开盘基准价 K = TWAP[start-60s, start]（优先取开盘前 1m 完整 K 线 OHLC4 均值）
+    # 现货分钟均价只是开盘前的代理。缺少该分钟时不能借用窗口内后来的价格。
     window_open = spot
-    realized_final_twap: float | None = None
-    if window_started and start_dt is not None and klines:
-        start_ms = start_dt.timestamp() * 1000.0
-        pre_target_ms = start_ms - 60_000.0
-        pre_bar = min(klines, key=lambda k: abs(float(k["open_ms"]) - pre_target_ms))
-        if abs(float(pre_bar["open_ms"]) - pre_target_ms) <= 15_000.0:
-            ohlc = [float(pre_bar.get(fld) or 0.0) for fld in ("open", "high", "low", "close")]
-            if all(v > 0.0 for v in ohlc):
-                window_open = sum(ohlc) / 4.0
-        else:
-            matched = None
-            best_diff = 1e18
-            for k in klines:
-                diff = abs(float(k["open_ms"]) - start_ms)
-                if diff < best_diff and diff <= 65_000.0:
-                    best_diff = diff
-                    matched = k
-            if matched is not None and float(matched["open"]) > 0:
-                window_open = float(matched["open"])
-
-        # 进入最后 60s TWAP 锁定期时，以最后一分钟 K 线已实现 OHLC+现价估算已锁定均价
-        if sec_rem < 60.0 and end_dt is not None:
-            final_bar_ms = end_dt.timestamp() * 1000.0 - 60_000.0
-            fbar = min(klines, key=lambda k: abs(float(k["open_ms"]) - final_bar_ms))
-            if abs(float(fbar["open_ms"]) - final_bar_ms) <= 20_000.0:
-                fo = float(fbar.get("open") or spot)
-                fh = float(fbar.get("high") or spot)
-                fl = float(fbar.get("low") or spot)
-                realized_final_twap = (fo + fh + fl + spot) / 4.0
+    if window_started:
+        target_ms = start_dt.timestamp() * 1000 - 60000
+        pre_bar = next((k for k in klines if k["open_ms"] == target_ms), None)
+        if pre_bar is None:
+            return None
+        window_open = sum(pre_bar[k] for k in ("open", "high", "low", "close")) / 4
 
     priced = compute_student_t_jump_up_probability(
         spot_price=spot,
@@ -850,11 +889,10 @@ def price_crypto_short_market(
         interval_sec=float(interval_sec),
         btc_lead_z=(0.0 if sym == "BTCUSDT" else float(btc_lead_z)),
         twap_mode=True,
-        realized_final_twap=realized_final_twap,
     )
 
     coin_lbl = sym.replace("USDT", "")
-    win_tag = f"{interval_sec // 60}m"
+    win_tag = f"{int(interval_sec // 60)}m"
     px_fmt = ",.4f" if spot < 10.0 else ",.2f"
     spot_s = format(spot, px_fmt)
     open_s = format(window_open, px_fmt)
@@ -890,8 +928,12 @@ def price_crypto_short_market(
         "ret_3m_pct": round(ret_3m * 100.0, 4),
         "cvd_15s_ratio": round(cvd_ratio, 3),
         "obi_imbalance": round(obi_imb, 3),
-        "price_source": str(ctx.get("price_source") or "BINANCE_SPOT"),
-        "ws_active": bool(ctx.get("ws_active")),
+        "price_source": str(ctx.get("price_source") or "UNKNOWN"),
+        "price_verified": ctx.get("price_verified") is True and ctx.get("price_source") in _SPOT_SOURCES
+                          and "received_ms" in ctx,
+        "price_received_ms": ctx.get("received_ms"),
+        "price_close_ms": anchor,
+        "ws_active": ws_active,
         "pro_case": pro_case,
         "model_source": "STUDENT_T_JUMP_2.0",
     }
@@ -951,156 +993,98 @@ def auto_settle_expired_crypto_bets(
     transport: TransportFn | None = None,
     client: Any = None,
 ) -> list[dict[str, Any]]:
-    """自动结算全部到期预测模拟持仓（优先查询 Polymarket 官方 Gamma 裁决，消除交易所单点假结算）并回填真实 Brier。"""
-    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    state = ledger.state or {}
-    raw_positions = state.get("positions")
-    pos_list: list[dict[str, Any]] = (
-        list(raw_positions)
-        if isinstance(raw_positions, list)
-        else (list(raw_positions.values()) if isinstance(raw_positions, dict) else [])
-    )
-    outcome_cache: dict[tuple[str, int, int], tuple[float, float, bool] | None] = {}
-    gamma_cache: dict[str, dict[str, Any] | None] = {}
+    """仅按官方裁决结算。分钟线只能用于诊断，待决仓位继续占用资金。"""
+    from quant_system.engine.paper_validation import evidence_time
 
-    gamma_client = client
-    if gamma_client is None and transport is None:
-        try:
-            from quant_system.prediction.polymarket_client import PolymarketClient
+    ref_now = now or datetime.now(timezone.utc)
+    if ref_now.utcoffset() is None:
+        return []
+    if client is None and transport is None:
+        from quant_system.prediction.polymarket_client import PolymarketClient
 
-            gamma_client = PolymarketClient(timeout=5.0)
-        except Exception:  # noqa: BLE001
-            gamma_client = None
+        client = PolymarketClient(timeout=5.0)
+    if not callable(getattr(client, "fetch_market_resolution", None)):
+        return []
 
-    def _resolve_official_gamma(mid: str) -> bool | None:
-        if gamma_client is None or not hasattr(gamma_client, "fetch_market_resolution"):
+    cache: dict[str, tuple[dict[str, Any], datetime] | None] = {}
+
+    def _official(rec: dict[str, Any]) -> tuple[dict[str, Any], datetime] | None:
+        mid = str(rec.get("market_id") or "").strip()
+        if not mid or str(rec.get("venue") or "polymarket").strip().lower() != "polymarket":
             return None
-        if mid not in gamma_cache:
-            gamma_cache[mid] = gamma_client.fetch_market_resolution(mid, timeout=5.0)
-        info = gamma_cache.get(mid)
-        if isinstance(info, dict) and info.get("resolved") and info.get("outcome_yes_won") is not None:
-            return bool(info["outcome_yes_won"])
-        return None
+        try:
+            if ref_now - evidence_time(rec["end_date"]) < timedelta(seconds=12):
+                return None
+            if mid not in cache:
+                cache[mid] = None
+                info = client.fetch_market_resolution(mid, timeout=5.0)
+                # 截止时间来自扫描开始。裁决实际收到前，不能校准本轮信号。
+                observed = datetime.now(timezone.utc)
+                if not isinstance(info, dict) or info.get("resolved") is not True:
+                    return None
+                if "received_utc" in info and evidence_time(info["received_utc"]) > observed:
+                    return None
+                cache[mid] = (info, max(ref_now, observed))
+            return cache[mid]
+        except (TypeError, KeyError, ValueError, OverflowError):
+            return None
 
+    raw_positions = (ledger.state or {}).get("positions") or []
+    positions = raw_positions.values() if isinstance(raw_positions, dict) else raw_positions
     settled: list[dict[str, Any]] = []
-    for pos in pos_list:
-        if not isinstance(pos, dict):
+    for pos in list(positions):
+        result = _official(pos) if isinstance(pos, dict) else None
+        if result is None:
             continue
-        mid = str(pos.get("market_id") or "").strip()
-        if not mid:
+        info, observed = result
+        won = info.get("outcome_yes_won")
+        if type(won) is not bool and not (won is None and info.get("is_void") is True):
             continue
-        end_dt = _parse_utc_iso(pos.get("end_date"))
-        if end_dt is None:
-            continue
-        elapsed_after_end = (ref_now - end_dt).total_seconds()
-        if elapsed_after_end < 12.0:
-            continue
-
-        is_short = bool(pos.get("is_crypto_short"))
-        sym = str(pos.get("underlying_symbol") or "").strip().upper()
-        venue = str(pos.get("venue") or "polymarket").strip().lower()
-        open_px = 0.0
-        close_px = 0.0
-        outcome_up_won: bool | None = None
-        resolution_method = ""
-
-        # 1) 优先官方 Polymarket Gamma 真实裁决（100% 对齐 Chainlink TWAP / UMA 预言机，适用于全部 5m 与慢盘！）
-        if venue in {"", "polymarket"} and (client is not None or transport is None):
-            outcome_up_won = _resolve_official_gamma(mid)
-            if outcome_up_won is not None:
-                resolution_method = "POLYMARKET_GAMMA_OFFICIAL"
-
-        # 2) 仅在离线单测显式传入币安 transport 或 Gamma 延迟 >180s 时，回退币安 1m K 线估算
-        if outcome_up_won is None and is_short and sym:
-            start_dt = _parse_utc_iso(pos.get("event_start_utc"))
-            if start_dt is not None and (transport is not None or elapsed_after_end >= 180.0):
-                resolved = _resolve_crypto_window_outcome(
-                    sym, start_dt, end_dt, transport=transport, cache=outcome_cache
-                )
-                if resolved is not None:
-                    open_px, close_px, outcome_up_won = resolved
-                    resolution_method = "BINANCE_KLINE_FALLBACK"
-
-        if outcome_up_won is None:
-            continue
-
-        res = ledger.settle_market(market_id=mid, outcome_yes_won=outcome_up_won, now=ref_now)
+        mid = str(pos["market_id"])
+        res = ledger.settle_market(
+            market_id=mid, outcome_yes_won=won, payout_per_share=0.5 if won is None else None,
+            now=observed, verdict=info,
+        )
         if res.get("ok"):
             settled.append({
                 "market_id": mid,
-                "symbol": sym,
-                "open_price": open_px,
-                "close_price": close_px,
-                "outcome_up_won": outcome_up_won,
-                "resolution_method": resolution_method,
+                "symbol": str(pos.get("underlying_symbol") or "").strip().upper(),
+                "open_price": 0.0,
+                "close_price": 0.0,
+                "outcome_up_won": won,
+                "settled_utc": observed.astimezone(timezone.utc).isoformat(),
+                "resolution_method": "POLYMARKET_GAMMA_OFFICIAL",
                 "pnl_usd": res.get("pnl_usd", 0.0),
             })
 
-    def _resolve_rec_outcome(mid: str, rec_obj: dict[str, Any], *, force_short: bool = False) -> bool | None:
-        end_dt_loc = _parse_utc_iso(rec_obj.get("end_date"))
-        if not mid or end_dt_loc is None:
-            return None
-        elapsed = (ref_now - end_dt_loc).total_seconds()
-        if elapsed < 12.0:
-            return None
-        out: bool | None = None
-        v_loc = str(rec_obj.get("venue") or "polymarket").strip().lower()
-        if v_loc in {"", "polymarket"} and (client is not None or transport is None):
-            out = _resolve_official_gamma(mid)
-        if out is None and (force_short or rec_obj.get("is_crypto_short")):
-            start_dt_loc = _parse_utc_iso(rec_obj.get("event_start_utc"))
-            sym_loc = str(rec_obj.get("underlying_symbol") or "").strip().upper()
-            if start_dt_loc is not None and sym_loc and (transport is not None or elapsed >= 180.0):
-                resolved_loc = _resolve_crypto_window_outcome(
-                    sym_loc, start_dt_loc, end_dt_loc, transport=transport, cache=outcome_cache
-                )
-                if resolved_loc is not None:
-                    _, _, out = resolved_loc
-        return out
-
-    # 第二阶段：为已到期的盘中提前平仓单回填真实到期 Brier 分（优先官方 Gamma 裁决）
-    if hasattr(ledger, "backfill_early_exit_brier"):
-        raw_settled = list((ledger.state or {}).get("settled") or [])
-        backfilled = 0
-        for rec in raw_settled:
-            if backfilled >= 25:
-                break
-            if not isinstance(rec, dict) or str(rec.get("settlement_type") or "") != "EARLY_EXIT":
+    # 已离场的记录只回填诊断评分，影子组不使用真实资金。
+    for key, method, limit in (
+        ("settled", "backfill_early_exit_brier", 25),
+        ("shadow_5m_open", "settle_shadow_observation", 30),
+    ):
+        apply_result = getattr(ledger, method, None)
+        if not callable(apply_result):
+            continue
+        for rec in list((ledger.state or {}).get(key) or []):
+            if not isinstance(rec, dict):
                 continue
-            if rec.get("model_brier") is not None and rec.get("market_brier") is not None:
+            kwargs = {}
+            if key == "settled":
+                if rec.get("settlement_type") != "EARLY_EXIT" or not rec.get("pending_brier_backfill", True):
+                    continue
+                if rec.get("model_brier") is not None and rec.get("market_brier") is not None:
+                    continue
+                kwargs["settled_utc"] = str(rec.get("settled_utc") or "")
+            result = _official(rec)
+            if result is None:
                 continue
-            mid = str(rec.get("market_id") or "").strip()
-            outcome_up_won = _resolve_rec_outcome(mid, rec)
-            if outcome_up_won is None:
+            info, observed = result
+            won = info.get("outcome_yes_won")
+            if type(won) is not bool and not (won is None and info.get("is_void") is True):
                 continue
-            bf = ledger.backfill_early_exit_brier(
-                market_id=mid,
-                outcome_yes_won=outcome_up_won,
-                settled_utc=str(rec.get("settled_utc") or ""),
-                now=ref_now,
-            )
-            if bf.get("ok"):
-                backfilled += 1
-
-    # 第三阶段：结算已到期的 5m/15m 零资金影子对照组记录（独立追踪对照 Brier，不触碰资金）
-    if hasattr(ledger, "settle_shadow_observation"):
-        shadow_open = list((ledger.state or {}).get("shadow_5m_open") or [])
-        sh_done = 0
-        for s_rec in shadow_open:
-            if sh_done >= 30:
-                break
-            if not isinstance(s_rec, dict):
-                continue
-            mid = str(s_rec.get("market_id") or "").strip()
-            outcome_up_won = _resolve_rec_outcome(mid, s_rec, force_short=True)
-            if outcome_up_won is None:
-                continue
-            sh_res = ledger.settle_shadow_observation(
-                market_id=mid,
-                outcome_yes_won=outcome_up_won,
-                now=ref_now,
-            )
-            if sh_res.get("ok"):
-                sh_done += 1
-
+            if apply_result(market_id=str(rec["market_id"]), outcome_yes_won=won,
+                            now=observed, verdict=info, **kwargs).get("ok"):
+                limit -= 1
+                if limit == 0:
+                    break
     return settled

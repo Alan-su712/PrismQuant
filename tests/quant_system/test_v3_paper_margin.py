@@ -102,10 +102,10 @@ def test_paper_broker_margin_buying_power_and_daily_interest(tmp_path: Path):
     with pytest.raises(BrokerError):
         pb.submit_limit("META", "BUY", 1.0, 100.0)
 
-    # 成交：现金变为 -$3,500，净资产维持 $10,000
+    # 满额融资只在零价差、零手续费时恰好满足上限，价差损耗另测。
     q_fill = {
-        "NVDA": Quote("NVDA", 99.98, 100.0, 100.0, now),
-        "AMD": Quote("AMD", 99.98, 100.0, 100.0, now),
+        "NVDA": Quote("NVDA", 100.0, 100.0, 100.0, now),
+        "AMD": Quote("AMD", 100.0, 100.0, 100.0, now),
     }
     pb.sync(q_fill)
     assert pb.cash() == -3500.0
@@ -508,7 +508,7 @@ def test_runner_calm_bull_135x_entry_and_fill_end_to_end(tmp_path: Path, monkeyp
     buys = [o for o in broker.open_orders() if o.side == "BUY"]
     assert len(buys) == 3
     total_buy_notional = sum(o.quantity * o.limit_price for o in buys)
-    assert 13_000.0 <= total_buy_notional <= 13_510.0
+    assert 13_000.0 <= total_buy_notional <= 13_500.0
 
     # 下一周期撮合成交 -> 进入负现金模拟融资状态，总仓位 ~1.35x
     clock["now"] = _et(2026, 11, 23, 11, 1)
@@ -516,7 +516,7 @@ def test_runner_calm_bull_135x_entry_and_fill_end_to_end(tmp_path: Path, monkeyp
     assert len(broker.positions()) == 3
     assert broker.cash() < -3000.0
     assert st2["calm_bull_turbo"]["margin_borrowed_usd"] > 3000.0
-    assert 1.30 <= st2["calm_bull_turbo"]["actual_gross_ratio"] <= 1.37
+    assert 1.30 <= st2["calm_bull_turbo"]["actual_gross_ratio"] <= 1.35
 
 
 def test_dashboard_exposes_calm_bull_turbo_and_margin_fields(tmp_path: Path):

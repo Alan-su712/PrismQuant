@@ -30,11 +30,11 @@ from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
 
 
 def test_v2_ledger_real_taker_fee_gas_and_early_exit_slippage_deduction(tmp_path: Path) -> None:
-    """验证 place_paper_bet 真实扣减 Taker 费率+Gas、close_position_early 真实扣滑点+卖费并支持 Brier 回填。"""
+    """买卖按模拟成交份额扣费，预算包含固定成本，卖出扣除滑点后支持评分回填。"""
     t0 = datetime(2026, 12, 10, 10, 0, 0, tzinfo=timezone.utc)
     lg = PredictionPaperLedger(ledger_path=tmp_path / "ledger.json", initial_capital=1000.0)
 
-    # 50c 峰值费率严格等于 0.0625 * 0.5 * 0.5 = 0.015625 (1.5625%)
+    # 压力系数下每份费用为 0.015625 美元，相当于成交额的 3.125%。
     assert abs(compute_taker_fee_rate(0.50) - 0.015625) < 1e-9
 
     res = lg.place_paper_bet(
@@ -49,8 +49,11 @@ def test_v2_ledger_real_taker_fee_gas_and_early_exit_slippage_deduction(tmp_path
     )
     assert res["ok"] is True
     pos = res["position"]
-    expected_fee = round(40.0 * 0.015625, 4)
-    expected_net = round(40.0 - expected_fee - DEFAULT_POLYGON_GAS_USD, 4)
+    # 总预算 40 美元，预留 0.02 美元固定成本，份额四位精度向下取整。
+    expected_fee = round(77.5369 * 0.015625, 5)
+    expected_net = 77.5369 * 0.50
+    assert pos["shares"] == 77.5369
+    assert expected_net + expected_fee + DEFAULT_POLYGON_GAS_USD <= 40.0
     assert pos["fee_usd"] == expected_fee
     assert pos["gas_usd"] == DEFAULT_POLYGON_GAS_USD
     assert pos["net_stake_usd"] == expected_net
@@ -71,7 +74,7 @@ def test_v2_ledger_real_taker_fee_gas_and_early_exit_slippage_deduction(tmp_path
     assert ex["ok"] is True
     eff_px = 0.80 * (1.0 - 200.0 / 10000.0)
     gross = pos["shares"] * eff_px
-    exit_fee = round(gross * compute_taker_fee_rate(eff_px), 4)
+    exit_fee = round(pos["shares"] * compute_taker_fee_rate(eff_px), 5)
     expected_proceeds = round(gross - exit_fee - DEFAULT_POLYGON_GAS_USD, 2)
     assert ex["proceeds_usd"] == expected_proceeds
     assert ex["proceeds_usd"] < round(pos["shares"] * 0.80, 2)
@@ -99,7 +102,7 @@ def test_arb_basket_abolishes_blind_settlement_and_enforces_locked_profit_and_fe
     future_end = (t0 + timedelta(days=2)).isoformat()
     lg = PredictionPaperLedger(ledger_path=tmp_path / "arb_ledger.json", initial_capital=1000.0)
 
-    # 1) 即使 leg_slippage_bps=0，0.495 + 0.495 = 0.99 扣除双边 Taker 费率 (~1.56%) + Gas 后 locked_profit <= 0 必须拒单
+    # 即使无滑点，双腿各 0.495 美元也不足以覆盖模拟手续费与固定成本。
     no_edge = lg.place_paper_arb_basket(
         arb_id="arb-fee-eaten",
         arb_type="COMPLETE_SET_YES",
@@ -116,15 +119,15 @@ def test_arb_basket_abolishes_blind_settlement_and_enforces_locked_profit_and_fe
     )
     assert no_edge["ok"] is False
 
-    # 2) 真实大幅正锁利建仓，记录双边费率与 Gas
+    # 模拟扣费后仍有正收益的对照组。
+    from tests.quant_system.arb_evidence import synthetic_legs, synthetic_verdicts
+
+    legs = synthetic_legs({"b1": .40, "b2": .45}, future_end)
     ok_res = lg.place_paper_arb_basket(
         arb_id="arb-real-1",
         arb_type="COMPLETE_SET_YES",
         title="Deep Discount Complete Set",
-        legs=[
-            {"market_id": "b1", "side": "YES", "ask_price": 0.40, "end_date": future_end},
-            {"market_id": "b2", "side": "YES", "ask_price": 0.45, "end_date": future_end},
-        ],
+        legs=legs,
         bundle_units=50.0,
         guaranteed_payout_per_unit=1.0,
         end_date=future_end,
@@ -151,7 +154,7 @@ def test_arb_basket_abolishes_blind_settlement_and_enforces_locked_profit_and_fe
     # 4) 传入官方核验兑付后正式结算释放现金
     verified = lg.settle_expired_arb_baskets(
         now=t0 + timedelta(days=3, minutes=5),
-        official_payouts={"arb-real-1": 50.0},
+        official_payouts={"arb-real-1": synthetic_verdicts(legs, t0 + timedelta(days=3, minutes=5))},
     )
     assert len(verified) == 1
     assert verified[0]["resolution_verified"] is True
@@ -342,25 +345,28 @@ def test_auto_runner_reentrancy_lock_sell_slippage_focus_and_barrier_l2(tmp_path
         entry_prob=0.50,
         calibrated_prob_side=0.68,
         stake_usd=40.0,
-        extra_meta={"clob_token_yes": "tok-tp-yes", "strategy_pillar": "DERIBIT_SURFACE"},
+        extra_meta={"clob_token_yes": "tok-tp-yes", "strategy_pillar": "DERIBIT_SURFACE",
+                    "condition_id": "cond-tp", "venue": "polymarket", "end_date": (t0 + timedelta(hours=1)).isoformat()},
         now=t0 - timedelta(hours=1),
     )
     assert bet["ok"] is True
 
-    # 卖盘簿故意设置薄买一 (20 shares @ 0.95) + 深买二 (200 shares @ 0.90)，卖出 ~78 shares 必产生明显吃档滑点！
+    # 两档吃完仍能达到 0.92 的止盈门槛，同时保留明显的吃档滑点。
     class _StubClient:
         def fetch_clob_book(self, token_id: str, *, timeout: float | None = None) -> dict[str, Any]:
             assert token_id == "tok-tp-yes"
             return {
                 "token_id": token_id,
-                "best_bid": 0.95,
-                "best_ask": 0.96,
-                "bid_depth_usd": 199.0,
+                "market": "cond-tp", "book_verified": True,
+                "book_ts": t0.timestamp() - 1, "book_received_ts": t0.timestamp(),
+                "best_bid": 0.97,
+                "best_ask": 0.98,
+                "bid_depth_usd": 203.4,
                 "bids": [
-                    {"price": 0.95, "size": 20.0},
-                    {"price": 0.90, "size": 200.0},
+                    {"price": 0.97, "size": 20.0},
+                    {"price": 0.92, "size": 200.0},
                 ],
-                "asks": [{"price": 0.96, "size": 100.0}],
+                "asks": [{"price": 0.98, "size": 100.0}],
                 "book_source": "CLOB_L2",
             }
 
@@ -439,11 +445,11 @@ def test_auto_runner_reentrancy_lock_sell_slippage_focus_and_barrier_l2(tmp_path
     # 验证 Early TP 真实吃档滑点已传入 close_position_early 并扣减回款
     assert len(res1["early_exits"]) == 1
     ex_item = res1["early_exits"][0]
-    assert ex_item["exit_slippage_bps"] > 300.0  # 20@0.95 + ~58@0.90 均价约 0.913，相对 0.95 滑点约 390bps
+    assert ex_item["exit_slippage_bps"] > 300.0
     reloaded = PredictionPaperLedger(ledger_path=ledger_path).state
     assert reloaded["positions"] == []
     assert reloaded["settled"][0]["exit_slippage_bps"] > 300.0
-    assert reloaded["settled"][0]["effective_exit_prob"] < 0.95
+    assert 0.92 <= reloaded["settled"][0]["effective_exit_prob"] < 0.95
 
 
 def test_autopilot_arb_and_tail_carry_readonly_and_deribit_barrier_l2(tmp_path: Path, monkeypatch) -> None:
@@ -554,10 +560,14 @@ def test_autopilot_arb_and_tail_carry_readonly_and_deribit_barrier_l2(tmp_path: 
 
 def test_slow_lp_maker_rewards_min_size_dynamic_tick_and_shadow_flag(tmp_path: Path) -> None:
     """验证 Slow LP 强制校验 rewards_min_size、动态读取 tick_size 及 shadow_estimate_only=True 标注。"""
+    from tests.quant_system.test_slow_lp_evidence import lp_books
+
     t0 = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
     mkts = [
         {
             "id": "slow-minsz",
+            "conditionId": "condition",
+            "outcomes": ["Yes", "No"],
             "question": "Will CPI print below 2.5%?",
             "endDate": (t0 + timedelta(days=20)).isoformat(),
             "liquidityNum": 80_000.0,
@@ -570,12 +580,14 @@ def test_slow_lp_maker_rewards_min_size_dynamic_tick_and_shadow_flag(tmp_path: P
         }
     ]
     sp = tmp_path / "slow_lp.json"
-    books = {"tok-s1-y": {"best_bid": 0.495, "best_ask": 0.505, "tick_size": 0.001}}
+
+    def books(sec):
+        return lp_books("tok-s1-y", t0 + timedelta(seconds=sec), .495, .505, tick_size=.001)
 
     r1 = step_slow_lp_paper_engine(
         quote_notional_usd=25.0,
         raw_markets_override=mkts,
-        clob_books_override=books,
+        clob_books_override=books(0),
         state_path=sp,
         now=t0,
     )
@@ -590,7 +602,7 @@ def test_slow_lp_maker_rewards_min_size_dynamic_tick_and_shadow_flag(tmp_path: P
     r2 = step_slow_lp_paper_engine(
         quote_notional_usd=25.0,
         raw_markets_override=mkts,
-        clob_books_override=books,
+        clob_books_override=books(60),
         state_path=sp,
         now=t0 + timedelta(seconds=60),
     )
@@ -601,7 +613,7 @@ def test_slow_lp_maker_rewards_min_size_dynamic_tick_and_shadow_flag(tmp_path: P
     r3 = step_slow_lp_paper_engine(
         quote_notional_usd=60.0,
         raw_markets_override=mkts,
-        clob_books_override=books,
+        clob_books_override=books(120),
         state_path=sp,
         now=t0 + timedelta(seconds=120),
     )
@@ -609,7 +621,7 @@ def test_slow_lp_maker_rewards_min_size_dynamic_tick_and_shadow_flag(tmp_path: P
     r4 = step_slow_lp_paper_engine(
         quote_notional_usd=60.0,
         raw_markets_override=mkts,
-        clob_books_override=books,
+        clob_books_override=books(180),
         state_path=sp,
         now=t0 + timedelta(seconds=180),
     )

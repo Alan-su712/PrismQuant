@@ -6,7 +6,9 @@ import ast
 import builtins
 import hashlib
 import math
+import os
 import re
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -112,6 +114,7 @@ _SAFE_BUILTINS_NAMES: tuple[str, ...] = (
 )
 
 _LOCK = threading.RLock()
+_REVISION_KEY = os.urandom(32)
 _CUSTOM_IDS: set[str] = set()
 _LAST_LOADED_META: list[dict[str, Any]] = []
 _LAST_REJECTED_META: list[dict[str, Any]] = []
@@ -540,6 +543,26 @@ def _wrap_custom_target_fn(
     return _runner
 
 
+def _read_strategy_version(path: Path) -> tuple[bytes, str, os.stat_result]:
+    """对本次实际读取的文件生成仅本进程可复核的版本，目录不返回路径或内容摘要。"""
+    def identity(info: os.stat_result) -> tuple[int, ...]:
+        return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
+
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise OSError("策略必须是未链接的普通文件")
+    with path.open("rb") as handle:
+        data = handle.read(MAX_CUSTOM_STRATEGY_BYTES + 1)
+    info = path.lstat()
+    if identity(before) != identity(info) or info.st_nlink != 1:
+        raise OSError("读取期间文件已变化")
+    version = hashlib.blake2s(key=_REVISION_KEY, digest_size=16)
+    version.update(os.fsencode(path.resolve()) + b"\0")
+    version.update(repr(identity(info)).encode())
+    version.update(data)
+    return data, version.hexdigest(), info
+
+
 def _load_one_custom_file(
     file_path: Path,
     *,
@@ -547,7 +570,8 @@ def _load_one_custom_file(
 ) -> tuple[Any | None, dict[str, Any] | None, dict[str, Any] | None]:
     """加载单个自定义策略文件，返回 (StrategySpec | None, loaded_meta | None, rejected_meta | None)。"""
     try:
-        source = file_path.read_text(encoding="utf-8")
+        data, revision, info = _read_strategy_version(file_path)
+        source = data.decode("utf-8")
     except Exception as exc:
         return None, None, {
             "file": file_path.name,
@@ -629,12 +653,13 @@ def _load_one_custom_file(
         summary=summary,
     )
 
-    mtime_iso = datetime.fromtimestamp(file_path.stat().st_mtime, tz=timezone.utc).isoformat()
+    mtime_iso = datetime.fromtimestamp(info.st_mtime, tz=timezone.utc).isoformat()
     loaded_meta = {
         "id": strat_id,
         "name": label_cn,
         "summary": summary,
         "file": file_path.name,
+        "revision": revision,
         "universe": list(universe),
         "max_positions": max_pos,
         "max_position_pct": max_pct,
@@ -674,12 +699,19 @@ def reload_custom_strategies(
                 elif meta_err is not None:
                     rejected.append(meta_err)
 
-        _LAST_LOADED_META[:] = loaded
+        _LAST_LOADED_META[:] = [dict(row) for row in loaded]
         _LAST_REJECTED_META[:] = rejected
         return {
-            "directory": str(target_dir),
+            "directory": "user_strategies",
             "loaded": list(loaded),
-            "rejected": list(rejected),
+            # 详细报错可能包含源码片段或个人路径，仅在显式查看源码时提供。
+            "rejected": [
+                {"file": row["file"], "ok": False, "violations": [
+                    {"line": v["line"], "code": v["code"], "message": "策略未通过加载检查"}
+                    for v in row["violations"]
+                ]}
+                for row in rejected
+            ],
             "loaded_count": len(loaded),
             "rejected_count": len(rejected),
         }
@@ -793,7 +825,7 @@ def save_custom_strategy(
         return 200, {
             "ok": True,
             "file": clean_name,
-            "strategy": meta_ok,
+            "strategy": next((row for row in snap["loaded"] if row["file"] == clean_name), None),
             "custom": snap,
             "audit_report": _build_full_audit_report(
                 audit,
@@ -895,22 +927,77 @@ def delete_custom_strategy(
     registry_dict: dict[str, Any],
     *,
     user_dir: Path | None = None,
+    expected: dict | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """安全删除自定义策略文件并从注册表热卸载（绝不触碰内置策略）。"""
     sid = str(strategy_id or "").strip()
     target_dir = Path(user_dir) if user_dir is not None else default_user_strategies_dir()
     with _LOCK:
         spec = registry_dict.get(sid)
+        conflict = 409, {"ok": False, "error": "策略文件已变化，请刷新列表后重试"}
+        if expected is not None:
+            if (not isinstance(expected, dict) or set(expected) != {"file", "revision"}
+                    or not all(isinstance(v, str) and v.strip() for v in expected.values())):
+                return 400, {"ok": False, "error": "删除条件必须包含文件名和版本"}
+            matches = [row for row in _LAST_LOADED_META if row["id"] == sid]
+            if (not getattr(spec, "is_custom", False) or spec.source_file != expected["file"]
+                    or len(matches) != 1 or any(matches[0][k] != v for k, v in expected.items())):
+                return conflict
         if spec is None or not getattr(spec, "is_custom", False):
             return 404, {"ok": False, "error": f"未找到可删除的自定义策略：{sid}"}
         fname = str(getattr(spec, "source_file", "") or "")
         if not fname:
             return 400, {"ok": False, "error": "策略缺少源文件名元数据"}
-        candidate = (target_dir / Path(fname).name).resolve()
-        if candidate.parent != target_dir.resolve():
+        candidate = target_dir / Path(fname).name
+        if candidate.is_symlink() or candidate.resolve().parent != target_dir.resolve():
+            if expected is not None:
+                return conflict
             return 400, {"ok": False, "error": "非法文件路径"}
-        if candidate.exists():
-            candidate.unlink()
+        if expected is not None:
+            # 外部编辑器不受进程锁约束。先原子改名，再核对实际取得的对象，绝不直接删除原路径。
+            claimed = target_dir / f".strategy-{os.urandom(16).hex()}.pending"
+            try:
+                reviewed, revision, before = _read_strategy_version(candidate)
+                if not before.st_ino or revision != expected["revision"] or os.path.lexists(claimed):
+                    return conflict
+                candidate.rename(claimed)
+            except OSError:
+                return conflict
+            try:
+                actual, _, after = _read_strategy_version(claimed)
+                # 改名可能改变元数据更新时间，核对文件身份、修改时间与完整字节。
+                if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+                        or reviewed != actual):
+                    raise OSError("策略已变化")
+                # 已打开的写句柄可能随改名继续指向旧对象。按已审核长度回读，不能仅比较时间戳。
+                with claimed.open("rb") as handle:
+                    current = os.fstat(handle.fileno())
+                    if (not os.path.samestat(after, current) or current.st_nlink != 1
+                            or handle.read(len(reviewed) + 1) != reviewed):
+                        raise OSError("策略已变化")
+                if os.path.lexists(candidate):
+                    raise OSError("原文件名已被占用")
+                claimed.unlink()
+            except OSError:
+                try:
+                    # 恢复时不得覆盖另一份新文件。其他平台的重命名允许覆盖，需用排他建链。
+                    if os.name == "nt":
+                        claimed.rename(candidate)
+                    else:
+                        os.link(claimed, candidate, follow_symlinks=False)
+                        claimed.unlink()
+                except OSError:
+                    return 409, {"ok": False, "recovery_required": True,
+                                 "error": "未能安全还原策略，已保留暂存件，请核对策略目录中的 .pending 文件"}
+                return conflict
+        elif candidate.exists():
+            try:
+                info = candidate.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return 400, {"ok": False, "error": "策略必须是未链接的普通文件"}
+                candidate.unlink()
+            except OSError:
+                return conflict
         snap = reload_custom_strategies(registry_dict, user_dir=target_dir)
         return 200, {"ok": True, "deleted": sid, "file": fname, "custom": snap}
 

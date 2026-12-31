@@ -7,19 +7,14 @@ using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Controls;
 
-/// <summary>
-/// 桌面端专属：Win11 亚克力迷你悬浮盯盘条（Always-on-Top Mini Ticker v2）。
-/// - SizeToContent.Width 自适应宽度，彻底杜绝涨跌幅文字与右侧按钮重叠裁切
-/// - 外层透明预留阴影留白，彻底消除圆角外的直角裁边与双框重影
-/// - 实时接收 QQQ / SPY / BTC / ETH 最新价与 display_change_pct（盘前/盘后 23h 实时代理）
-/// </summary>
+/// <summary>悬浮条按当前行情源显示成交价，单独标注账户模式和渠道。</summary>
 public sealed class MiniTickerWindow : Window
 {
     private readonly Action _onRestoreMain;
     private readonly Action<string, string> _onOpenSymbol;
-    private readonly Dictionary<string, (TextBlock Px, TextBlock Chg)> _slots = new(StringComparer.OrdinalIgnoreCase);
-    private readonly TextBlock _eqTxt = new() { Text = "$--", FontSize = 11.5, FontWeight = FontWeight.SemiBold, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
-    private readonly Avalonia.Controls.Shapes.Ellipse _dot = new() { Width = 7, Height = 7, Fill = new SolidColorBrush(Color.Parse("#22C55E")), VerticalAlignment = VerticalAlignment.Center };
+    private readonly Dictionary<string, (TextBlock Source, TextBlock Px, TextBlock Chg)> _slots = new(StringComparer.OrdinalIgnoreCase);
+    private readonly TextBlock _eqTxt = new() { Text = "—", FontSize = UiScale.Caption, FontWeight = FontWeight.SemiBold, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Avalonia.Controls.Shapes.Ellipse _dot = new() { Width = 7, Height = 7, Fill = new SolidColorBrush(Color.Parse("#64748B")), VerticalAlignment = VerticalAlignment.Center };
     private readonly Border _shell;
 
     public MiniTickerWindow(Action onRestoreMain, Action<string, string> onOpenSymbol)
@@ -27,11 +22,10 @@ public sealed class MiniTickerWindow : Window
         _onRestoreMain = onRestoreMain;
         _onOpenSymbol = onOpenSymbol;
 
-        Title = "PrismQuant Mini Ticker";
+        Title = "PrismQuant · 悬浮盯盘";
         SizeToContent = SizeToContent.Width;
-        Height = 52;
-        MinWidth = 660;
-        Width = 720;
+        Height = 70;
+        MinWidth = 620;
         CanResize = false;
         Topmost = true;
         ShowInTaskbar = false;
@@ -45,7 +39,7 @@ public sealed class MiniTickerWindow : Window
         var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 8,
+            Spacing = UiScale.Gap,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(12, 0, 8, 0),
         };
@@ -53,13 +47,15 @@ public sealed class MiniTickerWindow : Window
         var brand = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 6,
+            Spacing = UiScale.Unit,
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         brand.Children.Add(_dot);
-        brand.Children.Add(new TextBlock { Text = "PQ", FontSize = 11.5, FontWeight = FontWeight.Bold, VerticalAlignment = VerticalAlignment.Center });
-        brand.Children.Add(_eqTxt);
+        var account = new StackPanel { Spacing = UiScale.Fine };
+        account.Children.Add(new TextBlock { Text = "PrismQuant", FontSize = UiScale.Caption, FontWeight = FontWeight.SemiBold, Classes = { "muted" } });
+        account.Children.Add(_eqTxt);
+        brand.Children.Add(account);
         brand.PointerPressed += (_, e) =>
         {
             if (e.ClickCount >= 2) { _onRestoreMain(); e.Handled = true; }
@@ -69,22 +65,27 @@ public sealed class MiniTickerWindow : Window
 
         var defs = new[]
         {
-            ("tradfi", "QQQ", "NDX"),
-            ("tradfi", "SPY", "SPX"),
+            ("tradfi", "QQQ", "QQQ"),
+            ("tradfi", "SPY", "SPY"),
             ("crypto", "BTCUSDT", "BTC"),
             ("crypto", "ETHUSDT", "ETH"),
         };
 
         foreach (var (mkt, sym, label) in defs)
         {
-            var px = new TextBlock { Text = "--", FontSize = 11.5, FontWeight = FontWeight.SemiBold, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
-            var chg = new TextBlock { Text = "", FontSize = 10.5, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
-            _slots[sym] = (px, chg);
-
-            var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-            sp.Children.Add(new TextBlock { Text = label, FontSize = 10.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center });
-            sp.Children.Add(px);
-            sp.Children.Add(chg);
+            var px = new TextBlock { Text = "--", FontSize = UiScale.Caption, FontWeight = FontWeight.SemiBold, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
+            var chg = new TextBlock { Text = "", FontSize = UiScale.Micro, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
+            var source = new TextBlock { Text = "待同步", FontSize = UiScale.Micro, Classes = { "muted" } };
+            _slots[sym] = (source, px, chg);
+            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit };
+            head.Children.Add(new TextBlock { Text = label, FontSize = UiScale.Caption, FontWeight = FontWeight.SemiBold });
+            head.Children.Add(source);
+            var values = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit };
+            values.Children.Add(px);
+            values.Children.Add(chg);
+            var sp = new StackPanel { MinWidth = 92, Spacing = UiScale.Fine };
+            sp.Children.Add(head);
+            sp.Children.Add(values);
 
             string capM = mkt, capS = sym;
             var btn = new Button
@@ -93,7 +94,7 @@ public sealed class MiniTickerWindow : Window
                 Classes = { "ghost" },
                 Padding = new Thickness(8, 3),
                 BorderThickness = new Thickness(0),
-                CornerRadius = new CornerRadius(12),
+                CornerRadius = UiScale.Medium,
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
             btn.Click += (_, _) => { _onRestoreMain(); _onOpenSymbol(capM, capS); };
@@ -105,9 +106,9 @@ public sealed class MiniTickerWindow : Window
             Content = "↗",
             Classes = { "icon-btn" },
             Width = 24,
-            Height = 24,
+            Height = UiScale.CompactControl,
             Padding = new Thickness(0),
-            FontSize = 11.5,
+            FontSize = UiScale.Caption,
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
         };
@@ -119,9 +120,9 @@ public sealed class MiniTickerWindow : Window
             Content = "×",
             Classes = { "icon-btn" },
             Width = 24,
-            Height = 24,
+            Height = UiScale.CompactControl,
             Padding = new Thickness(0),
-            FontSize = 13,
+            FontSize = UiScale.Body,
             VerticalAlignment = VerticalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
         };
@@ -131,7 +132,7 @@ public sealed class MiniTickerWindow : Window
         var actions = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Spacing = 4,
+            Spacing = UiScale.Unit,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(4, 0, 10, 0),
         };
@@ -147,9 +148,9 @@ public sealed class MiniTickerWindow : Window
 
         _shell = new Border
         {
-            Height = 36,
+            Height = 54,
             Margin = new Thickness(8),
-            CornerRadius = new CornerRadius(18),
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(1),
             BoxShadow = new BoxShadows(new BoxShadow { Blur = 14, OffsetY = 3, Color = Color.FromArgb(0x55, 0, 0, 0) }),
             Child = grid,
@@ -182,35 +183,25 @@ public sealed class MiniTickerWindow : Window
         return b;
     }
 
-    private void FitWidthToContent()
+    internal void UpdateQuotes(MarketChannel channel, QuoteBatch? batch)
     {
-        try
+        foreach (string symbol in channel.IsEquity ? new[] { "QQQ", "SPY" } : ["BTCUSDT", "ETHUSDT"])
         {
-            _shell.Measure(new Size(double.PositiveInfinity, 52));
-            double desired = Math.Ceiling(_shell.DesiredSize.Width) + 12;
-            double target = Math.Clamp(desired, 640, 1180);
-            if (Math.Abs(Width - target) >= 4)
+            var slot = _slots[symbol];
+            slot.Source.Text = channel.Label;
+            var item = batch?.Quotes.GetValueOrDefault(symbol) ?? default;
+            slot.Px.Text = QuoteDisplay.Price(item.Px);
+            slot.Chg.Text = item.Px > 0 ? QuoteDisplay.Change(item.Pct) : "";
+            slot.Chg.Foreground = UiFactory.ResBrush(item.Pct switch
             {
-                SizeToContent = SizeToContent.Manual;
-                Width = target;
-            }
+                > 0 => "GainBrush", < 0 => "LossBrush", _ => "TextSecondaryBrush",
+            }, "#94A3B8");
         }
-        catch { }
     }
 
-    public void UpdateQuote(string symbol, string pxText, string chgText, bool isGain)
+    internal void UpdateEquity(string display, bool online)
     {
-        if (!_slots.TryGetValue(symbol, out var slot)) return;
-        slot.Px.Text = pxText;
-        slot.Chg.Text = chgText;
-        slot.Chg.Foreground = UiFactory.ResBrush(isGain ? "GainBrush" : "LossBrush", isGain ? "#22C55E" : "#EF4444");
-        FitWidthToContent();
-    }
-
-    public void UpdateEquity(double equityUsd, bool online)
-    {
-        _eqTxt.Text = equityUsd > 0 ? $"${equityUsd:N0}" : "$--";
-        _dot.Fill = new SolidColorBrush(Color.Parse(online ? "#22C55E" : "#EF4444"));
-        FitWidthToContent();
+        _eqTxt.Text = display;
+        _dot.Fill = UiFactory.ResBrush(online ? "GainBrush" : "WarnBrush", "#94A3B8");
     }
 }

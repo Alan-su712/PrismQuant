@@ -14,8 +14,8 @@ namespace PrismQuantDesktop.Services;
 /// <summary>
 /// 交易平台官方品牌 Logo 工厂（4K 纯 Skia GPU 抗锯齿超椭圆 + 矢量/三线性 Mipmap 渲染）：
 /// - 所有图标圆角均通过 Skia 硬件亚像素抗锯齿着色器绘制，彻底消除 Avalonia Border.ClipToBounds 锯齿毛边
-/// - 几何标志（Binance / OKX / Bitget / Gate.io / KuCoin / Hyperliquid / IBKR / Polymarket）走纯 Skia 矢量无限锐利绘制
-/// - 图形与文字商标（Schwab / Alpaca / Tradier / Bybit）走 SKImage + Mipmap 三线性高质量采样，4K 缩放零模糊
+/// - 几何标志（Binance / OKX / Bitget / Gate.io / KuCoin / Hyperliquid / Polymarket）走纯 Skia 矢量无限锐利绘制
+/// - 图形与文字商标（Schwab / IBKR / Alpaca / Tradier / Bybit）走 SKImage + Mipmap 三线性高质量采样，4K 缩放零模糊
 /// </summary>
 public static class VenueBrandLogos
 {
@@ -23,8 +23,8 @@ public static class VenueBrandLogos
 
     public sealed record VenueMeta(
         string Id,
-        string NameCn,
         string NameEn,
+        string NameCn,
         string Tagline,
         string AccentHex,
         string BgHex,
@@ -159,7 +159,8 @@ public static class VenueBrandLogos
                     var img = LoadSkImage(meta.AssetFile);
                     if (img != null)
                     {
-                        float inset = meta.NeedsDarkBackdrop ? s * 0.06f : -s * 0.02f;
+                        // 盈透官网原图自带安全边距，按原始画幅展示。
+                        float inset = meta.Id is "ibkr" or "bitget" ? 0 : meta.NeedsDarkBackdrop ? s * 0.06f : -s * 0.02f;
                         var dst = new SKRect(inset, inset, s - inset, s - inset);
                         using var imgPaint = new SKPaint
                         {
@@ -173,7 +174,7 @@ public static class VenueBrandLogos
 
                 // 3. 仅对极深色底图标加 0.75px 极细微内边，让黑底图标在深色卡片上清晰可辨且绝不泛白描边
                 string idLow = meta.Id.ToLowerInvariant();
-                if (idLow is "binance" or "binance_prediction" or "bybit" or "okx" or "ibkr" or "alpaca" or "hyperliquid")
+                if (idLow is "binance" or "binance_prediction" or "bybit" or "okx" or "alpaca" or "hyperliquid")
                 {
                     using var edgePaint = new SKPaint
                     {
@@ -265,32 +266,6 @@ public static class VenueBrandLogos
                     return true;
                 }
 
-                if (id == "bitget")
-                {
-                    using var bg = new SKPaint { IsAntialias = true };
-                    bg.Shader = SKShader.CreateLinearGradient(
-                        new SKPoint(0, 0), new SKPoint(s, s),
-                        [new SKColor(0x00, 0xF0, 0xFF), new SKColor(0x00, 0xB8, 0xD9)],
-                        [0f, 1f], SKShaderTileMode.Clamp);
-                    c.DrawRect(rect, bg);
-                    using var pen = new SKPaint
-                    {
-                        IsAntialias = true,
-                        Style = SKPaintStyle.Stroke,
-                        StrokeWidth = s * 0.105f,
-                        StrokeCap = SKStrokeCap.Square,
-                        StrokeJoin = SKStrokeJoin.Miter,
-                        Color = new SKColor(0x09, 0x13, 0x1A),
-                    };
-                    using var p1 = new SKPath();
-                    p1.MoveTo(s * 0.46f, s * 0.24f); p1.LineTo(s * 0.25f, s * 0.45f); p1.LineTo(s * 0.50f, s * 0.58f);
-                    c.DrawPath(p1, pen);
-                    using var p2 = new SKPath();
-                    p2.MoveTo(s * 0.54f, s * 0.76f); p2.LineTo(s * 0.75f, s * 0.55f); p2.LineTo(s * 0.50f, s * 0.42f);
-                    c.DrawPath(p2, pen);
-                    return true;
-                }
-
                 if (id == "gateio")
                 {
                     using var bg = new SKPaint { IsAntialias = true, Color = SKColors.White };
@@ -356,22 +331,6 @@ public static class VenueBrandLogos
                     blob.CubicTo(s * 0.46f, s * 0.44f, s * 0.42f, s * 0.36f, s * 0.29f, s * 0.36f);
                     blob.Close();
                     c.DrawPath(blob, mint);
-                    return true;
-                }
-
-                if (id == "ibkr")
-                {
-                    using var bg = new SKPaint { IsAntialias = true, Color = new SKColor(0x11, 0x13, 0x19) };
-                    c.DrawRect(rect, bg);
-                    using var red = new SKPaint { IsAntialias = true, Color = new SKColor(0xE1, 0x1D, 0x38) };
-                    using var darkRed = new SKPaint { IsAntialias = true, Color = new SKColor(0x9E, 0x11, 0x26) };
-                    using var tri1 = new SKPath();
-                    tri1.MoveTo(s * 0.24f, s * 0.16f); tri1.LineTo(s * 0.52f, s * 0.16f); tri1.LineTo(s * 0.24f, s * 0.58f); tri1.Close();
-                    c.DrawPath(tri1, red);
-                    using var tri2 = new SKPath();
-                    tri2.MoveTo(s * 0.24f, s * 0.58f); tri2.LineTo(s * 0.66f, s * 0.84f); tri2.LineTo(s * 0.24f, s * 0.84f); tri2.Close();
-                    c.DrawPath(tri2, darkRed);
-                    c.DrawCircle(s * 0.64f, s * 0.50f, s * 0.135f, red);
                     return true;
                 }
 

@@ -12,14 +12,16 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+from contextvars import ContextVar
 import hashlib
 import json
 import math
+import re
 import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
@@ -28,10 +30,23 @@ import numpy as np
 
 from quant_system.io_utils import FileLock
 from quant_system.paths import RUNTIME
+from quant_system.research_os.availability import (
+    capture_key, day_start, filing_day, iso_day, resolve_availability, snapshot_available_ts,
+)
 
 DEFAULT_WAREHOUSE_PATH = RUNTIME / "research_os" / "market_warehouse.duckdb"
 _DUCKDB_LOCK = threading.RLock()
-_SCHEMA_VERSION = 2
+_OPRA_NOWAIT = ContextVar("opra_nowait", default=False)
+_SCHEMA_VERSION = 11
+_SNAPSHOT_KEYS = {
+    "options_surface_snapshots": "as_of_date, symbol",
+    "tradfi_shadow_perp_snapshots": "perp_symbol, venue",
+}
+# 先按带时区的整秒排序，再逐位比较小数，避免微秒截断或带偏移的字符串改变先后顺序。
+_CAPTURE_ORDER = r"""
+    TRY_CAST(regexp_replace(captured_utc, '\.[0-9]+', '') AS TIMESTAMPTZ) DESC NULLS LAST,
+    rtrim(regexp_extract(captured_utc, '\.([0-9]+)', 1), '0') DESC
+"""
 _SCHEMA_INIT_LOCK = threading.Lock()
 _INITIALIZED_SCHEMAS: set[tuple[str, int]] = set()
 
@@ -108,6 +123,86 @@ def _migrate_sec_structured_events_pk_if_needed(con: duckdb.DuckDBPyConnection) 
         raise
 
 
+def _ensure_availability_columns(con: duckdb.DuckDBPyConnection) -> None:
+    """保留旧宏观表原件，升级时仅复制可解析的观测，不补造发布时间。"""
+    con.execute("BEGIN TRANSACTION")
+    try:
+        if "retired_ns" not in {c[1] for c in con.execute("PRAGMA table_info('rich_bar_versions')").fetchall()}:
+            con.execute("ALTER TABLE rich_bar_versions ADD COLUMN retired_ns BIGINT")
+            # 旧库只删了当前值，没有保留清理时刻。保留原件，不能再把孤立版本当作历史可见。
+            con.execute("""
+                UPDATE rich_bar_versions v SET retired_ns=0 WHERE NOT EXISTS (
+                    SELECT 1 FROM rich_bars b
+                    WHERE b.market=v.market AND b.symbol=v.symbol AND b.interval=v.interval AND b.ts=v.ts
+                )
+            """)
+        if "available_ts" not in {c[1] for c in con.execute("PRAGMA table_info('macro_pit_series')").fetchall()}:
+            con.execute("ALTER TABLE macro_pit_series RENAME TO macro_pit_series_v1")
+            con.execute(_MACRO_SCHEMA)
+            con.execute("""
+                INSERT INTO macro_pit_series
+                SELECT series_id, obs_date, CAST(day AS VARCHAR), value, source, updated_utc,
+                       CAST(epoch(day) AS BIGINT), NULL, NULL
+                FROM (
+                    SELECT *, greatest(CAST(obs_date AS DATE) + 1, CAST(available_date AS DATE)) AS day
+                    FROM macro_pit_series_v1
+                    WHERE try_cast(obs_date AS DATE) IS NOT NULL AND try_cast(available_date AS DATE) IS NOT NULL
+                )
+            """)
+        for table in ("sec_structured_events", "sec_pit_filings"):
+            for field in ("available_ts", "release_ts", "received_ts"):
+                con.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {field} BIGINT")
+        for table in _SNAPSHOT_KEYS:
+            if "available_ts" in {c[1] for c in con.execute(f"PRAGMA table_info('{table}')").fetchall()}:
+                continue
+            if table == "options_surface_snapshots":
+                con.execute("ALTER TABLE options_surface_snapshots RENAME TO options_surface_snapshots_v1")
+                con.execute(_OPTIONS_SCHEMA)
+                con.execute("INSERT INTO options_surface_snapshots SELECT *, NULL FROM options_surface_snapshots_v1")
+            else:
+                con.execute("ALTER TABLE tradfi_shadow_perp_snapshots ADD COLUMN available_ts BIGINT")
+            # 旧库也走同一套向上取整规则，避免先转数据库时间类型时丢失纳秒。
+            con.create_function(
+                "_pq_snapshot_ts",
+                lambda captured, day: snapshot_available_ts({"captured_utc": captured, "as_of_date": day}),
+                ["VARCHAR", "VARCHAR"], "BIGINT", null_handling="special",
+            )
+            try:
+                con.execute(f"UPDATE {table} SET available_ts = _pq_snapshot_ts(captured_utc, as_of_date)")
+            finally:
+                con.remove_function("_pq_snapshot_ts")
+        for table, keys in _SNAPSHOT_KEYS.items():
+            fields = {c[1] for c in con.execute(f"PRAGMA table_info('{table}')").fetchall()}
+            if "capture_key" in fields:
+                continue
+            con.execute(f"ALTER TABLE {table} ADD COLUMN capture_key VARCHAR")
+            if table == "options_surface_snapshots":
+                con.execute("ALTER TABLE options_surface_snapshots ADD COLUMN first_source VARCHAR")
+                con.execute("UPDATE options_surface_snapshots SET first_source=data_source")
+            con.create_function("_pq_capture", capture_key, ["VARCHAR"], "VARCHAR", null_handling="special")
+            try:
+                con.execute(f"UPDATE {table} SET capture_key=_pq_capture(captured_utc)")
+            finally:
+                con.remove_function("_pq_capture")
+            # 升级前同一采集时刻可能有多个拼写。保留原件，仅允许最晚可用记录参与回放。
+            con.execute(f"""
+                UPDATE {table} SET capture_key=NULL WHERE rowid IN (
+                    SELECT rowid FROM {table} WHERE capture_key IS NOT NULL
+                    QUALIFY row_number() OVER (
+                        PARTITION BY {keys}, capture_key ORDER BY available_ts DESC NULLS FIRST, captured_utc
+                    ) > 1
+                )
+            """)
+        con.execute("ALTER TABLE options_surface_snapshots ADD COLUMN IF NOT EXISTS opra_proof VARCHAR")
+        con.execute("COMMIT")
+    except Exception:
+        con.execute("ROLLBACK")
+        raise
+    # DuckDB 要求更新列的事务已提交后才能创建该列索引。
+    for table, keys in _SNAPSHOT_KEYS.items():
+        con.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {table}_capture ON {table} ({keys}, capture_key)")
+
+
 def _ensure_warehouse_schema(
     con: duckdb.DuckDBPyConnection,
     db_path: Path,
@@ -122,8 +217,19 @@ def _ensure_warehouse_schema(
                 return
     con.execute(_CREATE_SCHEMA_SQL)
     _migrate_sec_structured_events_pk_if_needed(con)
+    _ensure_availability_columns(con)
     with _SCHEMA_INIT_LOCK:
         _INITIALIZED_SCHEMAS.add(resolved_key)
+
+
+@contextlib.contextmanager
+def opra_warehouse_nowait():
+    """仅收盘前的短查询让路，其他任务保持原来的等待策略。"""
+    token = _OPRA_NOWAIT.set(True)
+    try:
+        yield
+    finally:
+        _OPRA_NOWAIT.reset(token)
 
 
 @contextlib.contextmanager
@@ -132,8 +238,11 @@ def warehouse_connection(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> Iterator[duc
     eff_path = Path(db_path)
     eff_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = eff_path.with_suffix(eff_path.suffix + ".lock")
-    with _DUCKDB_LOCK:
-        with FileLock(lock_path, timeout_s=20.0):
+    urgent = _OPRA_NOWAIT.get()
+    if not _DUCKDB_LOCK.acquire(blocking=not urgent):
+        raise TimeoutError("行情库正在使用，先保留期权原件")
+    try:
+        with FileLock(lock_path, timeout_s=0.1 if urgent else 20.0):
             existed_nonempty = False
             try:
                 existed_nonempty = eff_path.is_file() and eff_path.stat().st_size > 0
@@ -158,6 +267,9 @@ def warehouse_connection(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> Iterator[duc
                     con.close()
                 except Exception:
                     pass
+    finally:
+        _DUCKDB_LOCK.release()
+
 
 CRYPTO_RICH_UNIVERSE: tuple[str, ...] = (
     "BTCUSDT",
@@ -220,12 +332,28 @@ _INTERVAL_SEC: dict[str, int] = {
     "1m": 60,
     "5m": 300,
     "15m": 900,
+    "30m": 1800,
     "1h": 3600,
     "4h": 14400,
     "1d": 86400,
 }
 
-_CREATE_SCHEMA_SQL = """
+_MACRO_SCHEMA = """
+CREATE TABLE IF NOT EXISTS macro_pit_series (
+    series_id TEXT NOT NULL,
+    obs_date TEXT NOT NULL,
+    available_date TEXT NOT NULL,
+    value DOUBLE NOT NULL,
+    source TEXT DEFAULT '',
+    updated_utc TEXT DEFAULT '',
+    available_ts BIGINT NOT NULL,
+    release_ts BIGINT,
+    received_ts BIGINT,
+    PRIMARY KEY (series_id, obs_date, available_ts)
+);
+"""
+
+_BARS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS rich_bars (
     market VARCHAR NOT NULL,
     symbol VARCHAR NOT NULL,
@@ -247,6 +375,9 @@ CREATE TABLE IF NOT EXISTS rich_bars (
     source VARCHAR DEFAULT '',
     PRIMARY KEY (market, symbol, interval, ts)
 );
+CREATE TABLE IF NOT EXISTS rich_bar_versions AS
+    SELECT *, 0::BIGINT AS received_ns, 0::BIGINT AS available_ts FROM rich_bars WHERE FALSE;
+CREATE TABLE IF NOT EXISTS rich_bar_clock (last_ns BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS warehouse_sync_log (
     market VARCHAR NOT NULL,
     symbol VARCHAR NOT NULL,
@@ -273,6 +404,9 @@ CREATE TABLE IF NOT EXISTS corporate_actions (
     detected_utc VARCHAR DEFAULT '',
     PRIMARY KEY (market, symbol, effective_ts)
 );
+"""
+
+_OPTIONS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS options_surface_snapshots (
     as_of_date VARCHAR NOT NULL,
     symbol VARCHAR NOT NULL,
@@ -290,16 +424,32 @@ CREATE TABLE IF NOT EXISTS options_surface_snapshots (
     left_tail_prob DOUBLE DEFAULT 0.0,
     n_contracts BIGINT DEFAULT 0,
     data_source VARCHAR DEFAULT 'schwab_opra_live',
-    PRIMARY KEY (as_of_date, symbol)
+    available_ts BIGINT,
+    PRIMARY KEY (as_of_date, symbol, captured_utc)
 );
-CREATE TABLE IF NOT EXISTS macro_pit_series (
-    series_id TEXT NOT NULL,
-    obs_date TEXT NOT NULL,
-    available_date TEXT NOT NULL,
-    value DOUBLE NOT NULL,
-    source TEXT DEFAULT '',
-    updated_utc TEXT DEFAULT '',
-    PRIMARY KEY (series_id, obs_date)
+"""
+
+_CREATE_SCHEMA_SQL = _MACRO_SCHEMA + _BARS_SCHEMA + _OPTIONS_SCHEMA + """
+CREATE TABLE IF NOT EXISTS opra_daily_prices (
+    symbol VARCHAR NOT NULL, ts BIGINT NOT NULL, o DOUBLE NOT NULL, h DOUBLE NOT NULL,
+    l DOUBLE NOT NULL, c DOUBLE NOT NULL, v DOUBLE NOT NULL,
+    received_ns BIGINT NOT NULL, available_ts BIGINT NOT NULL, PRIMARY KEY(symbol, ts)
+);
+CREATE TABLE IF NOT EXISTS opra_archive_files (
+    as_of_date VARCHAR NOT NULL, file_name VARCHAR NOT NULL, digest VARCHAR NOT NULL,
+    PRIMARY KEY(as_of_date, file_name)
+);
+CREATE TABLE IF NOT EXISTS opra_study_days (
+    session_day DATE PRIMARY KEY, digest VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS opra_study_prices (
+    evidence_id VARCHAR PRIMARY KEY, digest VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS opra_study_seals (
+    is_price BOOLEAN PRIMARY KEY, digest VARCHAR NOT NULL
+);
+CREATE TABLE IF NOT EXISTS opra_archive_manifest (
+    as_of_date VARCHAR PRIMARY KEY, digest VARCHAR NOT NULL, snapshots BIGINT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sec_pit_filings (
     symbol TEXT NOT NULL,
@@ -328,6 +478,7 @@ CREATE TABLE IF NOT EXISTS tradfi_shadow_perp_snapshots (
     bid_depth_usd DOUBLE DEFAULT 0.0,
     ask_depth_usd DOUBLE DEFAULT 0.0,
     spread_bps DOUBLE DEFAULT 0.0,
+    available_ts BIGINT,
     PRIMARY KEY (captured_utc, perp_symbol, venue)
 );
 CREATE TABLE IF NOT EXISTS sec_structured_events (
@@ -373,6 +524,8 @@ def _connect(db_path: Path = DEFAULT_WAREHOUSE_PATH) -> duckdb.DuckDBPyConnectio
 
 
 def _http_get_json(url: str, timeout: float = 8.0) -> Any:
+    from quant_system.venues.base import open_url_live
+
     req = urllib.request.Request(
         url,
         headers={
@@ -380,7 +533,7 @@ def _http_get_json(url: str, timeout: float = 8.0) -> Any:
             "Accept": "application/json",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_url_live(req, timeout=timeout) as resp:
         raw = resp.read(8 * 1024 * 1024)
     return json.loads(raw.decode("utf-8", errors="replace"))
 
@@ -2129,41 +2282,154 @@ _RICH_BARS_COLS = [
 ]
 
 
-def _bulk_upsert_rich_rows(con: duckdb.DuckDBPyConnection, rows: list[tuple[Any, ...]]) -> None:
-    """向量化单事务批量写入 rich_bars（比逐行 executemany 快 200~500 倍）。"""
+def _receipt_ns() -> int:
+    """只取本机实际写入时钟，输入记录不能把首次接收时间移到过去。"""
+    return time.time_ns()
+
+
+def _reported_time(bar: Mapping[str, Any]) -> int:
+    keys = ("available_ts", "received_ts", "available_date")
+    if not any(k in bar for k in keys):
+        return 0
+    times = resolve_availability({"available_ts": 1, **bar}, None)
+    if times is None:
+        raise ValueError("行情可得时间无效")
+    return times[0]
+
+
+def _bar_time(raw: Any) -> int:
+    """行情柱按整秒标记，不允许把小数秒、毫秒或布尔值截断到另一个时间。"""
+    if not (type(raw) is int or isinstance(raw, np.integer) or (isinstance(raw, str) and raw.isdecimal())):
+        raise ValueError("开柱时间必须为整秒")
+    ts = int(raw)
+    if not 0 < ts < 253402300800:
+        raise ValueError("开柱时间越界")
+    return ts
+
+
+def has_synthetic_bars(rows) -> bool:
+    """检查实际采用的每根行情，保留拼接来源里的演示标记。"""
+    return any(row.get("is_synthetic_fallback") or
+               "deterministic_benchmark" in str(row.get("source") or "").lower() for row in rows)
+
+
+def _bar_source(bar: Mapping[str, Any], batch: str) -> str:
+    """行级来源不能被整批标签冲掉。分辨率拼接时保留每根行情的实际渠道。"""
+    if bar.get("is_synthetic_fallback"):
+        return "offline_deterministic_benchmark"
+    actual = str(bar.get("source") or "").strip()
+    if not actual or not batch or actual == batch:
+        return actual or batch or "warehouse"
+    venue, _, kind = batch.partition("_")
+    components = {
+        "1m_5m_bvc": (f"{venue}_1m_bvc", f"{venue}_5m_bvc"),
+        "15m_30m_bvc": (f"{venue}_15m_bvc", f"{venue}_30m_bvc"),
+        "1m_yahoo_5m_bvc": (f"{venue}_1m_bvc", "yahoo_5m_bvc"),
+        "15m_1h_bvc": (f"{venue}_15m_bvc", f"{venue}_1h_bvc"),
+    }
+    if venue in (*_TRADFI_PLATFORM_VENUES, "yahoo") and actual in components.get(kind, ()):
+        return actual
+    return f"conflict:{actual}|{batch}"
+
+
+def _record_bar_receipt(con: duckdb.DuckDBPyConnection) -> int:
+    now = _receipt_ns()
+    clock = con.execute("SELECT MAX(last_ns) FROM rich_bar_clock").fetchall()[0][0]
+    if clock is not None and now < clock:
+        raise ValueError("行情接收时钟回拨")
+    if clock is None:
+        con.execute("INSERT INTO rich_bar_clock VALUES (?)", [now])
+    else:
+        con.execute("UPDATE rich_bar_clock SET last_ns = ?", [now])
+    return now
+
+
+def _retire_rich_rows(
+    con: duckdb.DuckDBPyConnection, now: int, condition: str, params: Sequence[Any] = (),
+) -> None:
+    """在清理时刻结束旧版本可见期，保留清理之前的回放和未验证旧库原件。"""
+    con.execute(f"CREATE TEMP TABLE _pq_retiring AS SELECT * FROM rich_bars WHERE {condition}", params)
+    keys = "v.market=d.market AND v.symbol=d.symbol AND v.interval=d.interval AND v.ts=d.ts"
+    try:
+        con.execute(f"""
+            UPDATE rich_bar_versions v SET retired_ns=? FROM _pq_retiring d
+            WHERE {keys} AND v.retired_ns IS NULL
+        """, [now])
+        con.execute("""
+            INSERT INTO rich_bar_versions
+            SELECT d.*, 0, 0, ? FROM _pq_retiring d
+            ANTI JOIN rich_bar_versions USING (market, symbol, interval, ts)
+        """, [now])
+        con.execute(f"DELETE FROM rich_bars v USING _pq_retiring d WHERE {keys}")
+    finally:
+        con.execute("DROP TABLE _pq_retiring")
+
+
+def _bulk_upsert_rich_rows(
+    con: duckdb.DuckDBPyConnection, rows: list[tuple[Any, ...]], *, now: int,
+    fetch_started_ns: int | None = None,
+) -> None:
+    """在原事务内追加有变化的版本。旧库原值可追溯，但缺少接收证明。"""
     if not rows:
         return
-    try:
-        import pandas as pd
+    import pandas as pd
 
-        df = pd.DataFrame(rows, columns=_RICH_BARS_COLS)
-        con.register("_pq_rich_in", df)
-        try:
-            con.execute(
-                """
-                INSERT OR REPLACE INTO rich_bars (
-                    market, symbol, interval, ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate, taker_ls_ratio, source
-                ) SELECT
-                    market, symbol, interval, ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate, taker_ls_ratio, source
-                FROM _pq_rich_in
-                """
-            )
-        finally:
-            try:
-                con.unregister("_pq_rich_in")
-            except Exception:
-                pass
-        return
-    except Exception:
-        pass
-    con.executemany(
-        """
-        INSERT OR REPLACE INTO rich_bars (
-            market, symbol, interval, ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate, taker_ls_ratio, source
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        rows,
-    )
+    frame = pd.DataFrame(rows, columns=[*_RICH_BARS_COLS, "reported_ts"])
+    key = _RICH_BARS_COLS[:4]
+    frame = frame.drop_duplicates()
+    if frame.duplicated(key).any():
+        raise ValueError("同一批行情有冲突版本")
+    # 开盘标记加周期为最早收盘。未收盘的观测不随时间推移自动变为终版。
+    duration = frame["interval"].map(_INTERVAL_SEC)
+    # 并发抓取跨过收盘时，晚写入不能给早先取到的半根行情补发收盘证明。
+    if fetch_started_ns is not None and fetch_started_ns > now:
+        raise ValueError("行情取数期间时钟回拨")
+    close_clock = now if fetch_started_ns is None else fetch_started_ns
+    closed = duration.notna() & (frame["ts"] + duration <= close_clock // 1_000_000_000)
+    frame["received_ns"] = now
+    frame["available_ts"] = frame.pop("reported_ts").clip(lower=(now + 999_999_999) // 1_000_000_000).where(closed, 0)
+    con.register("_pq_rich_in", frame)
+    try:
+        con.execute("""
+            CREATE TEMP TABLE _pq_previous AS
+            SELECT v.* FROM rich_bar_versions v JOIN _pq_rich_in USING (market, symbol, interval, ts)
+            QUALIFY row_number() OVER (PARTITION BY market, symbol, interval, ts ORDER BY v.received_ns DESC) = 1
+        """)
+        if con.execute("SELECT 1 FROM _pq_previous WHERE received_ns >= ? LIMIT 1", [now]).fetchall():
+            raise ValueError("行情接收时钟未推进")
+        con.execute("""
+            INSERT INTO rich_bar_versions
+            SELECT old.*, 0, 0, NULL FROM rich_bars old JOIN _pq_rich_in USING (market, symbol, interval, ts)
+            ANTI JOIN _pq_previous USING (market, symbol, interval, ts)
+        """)
+        changed = " OR ".join(f"i.{name} IS DISTINCT FROM p.{name}" for name in _RICH_BARS_COLS[4:])
+        con.execute(f"""
+            INSERT INTO rich_bar_versions
+            SELECT i.*, NULL FROM _pq_rich_in i LEFT JOIN _pq_previous p USING (market, symbol, interval, ts)
+            WHERE p.ts IS NULL OR p.retired_ns IS NOT NULL OR {changed} OR (p.available_ts = 0 AND i.available_ts > 0)
+        """)
+        con.execute("""
+            INSERT OR REPLACE INTO rich_bars
+            SELECT * EXCLUDE (received_ns, available_ts) FROM _pq_rich_in
+        """)
+        con.execute("DROP TABLE _pq_previous")
+    finally:
+        con.unregister("_pq_rich_in")
+
+
+def _version_source(as_of_ts: int | None) -> str:
+    if as_of_ts is None:
+        return "rich_bars"
+    if type(as_of_ts) is not int or not 0 < as_of_ts < 253402300800:
+        raise ValueError("无效的行情回放截止秒")
+    return f"""(
+        SELECT * FROM rich_bar_versions
+        WHERE available_ts > 0 AND available_ts <= {as_of_ts}
+          AND received_ns > 0 AND received_ns <= available_ts::HUGEINT * 1000000000
+          AND (retired_ns IS NULL OR retired_ns > {as_of_ts * 1_000_000_000})
+          AND NOT (market = 'tradfi' AND interval = '4h' AND source LIKE '%_1d_bvc')
+        QUALIFY row_number() OVER (PARTITION BY market, symbol, interval, ts ORDER BY received_ns DESC) = 1
+    )"""
 
 
 def upsert_rich_bars(
@@ -2178,20 +2444,16 @@ def upsert_rich_bars(
     """将富微观 K 线向量化单事务写入 DuckDB 仓并更新同步日志。"""
     if not bars:
         return {"ok": False, "inserted": 0}
-    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity"} else "crypto"
+    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity", "tradfi_50"} else "crypto"
     sym = str(symbol).upper()
     iv = str(interval).lower()
     src = source or str(bars[-1].get("source") or "warehouse")
-    preserve_bar_source = (not source) or any(
-        tag in str(source) for tag in ("_1m_5m_", "_15m_30m_", "_1m_yahoo_5m_", "_15m_1h_")
-    )
-
     rows = [
         (
             mkt,
             sym,
             iv,
-            int(b["t"]),
+            _bar_time(b["t"]),
             float(b["o"]),
             float(b["h"]),
             float(b["l"]),
@@ -2205,7 +2467,8 @@ def upsert_rich_bars(
             float(b.get("oi_usd") or 0.0),
             float(b.get("funding_rate") or 0.0),
             float(b.get("taker_ls_ratio") or 1.0),
-            str(b.get("source") or src) if preserve_bar_source else src,
+            _bar_source(b, source),
+            _reported_time(b),
         )
         for b in bars
     ]
@@ -2215,7 +2478,7 @@ def upsert_rich_bars(
     with warehouse_connection(db_path) as con:
         con.execute("BEGIN TRANSACTION")
         try:
-            _bulk_upsert_rich_rows(con, rows)
+            _bulk_upsert_rich_rows(con, rows, now=_record_bar_receipt(con))
             cnt_row = con.execute(
                 "SELECT COUNT(*), MIN(ts), MAX(ts) FROM rich_bars WHERE market=? AND symbol=? AND interval=?",
                 [mkt, sym, iv],
@@ -2266,6 +2529,134 @@ def _rich_rows_to_bars(rows) -> list[dict[str, Any]]:
     return out
 
 
+def _bar_origin(market: str, interval: str, source: str) -> str:
+    """只认证采集器实际输出的来源与周期，允许同券商不同采样粒度聚合。"""
+    venue, _, kind = (source or "").partition("_")
+    if market == "crypto":
+        if source in {"binance_vision_rich", "binance_fapi_rich", "bybit_v5_rich", "okx_v5_rich"}:
+            return source
+        return source if venue in _CRYPTO_PLATFORM_VENUES and kind == "perp_rich" else ""
+    if venue not in (*_TRADFI_PLATFORM_VENUES, "yahoo") or not kind.endswith("_bvc"):
+        return ""
+    sampling = kind.removesuffix("_bvc")
+    if interval in {"5m", "15m"}:
+        allowed = {"1m", "5m", "1m_5m"}
+    elif interval == "1h":
+        allowed = {"15m", "30m", "1h", "15m_30m", "15m_1h"}
+    elif interval == "4h":
+        allowed = {"30m_4h", "1h_4h"}
+    else:
+        allowed = {interval}
+    return venue if sampling in allowed else ""
+
+
+def _retire_fallbacks(
+    con: duckdb.DuckDBPyConnection, now: int, sources: Sequence[tuple[str, str, str, str]] | None = None,
+) -> None:
+    """仅当同一标的的主源已收盘、已收到且已发布，才可让回退源退役。"""
+    if sources is not None and not sources:
+        return
+    # 同步事务只检查本次纯主源批次。维护事务不能在接收时钟未推进时改写刚刚可见的版本。
+    scope, params = "", []
+    if sources is not None:
+        scope = "AND received_ns=? AND (market, symbol, interval) IN (VALUES " + ",".join("(?,?,?)" for _ in sources) + ")"
+        params = [now, *(key for row in sources for key in row[:3])]
+    release_cutoff = (now + 999_999_999) // 1_000_000_000
+    candidates = con.execute(f"""
+        SELECT market, symbol, interval, source, MAX(received_ns // 1000000000 - ts), MAX(received_ns)
+        FROM rich_bar_versions JOIN rich_bars USING (market, symbol, interval, ts, source)
+        WHERE retired_ns IS NULL AND received_ns > 0 AND received_ns <= ?
+          AND available_ts BETWEEN 1 AND ? AND received_ns <= available_ts::HUGEINT * 1000000000
+          {scope}
+        GROUP BY market, symbol, interval, source
+    """, [now, release_cutoff, *params]).fetchall()
+    groups: dict[tuple[str, str], set[str]] = {}
+    unchanged_clock = {(m, s, i) for m, s, i, _, _, last in candidates if sources is None and last == now}
+    for market, symbol, interval, source, elapsed, _ in candidates:
+        if (market, symbol, interval) in unchanged_clock:
+            continue
+        if market not in ("crypto", "tradfi") or interval not in _INTERVAL_SEC or elapsed < _INTERVAL_SEC[interval]:
+            continue
+        origin = _bar_origin(market, interval, source)
+        if origin and origin not in {"yahoo", "binance_vision_rich"}:
+            groups.setdefault((market, interval), set()).add(symbol)
+    for (market, interval), symbols in groups.items():
+        keys = ",".join("?" for _ in symbols)
+        fallback = "source = 'binance_vision_rich'" if market == "crypto" else "left(source, 6) = 'yahoo_'"
+        _retire_rich_rows(
+            con, now, f"market=? AND interval=? AND symbol IN ({keys}) AND {fallback}",
+            [market, interval, *sorted(symbols)],
+        )
+
+
+def check_panel_timing(
+    panel: Mapping[str, Sequence[dict[str, Any]]],
+    market: str,
+    interval: str,
+    *,
+    db_path: Path,
+    as_of_ts: int | None = None,
+    include_receipts: bool = False,
+) -> dict[str, Any]:
+    """核对实际使用版本。信号至少滞后一根，数据须在下一根收盘前到达。"""
+    period = _INTERVAL_SEC.get(interval)
+    result: dict[str, Any] = {"verified": False, "checked": 0, "late": 0, "unmatched": 0}
+    receipts = hashlib.sha256() if include_receipts else None
+    observed_until_ns = 0
+    if include_receipts:
+        result["receipts_id"] = None
+    if not panel or not period or not Path(db_path).is_file() or not all(panel.values()):
+        return result
+    if market in ("tradfi", "tradfi_50", "us_equity", "us_equity_50", "broad_50"):
+        mkt = "tradfi"
+    elif market in ("crypto", "crypto_broad", "crypto_36", "crypto_50"):
+        mkt = "crypto"
+    else:
+        return result
+    cutoff = _receipt_ns() // 1_000_000_000
+    if as_of_ts is not None:
+        if type(as_of_ts) is not int or not 0 < as_of_ts <= cutoff:
+            return result
+        cutoff = as_of_ts
+    with warehouse_connection(db_path) as con:
+        for symbol, bars in sorted(panel.items()):
+            ticks = [b.get("t") for b in bars]
+            if any(type(t) is not int or t <= 0 for t in ticks) or ticks != sorted(set(ticks)):
+                return result
+            rows = con.execute(f"""
+                SELECT ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate,
+                       taker_ls_ratio, source, received_ns, available_ts
+                FROM {_version_source(cutoff)}
+                WHERE market=? AND symbol=? AND interval=? AND ts BETWEEN ? AND ?
+                ORDER BY ts
+            """, [mkt, symbol, interval, ticks[0], ticks[-1]]).fetchall()
+            if _rich_rows_to_bars(rows) != list(bars):
+                result["unmatched"] += 1
+                continue
+            result["checked"] += len(rows)
+            origins = {_bar_origin(mkt, interval, label) for label in {r[-3] for r in rows}}
+            if len(origins) != 1 or "" in origins:
+                result["unmatched"] += 1
+            if receipts is not None:
+                # 历史凭证固定在当时实际使用的版本，后来的清理不改变旧凭证。
+                clocks = [(symbol, r[0], r[-2], r[-1]) for r in rows]
+                receipts.update(json.dumps(clocks, separators=(",", ":")).encode("utf-8"))
+            for row in rows:
+                if receipts is not None:
+                    # 与收据使用同一版行情，避免再次查询时读到事后的修订版。
+                    observed_until_ns = max(observed_until_ns, (row[0] + period) * 1_000_000_000,
+                                            row[-2], row[-1] * 1_000_000_000)
+                if row[-2] < (row[0] + period) * 1_000_000_000:
+                    result["unmatched"] += 1
+                if row[-1] >= row[0] + 2 * period:
+                    result["late"] += 1
+    result["verified"] = result["checked"] > 0 and not result["late"] and not result["unmatched"]
+    if result["verified"] and receipts is not None:
+        result["receipts_id"] = receipts.hexdigest()
+        result["observed_until_ns"] = observed_until_ns
+    return result
+
+
 def get_symbol_date_range(
     market: str,
     symbol: str,
@@ -2312,6 +2703,7 @@ def load_rich_bars_from_warehouse(
     limit: int = 3000,
     start_ts: int | None = None,
     end_ts: int | None = None,
+    as_of_ts: int | None = None,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> list[dict[str, Any]]:
     if not db_path.is_file():
@@ -2335,7 +2727,7 @@ def load_rich_bars_from_warehouse(
             f"""
             SELECT ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate, taker_ls_ratio, source
             FROM (
-                SELECT * FROM rich_bars
+                SELECT * FROM {_version_source(as_of_ts if as_of_ts is not None else end_ts)}
                 WHERE {where_sql}
                 ORDER BY ts DESC
                 LIMIT ?
@@ -2356,6 +2748,7 @@ def load_rich_bars_many(
     interval: str = "15m",
     *,
     limit: int = 3000,
+    as_of_ts: int | None = None,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, list[dict[str, Any]]]:
     """一次连接批量读取多标的富数据（等价于逐标的 load_rich_bars_from_warehouse，省掉重复开库与文件锁开销）。"""
@@ -2364,13 +2757,13 @@ def load_rich_bars_many(
         return {}
     if not db_path.is_file():
         return {sym: [] for sym in sym_list}
-    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity"} else "crypto"
+    mkt = "tradfi" if str(market).lower() in {"tradfi", "us_equity", "tradfi_50"} else "crypto"
     iv = str(interval).lower()
     lim = max(50, int(limit))
-    sql = """
+    sql = f"""
         SELECT ts, o, h, l, c, v, qv, trades, tbv, tbqv, oi, oi_usd, funding_rate, taker_ls_ratio, source
         FROM (
-            SELECT * FROM rich_bars
+            SELECT * FROM {_version_source(as_of_ts)}
             WHERE market=? AND symbol=? AND interval=?
             ORDER BY ts DESC
             LIMIT ?
@@ -2472,6 +2865,7 @@ def sync_rich_universe_to_warehouse(
 
     active_crypto_venue = _resolve_active_crypto_venue(preferred_venue) if mkt == "crypto" else ""
     active_tradfi_venue = _resolve_active_tradfi_venue(preferred_venue) if mkt == "tradfi" else ""
+    fetch_started_ns = _receipt_ns()
     fapi_ok = _probe_binance_fapi_reachable(http_get_json) if mkt == "crypto" else False
     tradfi_vix: list[tuple[int, float]] = []
     tradfi_tnx: list[tuple[int, float]] = []
@@ -2526,6 +2920,7 @@ def sync_rich_universe_to_warehouse(
     results: list[dict[str, Any]] = []
     all_rows: list[tuple[Any, ...]] = []
     valid_meta: list[tuple[str, str, dict[str, Any], int, int]] = []
+    clean_sources: list[tuple[str, str, str, str]] = []
     for sym, bars, src in fetched_list:
         if not sym:
             continue
@@ -2534,11 +2929,13 @@ def sync_rich_universe_to_warehouse(
             continue
         rich = assess_data_richness(bars, interval=iv, market=mkt)
         eff_src = src or str(bars[-1].get("source") or "warehouse")
-        preserve_bar_src = any(tag in str(eff_src) for tag in ("_1m_5m_", "_15m_30m_", "_1m_yahoo_5m_", "_15m_1h_"))
         valid_meta.append((sym, eff_src, rich, int(bars[0]["t"]), int(bars[-1]["t"])))
+        labels = set()
         for b in bars:
+            label = _bar_source(b, src)
+            labels.add(label)
             all_rows.append((
-                mkt, sym, iv, int(b["t"]), float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]),
+                mkt, sym, iv, _bar_time(b["t"]), float(b["o"]), float(b["h"]), float(b["l"]), float(b["c"]),
                 float(b.get("v") or 0.0),
                 float(b.get("qv") or (float(b.get("v") or 0.0) * float(b["c"]))),
                 int(b.get("n") or b.get("trades") or 0),
@@ -2548,30 +2945,23 @@ def sync_rich_universe_to_warehouse(
                 float(b.get("oi_usd") or 0.0),
                 float(b.get("funding_rate") or 0.0),
                 float(b.get("taker_ls_ratio") or 1.0),
-                str(b.get("source") or eff_src) if preserve_bar_src else eff_src,
+                label,
+                _reported_time(b),
             ))
+        origins = {_bar_origin(mkt, iv, label) for label in labels}
+        if origins == {_bar_origin(mkt, iv, eff_src)}:
+            clean_sources.append((mkt, sym, iv, eff_src))
 
     if all_rows:
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        # 同步日志用于判断何时还须补取。实际可用时间仍由写入收据决定。
+        now_iso = datetime.fromtimestamp(fetch_started_ns // 1_000_000_000, timezone.utc).isoformat(timespec="seconds")
         with warehouse_connection(db_path) as con:
             con.execute("BEGIN TRANSACTION")
             try:
                 # 拿到纯官方券商/平台数据时，清理同标的旧回退镜像/yahoo 残留避免混源污染
-                if mkt == "tradfi":
-                    for sym, eff_src, _rich, _min_t, _max_t in valid_meta:
-                        if eff_src.startswith(("schwab_", "alpaca_", "tradier_", "ibkr_")) and "yahoo" not in eff_src:
-                            con.execute(
-                                "DELETE FROM rich_bars WHERE market=? AND symbol=? AND interval=? AND source LIKE 'yahoo_%'",
-                                [mkt, sym, iv],
-                            )
-                elif mkt == "crypto":
-                    for sym, eff_src, _rich, _min_t, _max_t in valid_meta:
-                        if eff_src in {"binance_fapi_rich", "bybit_v5_rich", "okx_v5_rich"} or eff_src.endswith("_perp_rich"):
-                            con.execute(
-                                "DELETE FROM rich_bars WHERE market=? AND symbol=? AND interval=? AND source = 'binance_vision_rich'",
-                                [mkt, sym, iv],
-                            )
-                _bulk_upsert_rich_rows(con, all_rows)
+                now_ns = _record_bar_receipt(con)
+                _bulk_upsert_rich_rows(con, all_rows, now=now_ns, fetch_started_ns=fetch_started_ns)
+                _retire_fallbacks(con, now_ns, clean_sources)
                 for sym, eff_src, rich, min_t_fb, max_t_fb in valid_meta:
                     cnt_row = con.execute(
                         "SELECT COUNT(*), MIN(ts), MAX(ts) FROM rich_bars WHERE market=? AND symbol=? AND interval=?",
@@ -2840,42 +3230,13 @@ def maintain_warehouse(
     purged_mixed = 0
 
     with warehouse_connection(db_path) as con:
+        con.execute("BEGIN TRANSACTION")
         try:
             c_before = int(con.execute("SELECT COUNT(*) FROM rich_bars").fetchone()[0])
-            con.execute(
-                """
-                DELETE FROM rich_bars
-                WHERE market = 'crypto' AND source = 'binance_vision_rich'
-                  AND EXISTS (
-                      SELECT 1 FROM rich_bars r2
-                      WHERE r2.market = 'crypto'
-                        AND r2.symbol = rich_bars.symbol
-                        AND r2.interval = rich_bars.interval
-                        AND (r2.source IN ('binance_fapi_rich', 'bybit_v5_rich', 'okx_v5_rich') OR r2.source LIKE '%_perp_rich')
-                  )
-                """
-            )
-            con.execute(
-                """
-                DELETE FROM rich_bars
-                WHERE market = 'tradfi' AND source LIKE 'yahoo_%'
-                  AND EXISTS (
-                      SELECT 1 FROM rich_bars r2
-                      WHERE r2.market = 'tradfi'
-                        AND r2.symbol = rich_bars.symbol
-                        AND r2.interval = rich_bars.interval
-                        AND (r2.source LIKE 'schwab_%' OR r2.source LIKE 'ibkr_%' OR r2.source LIKE 'alpaca_%' OR r2.source LIKE 'tradier_%')
-                        AND r2.source NOT LIKE '%yahoo%'
-                  )
-                """
-            )
+            now_ns = _record_bar_receipt(con)
+            _retire_fallbacks(con, now_ns)
             # 清除历史误把日线贴上 tradfi 4h 标签的冒充行及其同步日志
-            con.execute(
-                """
-                DELETE FROM rich_bars
-                WHERE market = 'tradfi' AND interval = '4h' AND source LIKE '%_1d_bvc'
-                """
-            )
+            _retire_rich_rows(con, now_ns, "market = 'tradfi' AND interval = '4h' AND source LIKE '%_1d_bvc'")
             con.execute(
                 """
                 DELETE FROM warehouse_sync_log
@@ -2884,8 +3245,10 @@ def maintain_warehouse(
             )
             c_after = int(con.execute("SELECT COUNT(*) FROM rich_bars").fetchone()[0])
             purged_mixed = max(0, c_before - c_after)
+            con.execute("COMMIT")
         except Exception:
-            purged_mixed = 0
+            con.execute("ROLLBACK")
+            raise
         try:
             has_agg = con.execute(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_name = 'agg_trades'"
@@ -2895,6 +3258,10 @@ def maintain_warehouse(
                 con.execute("DELETE FROM agg_trades WHERE ts_ms < ?", [cutoff_ms])
                 cnt_after = int(con.execute("SELECT COUNT(*) FROM agg_trades").fetchone()[0])
                 deleted_ticks = max(0, cnt_before - cnt_after)
+            # 足迹展示缓存沿用原逐笔缓存的成交时间与保留天数。
+            if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'footprint_trades_v2'").fetchone():
+                removed = con.execute("DELETE FROM footprint_trades_v2 WHERE ts_ms < ?", [cutoff_ms]).fetchone()
+                deleted_ticks += int(removed[0])
         except Exception:
             pass
         try:
@@ -2927,6 +3294,20 @@ def _opt_finite_float(val: Any) -> float | None:
         return None
 
 
+# 索引丢失或内容不符时，原记录仍可展示，不能被历史查询或研究误认成有效收件。
+_BOUND_OPTION_ROWS = """(
+    SELECT s.* REPLACE (CASE WHEN f.digest IS NOT NULL
+        AND json_extract(try_cast(s.opra_proof AS JSON), '$.full_chain_requested')::VARCHAR = 'true'
+        AND regexp_full_match(f.digest, '[0-9a-f]{64}')
+        AND (f.file_name=s.symbol||'.parquet' OR ends_with(f.file_name, '/'||s.symbol||'.parquet'))
+        THEN s.opra_proof END AS opra_proof)
+    FROM options_surface_snapshots s LEFT JOIN opra_archive_files f
+      ON f.as_of_date=s.as_of_date
+     AND f.file_name=json_extract_string(try_cast(s.opra_proof AS JSON), '$.archive_file')
+     AND f.digest=json_extract_string(try_cast(s.opra_proof AS JSON), '$.archive_digest')
+)"""
+
+
 def upsert_options_surface_snapshot(
     records: Mapping[str, Any] | Sequence[Mapping[str, Any]],
     *,
@@ -2934,6 +3315,8 @@ def upsert_options_surface_snapshot(
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> int:
     """幂等写入每日 OPRA 期权曲面与做市商 GEX 快照至 DuckDB options_surface_snapshots 表。"""
+    from quant_system.options.opra import eligible_snapshot, gamma_regime_for, receipt_order
+
     if isinstance(records, Mapping):
         rec_list: list[Mapping[str, Any]] = [records]
     else:
@@ -2941,14 +3324,17 @@ def upsert_options_surface_snapshot(
     if not rec_list:
         return 0
 
-    default_day = str(as_of_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")).strip()
+    default_day = as_of_date if as_of_date is not None else datetime.now(timezone.utc).date().isoformat()
     rows: list[tuple[Any, ...]] = []
     for rec in rec_list:
         sym = str(rec.get("symbol") or "").strip().upper()
         if not sym:
             continue
-        captured = str(rec.get("captured_utc") or datetime.now(timezone.utc).isoformat(timespec="seconds"))
-        day_val = str(rec.get("as_of_date") or default_day or captured[:10]).strip()[:10]
+        captured = str(rec.get("captured_utc", datetime.now(timezone.utc).isoformat())).strip()
+        day_val = iso_day(rec.get("as_of_date", default_day))
+        available = snapshot_available_ts({**rec, "captured_utc": captured, "as_of_date": day_val})
+        if not day_val or available is None:
+            continue
         rnd = rec.get("rnd") if isinstance(rec.get("rnd"), Mapping) else {}
         spot = _opt_finite_float(rec.get("spot"))
         if spot is None:
@@ -2958,6 +3344,17 @@ def upsert_options_surface_snapshot(
             left_tail = _opt_finite_float(rnd.get("left_tail_prob"))
         if left_tail is None:
             left_tail = _opt_finite_float(rnd.get("crash_prob_10pct"))
+        proof = None
+        if rec.get("opra_proof"):
+            # 写入时保留向上取整的可用秒。读者直到该秒才可以使用。
+            now = datetime.now(timezone.utc)
+            cutoff = datetime.fromtimestamp(math.ceil(now.timestamp()), timezone.utc)
+            if (eligible_snapshot(dict(rec), sym, day_val, cutoff)
+                    and datetime.fromisoformat(captured.replace("Z", "+00:00")) <= now):
+                evidence = dict(rec["opra_proof"])
+                if evidence.get("full_chain_requested") is True:
+                    evidence["observed"] = receipt_order(dict(rec))
+                    proof = json.dumps(evidence, sort_keys=True, allow_nan=False)
         rows.append(
             (
                 day_val,
@@ -2972,25 +3369,55 @@ def upsert_options_surface_snapshot(
                 _opt_finite_float(rec.get("put_call_oi_ratio")),
                 float(_opt_finite_float(rec.get("total_net_gex_m")) or 0.0),
                 _opt_finite_float(rec.get("zero_gamma_flip")),
-                str(rec.get("gamma_regime") or "TRANSITION_ZONE"),
+                gamma_regime_for(rec["total_net_gex_m"]) if proof else str(rec.get("gamma_regime") or "TRANSITION_ZONE"),
                 float(left_tail or 0.0),
                 int(rec.get("n_contracts") or 0),
                 str(rec.get("data_source") or "schwab_opra_live"),
+                available,
+                capture_key(captured),
+                proof,
             )
         )
     if not rows:
         return 0
 
+    from quant_system.research_os.opra_defense import freeze_before_change
+
     with warehouse_connection(db_path) as con:
+        freeze_before_change(con)
+        for i, row in enumerate(rows):
+            if row[-1]:
+                note = json.loads(row[-1])
+                name, digest = note.get("archive_file"), note.get("archive_digest")
+                if (not isinstance(name, str) or name.split("/")[-1] != row[1] + ".parquet"
+                        or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+                        or not con.execute("SELECT 1 FROM opra_archive_files WHERE as_of_date=? AND file_name=? AND digest=?",
+                                           [row[0], name, digest]).fetchone()):
+                    rows[i] = (*row[:-1], None)
         con.executemany(
             """
-            INSERT OR REPLACE INTO options_surface_snapshots (
+            INSERT INTO options_surface_snapshots (
                 as_of_date, symbol, captured_utc, spot,
                 iv_30d, iv_90d, term_ratio_30_90, skew_25d,
                 put_call_vol_ratio, put_call_oi_ratio,
                 total_net_gex_m, zero_gamma_flip, gamma_regime,
-                left_tail_prob, n_contracts, data_source
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                left_tail_prob, n_contracts, data_source, available_ts, capture_key, first_source, opra_proof
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $16, $19)
+            ON CONFLICT (as_of_date, symbol, capture_key)
+            DO UPDATE SET data_source = CASE WHEN options_surface_snapshots.available_ts = excluded.available_ts
+                                             THEN excluded.data_source ELSE options_surface_snapshots.data_source END,
+                available_ts = CASE WHEN options_surface_snapshots.opra_proof IS NOT NULL
+                    THEN greatest(options_surface_snapshots.available_ts, excluded.available_ts)
+                    ELSE options_surface_snapshots.available_ts END,
+                opra_proof = CASE WHEN options_surface_snapshots.available_ts = excluded.available_ts
+                    AND options_surface_snapshots.opra_proof = excluded.opra_proof
+                    AND options_surface_snapshots.spot = excluded.spot
+                    AND options_surface_snapshots.iv_30d = excluded.iv_30d
+                    AND options_surface_snapshots.iv_90d = excluded.iv_90d
+                    AND options_surface_snapshots.skew_25d = excluded.skew_25d
+                    AND options_surface_snapshots.total_net_gex_m = excluded.total_net_gex_m
+                    AND options_surface_snapshots.left_tail_prob = excluded.left_tail_prob
+                    THEN options_surface_snapshots.opra_proof END
             """,
             rows,
         )
@@ -3010,21 +3437,33 @@ def query_options_surface_history(
     sym = str(symbol or "").strip().upper()
     if not sym or not Path(db_path).is_file():
         return []
-    clauses = ["symbol = ?"]
-    params: list[Any] = [sym]
-    if start_date:
+    clauses = ["symbol = ?", "(available_ts IS NULL OR available_ts <= ?)"]
+    params: list[Any] = [sym, int(datetime.now(timezone.utc).timestamp())]
+    if start_date is not None:
+        if not iso_day(start_date):
+            return []
         clauses.append("as_of_date >= ?")
-        params.append(str(start_date).strip()[:10])
-    if end_date:
+        params.append(iso_day(start_date))
+    if end_date is not None:
+        cutoff = iso_day(end_date)
+        if not cutoff:
+            return []
         clauses.append("as_of_date <= ?")
-        params.append(str(end_date).strip()[:10])
+        clauses.append("capture_key IS NOT NULL")
+        clauses.append("available_ts < ?")
+        params.extend((cutoff, day_start(cutoff) + 86400))
     lim = max(1, min(5000, int(limit)))
     sql = (
         "SELECT as_of_date, symbol, captured_utc, spot, iv_30d, iv_90d, "
         "term_ratio_30_90, skew_25d, put_call_vol_ratio, put_call_oi_ratio, "
         "total_net_gex_m, zero_gamma_flip, gamma_regime, left_tail_prob, "
-        "n_contracts, data_source "
-        f"FROM options_surface_snapshots WHERE {' AND '.join(clauses)} "
+        f"n_contracts, {'first_source' if end_date is not None else 'data_source'}, opra_proof IS NOT NULL "
+        f"FROM {_BOUND_OPTION_ROWS} WHERE {' AND '.join(clauses)} "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY as_of_date, symbol "
+        f"ORDER BY (opra_proof IS NOT NULL) DESC, CASE WHEN opra_proof IS NOT NULL THEN available_ts END, "
+        "CASE WHEN opra_proof IS NOT NULL THEN coalesce(json_extract_string(try_cast(opra_proof as JSON), "
+        "'$.observed'), replace(capture_key, 'Z', '')) END, "
+        f"CASE WHEN opra_proof IS NOT NULL THEN replace(capture_key, 'Z', '') END, {_CAPTURE_ORDER}, available_ts DESC) = 1 "
         f"ORDER BY as_of_date ASC LIMIT {lim}"
     )
     cols = (
@@ -3044,30 +3483,11 @@ def query_options_surface_history(
         "left_tail_prob",
         "n_contracts",
         "data_source",
+        "opra_verified",
     )
     with warehouse_connection(db_path) as con:
         fetched = con.execute(sql, params).fetchall()
     return [dict(zip(cols, row)) for row in fetched]
-
-
-def _normalize_iso_date(raw: Any) -> str | None:
-    """严格规范化为 YYYY-MM-DD 日期字符串；非法输入返回 None。"""
-    if raw is None:
-        return None
-    txt = str(raw).strip()
-    if len(txt) < 10:
-        return None
-    head = txt[:10]
-    try:
-        return date.fromisoformat(head).isoformat()
-    except ValueError:
-        return None
-
-
-def _iso_date_to_utc_ts(iso_day: str) -> int:
-    """将 YYYY-MM-DD 转为当日 00:00:00 UTC 秒级整数时间戳。"""
-    d = date.fromisoformat(iso_day)
-    return int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp())
 
 
 def _normalize_filter_tokens(values: str | Sequence[str] | None) -> list[str] | None:
@@ -3091,7 +3511,7 @@ def upsert_macro_pit_series(
     *,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, Any]:
-    """幂等写入宏观 PIT 序列（缺省 available_date 严格设为 obs_date + 1 天，杜绝美东盘中前视）。"""
+    """按观测日及可用时刻保存修订。缺少原始发布证据时，次日只是估计下限。"""
     if isinstance(records, Mapping):
         rec_list: list[Mapping[str, Any]] = [records]
     else:
@@ -3105,30 +3525,56 @@ def upsert_macro_pit_series(
     series_set: set[str] = set()
     for rec in rec_list:
         sid = str(rec.get("series_id") or "").strip().upper()
-        obs_day = _normalize_iso_date(rec.get("obs_date"))
+        obs_day = iso_day(rec.get("obs_date"))
         val = _opt_finite_float(rec.get("value"))
         if not sid or obs_day is None or val is None:
             continue
-        avail_day = _normalize_iso_date(rec.get("available_date"))
-        if avail_day is None:
-            avail_day = (date.fromisoformat(obs_day) + timedelta(days=1)).isoformat()
+        times = resolve_availability(rec, obs_day)
+        if times is None:
+            continue
         source = str(rec.get("source") or "fred_csv").strip()
         updated = str(rec.get("updated_utc") or now_iso).strip()
-        rows.append((sid, obs_day, avail_day, float(val), source, updated))
+        rows.append((sid, obs_day, float(val), source, updated, *times))
         series_set.add(sid)
 
     if not rows:
         return {"ok": True, "upserted": 0, "series_ids": [], "db_path": str(eff_db)}
 
     with warehouse_connection(eff_db) as con:
-        con.executemany(
-            """
-            INSERT OR REPLACE INTO macro_pit_series (
-                series_id, obs_date, available_date, value, source, updated_utc
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            rows,
-        )
+        existing = con.execute("""
+            SELECT series_id, obs_date, available_ts, value FROM macro_pit_series
+            WHERE series_id IN (SELECT unnest(?))
+            ORDER BY series_id, obs_date, available_ts
+        """, [sorted(series_set)]).fetchall()
+        latest = {(sid, day): (ts, val) for sid, day, ts, val in existing}
+        versions = {(sid, day, ts): val for sid, day, ts, val in existing}
+        inserts = []
+        for sid, day, val, source, updated, ts, release, receipt in rows:
+            prior = latest.get((sid, day))
+            if prior and ts <= prior[0] and release is None and receipt is None:
+                if val == prior[1]:
+                    continue
+                # 再次下载发现修订，不能把新值倒填到原观测次日。
+                ts = receipt = math.ceil(time.time())
+                if ts <= prior[0]:
+                    raise ValueError("同一可用时刻的宏观修订冲突")
+            if (sid, day, ts) in versions:
+                if val != versions[sid, day, ts]:
+                    raise ValueError("同一可用时刻的宏观修订冲突")
+                continue
+            versions[sid, day, ts] = val
+            if prior is None or ts > prior[0]:
+                latest[sid, day] = (ts, val)
+            avail_day = datetime.fromtimestamp(ts, timezone.utc).date().isoformat()
+            inserts.append((sid, day, avail_day, val, source, updated, ts, release, receipt))
+        if inserts:
+            con.execute("BEGIN TRANSACTION")
+            try:
+                con.executemany("INSERT INTO macro_pit_series VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", inserts)
+                con.execute("COMMIT")
+            except Exception:
+                con.execute("ROLLBACK")
+                raise
     _invalidate_research_caches(eff_db)
     return {
         "ok": True,
@@ -3142,17 +3588,20 @@ def query_macro_pit_series(
     series_ids: str | Sequence[str] | None = None,
     *,
     as_of_date: str | None = None,
+    include_revisions: bool = False,
     limit: int = 5000,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> dict[str, list[dict[str, Any]]]:
-    """严格 PIT 查询宏观时间序列（若指定 as_of_date 强制 WHERE available_date <= ?）。"""
+    """按日查看当时最新版本。逐时回放要保留同一观测的所有可见版本。"""
     eff_db = Path(db_path)
     if not eff_db.is_file():
         return {}
     sids = _normalize_filter_tokens(series_ids)
     if sids is not None and len(sids) == 0:
         return {}
-    cutoff = _normalize_iso_date(as_of_date) if as_of_date is not None else None
+    cutoff = iso_day(as_of_date)
+    if as_of_date is not None and not cutoff:
+        return {}
     lim = max(1, min(50000, int(limit)))
 
     clauses: list[str] = []
@@ -3165,11 +3614,14 @@ def query_macro_pit_series(
         clauses.append("available_date <= ?")
         params.append(cutoff)
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    latest_clause = "" if include_revisions else (
+        " AND ROW_NUMBER() OVER (PARTITION BY series_id, obs_date ORDER BY available_ts DESC) = 1"
+    )
     sql = (
-        "SELECT series_id, obs_date, available_date, value, source "
+        "SELECT series_id, obs_date, available_date, value, source, available_ts, release_ts, received_ts "
         f"FROM macro_pit_series {where_sql} "
-        "QUALIFY ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY obs_date DESC) <= ? "
-        "ORDER BY series_id ASC, obs_date ASC"
+        f"QUALIFY DENSE_RANK() OVER (PARTITION BY series_id ORDER BY obs_date DESC) <= ?{latest_clause} "
+        "ORDER BY series_id ASC, obs_date ASC, available_ts ASC"
     )
     params.append(lim)
 
@@ -3177,17 +3629,15 @@ def query_macro_pit_series(
         fetched = con.execute(sql, params).fetchall()
 
     out: dict[str, list[dict[str, Any]]] = {}
-    for sid, obs_day, avail_day, val, src in fetched:
-        avail_norm = _normalize_iso_date(avail_day) or str(avail_day)[:10]
-        try:
-            avail_ts = _iso_date_to_utc_ts(avail_norm)
-        except ValueError:
-            avail_ts = 0
+    for sid, obs_day, avail_day, val, src, avail_ts, release, receipt in fetched:
         out.setdefault(str(sid), []).append(
             {
                 "obs_date": str(obs_day),
-                "available_date": avail_norm,
+                "available_date": avail_day,
                 "available_ts": avail_ts,
+                "release_ts": release,
+                "received_ts": receipt,
+                "timing_verified": release is not None and receipt is not None and release <= receipt,
                 "value": float(val),
                 "source": str(src or ""),
             }
@@ -3215,9 +3665,12 @@ def upsert_sec_pit_filings(
     for rec in rec_list:
         sym = str(rec.get("symbol") or "").strip().upper()
         form_type = str(rec.get("form_type") or "").strip().upper()
-        filed_day = _normalize_iso_date(rec.get("filed_date") or rec.get("filing_date"))
+        filed_day = filing_day(rec)
         acc_no = str(rec.get("accession_no") or rec.get("accession") or "").strip()
         if not sym or not form_type or filed_day is None or not acc_no:
+            continue
+        times = resolve_availability(rec, filed_day)
+        if times is None:
             continue
         raw_items = rec.get("items")
         if isinstance(raw_items, (list, tuple, set)):
@@ -3228,7 +3681,7 @@ def upsert_sec_pit_filings(
         sentiment = str(rec.get("sentiment_tag") or "").strip()
         source = str(rec.get("source") or "sec_edgar").strip()
         updated = str(rec.get("updated_utc") or now_iso).strip()
-        rows.append((sym, form_type, filed_day, acc_no, items_str, net_insider, sentiment, source, updated))
+        rows.append((sym, form_type, filed_day, acc_no, items_str, net_insider, sentiment, source, updated, *times))
         sym_set.add(sym)
 
     if not rows:
@@ -3237,10 +3690,10 @@ def upsert_sec_pit_filings(
     with warehouse_connection(eff_db) as con:
         con.executemany(
             """
-            INSERT OR REPLACE INTO sec_pit_filings (
+            INSERT OR IGNORE INTO sec_pit_filings (
                 symbol, form_type, filed_date, accession_no,
-                items, net_insider_usd, sentiment_tag, source, updated_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                items, net_insider_usd, sentiment_tag, source, updated_utc, available_ts, release_ts, received_ts
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
@@ -3253,6 +3706,22 @@ def upsert_sec_pit_filings(
     }
 
 
+def _filing_rows(cols: tuple[str, ...], fetched: list[tuple]) -> list[dict[str, Any]]:
+    """旧库仅能估计次日下限。申报号固定后，不将后续重新提取的内容倒填到过去。"""
+    out = []
+    for row in fetched:
+        item = dict(zip(cols, row))
+        times = resolve_availability(item, item["filed_date"])
+        if times is None:
+            continue
+        item["available_ts"] = times[0]
+        item["available_date"] = datetime.fromtimestamp(times[0], timezone.utc).date().isoformat()
+        release, receipt = item["release_ts"], item["received_ts"]
+        item["timing_verified"] = release is not None and receipt is not None and release <= receipt
+        out.append(item)
+    return out
+
+
 def query_sec_pit_filings(
     symbols: str | Sequence[str] | None = None,
     *,
@@ -3260,14 +3729,16 @@ def query_sec_pit_filings(
     limit: int = 500,
     db_path: Path = DEFAULT_WAREHOUSE_PATH,
 ) -> list[dict[str, Any]]:
-    """严格 PIT 查询 SEC 公告记录（若指定 as_of_date 强制 WHERE filed_date <= ?）。"""
+    """按申报次日、公开与接收时间的最晚者筛选公告。"""
     eff_db = Path(db_path)
     if not eff_db.is_file():
         return []
     syms = _normalize_filter_tokens(symbols)
     if syms is not None and len(syms) == 0:
         return []
-    cutoff = _normalize_iso_date(as_of_date) if as_of_date is not None else None
+    cutoff = iso_day(as_of_date)
+    if as_of_date is not None and not cutoff:
+        return []
     lim = max(1, min(10000, int(limit)))
 
     clauses: list[str] = []
@@ -3277,12 +3748,12 @@ def query_sec_pit_filings(
         clauses.append(f"symbol IN ({placeholders})")
         params.extend(syms)
     if cutoff is not None:
-        clauses.append("filed_date <= ?")
-        params.append(cutoff)
+        clauses.append("filed_date < ? AND COALESCE(available_ts, 0) < ?")
+        params.extend([cutoff, day_start(cutoff) + 86400])
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = (
         "SELECT symbol, form_type, filed_date, accession_no, "
-        "items, net_insider_usd, sentiment_tag, source, updated_utc "
+        "items, net_insider_usd, sentiment_tag, source, updated_utc, available_ts, release_ts, received_ts "
         f"FROM sec_pit_filings {where_sql} "
         "ORDER BY filed_date DESC, symbol ASC, accession_no DESC "
         "LIMIT ?"
@@ -3299,10 +3770,13 @@ def query_sec_pit_filings(
         "sentiment_tag",
         "source",
         "updated_utc",
+        "available_ts",
+        "release_ts",
+        "received_ts",
     )
     with warehouse_connection(eff_db) as con:
         fetched = con.execute(sql, params).fetchall()
-    return [dict(zip(cols, row)) for row in fetched]
+    return _filing_rows(cols, fetched)
 
 
 def upsert_sec_structured_events(
@@ -3325,15 +3799,16 @@ def upsert_sec_structured_events(
     for rec in rec_list:
         sym = str(rec.get("symbol") or "").strip().upper()
         form_type = str(rec.get("form_type") or "").strip().upper()
-        filed_day = _normalize_iso_date(rec.get("filed_date") or rec.get("filing_date"))
+        filed_day = filing_day(rec)
         acc_no = str(rec.get("accession_no") or rec.get("accession") or "").strip()
         event_type = str(rec.get("event_type") or "").strip().upper()
         if not sym or not form_type or filed_day is None or not acc_no or not event_type:
             continue
 
-        avail_day = _normalize_iso_date(rec.get("available_date"))
-        if avail_day is None or avail_day <= filed_day:
-            avail_day = (date.fromisoformat(filed_day) + timedelta(days=1)).isoformat()
+        times = resolve_availability(rec, filed_day)
+        if times is None:
+            continue
+        avail_day = datetime.fromtimestamp(times[0], timezone.utc).date().isoformat()
 
         raw_pol = _opt_finite_float(rec.get("polarity"))
         polarity = max(-1.0, min(1.0, float(raw_pol))) if raw_pol is not None else 0.0
@@ -3363,6 +3838,7 @@ def upsert_sec_structured_events(
                 extractor,
                 summary,
                 updated,
+                *times,
             )
         )
         sym_set.add(sym)
@@ -3373,11 +3849,11 @@ def upsert_sec_structured_events(
     with warehouse_connection(eff_db) as con:
         con.executemany(
             """
-            INSERT OR REPLACE INTO sec_structured_events (
+            INSERT OR IGNORE INTO sec_structured_events (
                 symbol, form_type, filed_date, available_date, accession_no,
                 event_type, polarity, confidence, net_insider_usd, insider_role,
-                extractor, summary, updated_utc
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                extractor, summary, updated_utc, available_ts, release_ts, received_ts
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
@@ -3411,7 +3887,7 @@ def query_sec_structured_events(
 
     cutoff: str | None = None
     if as_of_date is not None:
-        cutoff = _normalize_iso_date(as_of_date)
+        cutoff = iso_day(as_of_date)
         if cutoff is None:
             return []
     lim = max(1, min(50000, int(limit)))
@@ -3427,13 +3903,13 @@ def query_sec_structured_events(
         clauses.append(f"UPPER(event_type) IN ({placeholders})")
         params.extend(etypes)
     if cutoff is not None:
-        clauses.append("available_date <= ?")
-        params.append(cutoff)
+        clauses.append("filed_date < ? AND available_date <= ? AND COALESCE(available_ts, 0) < ?")
+        params.extend([cutoff, cutoff, day_start(cutoff) + 86400])
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     sql = (
         "SELECT symbol, form_type, filed_date, available_date, accession_no, "
         "event_type, polarity, confidence, net_insider_usd, insider_role, "
-        "extractor, summary, updated_utc "
+        "extractor, summary, updated_utc, available_ts, release_ts, received_ts "
         f"FROM sec_structured_events {where_sql} "
         "ORDER BY available_date DESC, filed_date DESC, symbol ASC, accession_no DESC "
         "LIMIT ?"
@@ -3454,26 +3930,14 @@ def query_sec_structured_events(
         "extractor",
         "summary",
         "updated_utc",
+        "available_ts",
+        "release_ts",
+        "received_ts",
     )
     with warehouse_connection(eff_db) as con:
         fetched = con.execute(sql, params).fetchall()
 
-    out: list[dict[str, Any]] = []
-    for row in fetched:
-        item = dict(zip(cols, row))
-        avail_norm = _normalize_iso_date(item.get("available_date")) or str(item.get("available_date") or "")[:10]
-        try:
-            avail_ts = _iso_date_to_utc_ts(avail_norm)
-        except ValueError:
-            avail_ts = 0
-        item["available_date"] = avail_norm
-        item["available_ts"] = int(avail_ts)
-        item["polarity"] = float(item["polarity"])
-        item["confidence"] = float(item["confidence"])
-        if item["net_insider_usd"] is not None:
-            item["net_insider_usd"] = float(item["net_insider_usd"])
-        out.append(item)
-    return out
+    return _filing_rows(cols, fetched)
 
 
 def upsert_tradfi_shadow_perp_snapshots(
@@ -3494,12 +3958,13 @@ def upsert_tradfi_shadow_perp_snapshots(
     rows: list[tuple[Any, ...]] = []
     sym_set: set[str] = set()
     for rec in rec_list:
-        captured = str(rec.get("captured_utc") or now_iso).strip()
-        day_val = _normalize_iso_date(rec.get("as_of_date")) or _normalize_iso_date(captured)
+        captured = str(rec.get("captured_utc", now_iso)).strip()
+        day_val = iso_day(rec.get("as_of_date", captured[:10]))
+        available = snapshot_available_ts({**rec, "captured_utc": captured, "as_of_date": day_val})
         us_sym = str(rec.get("us_symbol") or "").strip().upper()
         perp_sym = str(rec.get("perp_symbol") or "").strip().upper()
         venue = str(rec.get("venue") or "binance").strip().lower()
-        if not captured or day_val is None or not us_sym or not perp_sym or not venue:
+        if available is None or day_val is None or not us_sym or not perp_sym or not venue:
             continue
         phase = str(rec.get("session_phase") or "").strip().upper()
         rows.append(
@@ -3518,6 +3983,8 @@ def upsert_tradfi_shadow_perp_snapshots(
                 float(_opt_finite_float(rec.get("bid_depth_usd")) or 0.0),
                 float(_opt_finite_float(rec.get("ask_depth_usd")) or 0.0),
                 float(_opt_finite_float(rec.get("spread_bps")) or 0.0),
+                available,
+                capture_key(captured),
             )
         )
         sym_set.add(us_sym)
@@ -3528,11 +3995,11 @@ def upsert_tradfi_shadow_perp_snapshots(
     with warehouse_connection(eff_db) as con:
         con.executemany(
             """
-            INSERT OR REPLACE INTO tradfi_shadow_perp_snapshots (
+            INSERT OR IGNORE INTO tradfi_shadow_perp_snapshots (
                 captured_utc, as_of_date, us_symbol, perp_symbol, venue, session_phase,
                 mark_price, basis_bps, funding_rate_pct, oi_usd,
-                l2_ofi_top20, bid_depth_usd, ask_depth_usd, spread_bps
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                l2_ofi_top20, bid_depth_usd, ask_depth_usd, spread_bps, available_ts, capture_key
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             rows,
         )
@@ -3567,7 +4034,9 @@ def query_tradfi_shadow_perp_snapshots(
     syms = _normalize_filter_tokens(us_symbols)
     if syms is not None and len(syms) == 0:
         return empty
-    cutoff = _normalize_iso_date(as_of_date) if as_of_date is not None else None
+    cutoff = iso_day(as_of_date)
+    if as_of_date is not None and not cutoff:
+        return empty
     lim = max(1, min(10000, int(limit)))
 
     clauses: list[str] = []
@@ -3578,11 +4047,13 @@ def query_tradfi_shadow_perp_snapshots(
         params.extend(syms)
     if cutoff is not None:
         clauses.append("as_of_date <= ?")
-        params.append(cutoff)
+        clauses.append("capture_key IS NOT NULL")
+        clauses.append("available_ts < ?")
+        params.extend((cutoff, day_start(cutoff) + 86400))
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
     agg_sql = (
-        "SELECT COUNT(DISTINCT as_of_date), MAX(captured_utc), "
+        f"SELECT COUNT(DISTINCT as_of_date), first(captured_utc ORDER BY {_CAPTURE_ORDER}), "
         "COALESCE(SUM(CASE WHEN UPPER(COALESCE(session_phase, '')) <> 'RTH' THEN 1 ELSE 0 END), 0) "
         f"FROM tradfi_shadow_perp_snapshots {where_sql}"
     )
@@ -3592,7 +4063,7 @@ def query_tradfi_shadow_perp_snapshots(
         "mark_price, basis_bps, funding_rate_pct, oi_usd, "
         "l2_ofi_top20, bid_depth_usd, ask_depth_usd, spread_bps "
         f"FROM tradfi_shadow_perp_snapshots {where_sql} "
-        "ORDER BY captured_utc DESC, us_symbol ASC "
+        f"ORDER BY {_CAPTURE_ORDER}, us_symbol ASC "
         "LIMIT ?"
     )
     cols = (
@@ -3641,6 +4112,8 @@ def get_altdata_warehouse_summary(
         "db_exists": eff_db.is_file(),
         "db_path": str(eff_db),
         "opra_days": 0,
+        "opra_stored_days": 0,
+        "opra_stored_latest_date": None,
         "opra_rows": 0,
         "opra_latest_date": None,
         "shadow_perp_days": 0,
@@ -3666,16 +4139,14 @@ def get_altdata_warehouse_summary(
         return base
 
     with warehouse_connection(eff_db) as con:
-        opra_row = con.execute(
-            "SELECT COUNT(DISTINCT as_of_date), COUNT(*), MAX(as_of_date) FROM options_surface_snapshots"
-        ).fetchone()
-        if opra_row:
-            base["opra_days"] = int(opra_row[0] or 0)
-            base["opra_rows"] = int(opra_row[1] or 0)
-            base["opra_latest_date"] = str(opra_row[2]) if opra_row[2] else None
+        from quant_system.research_os.opra_defense import read_panel
+
+        _, progress = read_panel(con, datetime.now(timezone.utc))
+        base.update(progress)
+        base["opra_rows"] = int(con.execute("SELECT count(*) FROM options_surface_snapshots").fetchone()[0])
 
         sp_agg = con.execute(
-            "SELECT COUNT(DISTINCT as_of_date), COUNT(*), MAX(captured_utc), "
+            f"SELECT COUNT(DISTINCT as_of_date), COUNT(*), first(captured_utc ORDER BY {_CAPTURE_ORDER}), "
             "COALESCE(SUM(CASE WHEN UPPER(COALESCE(session_phase, '')) <> 'RTH' THEN 1 ELSE 0 END), 0) "
             "FROM tradfi_shadow_perp_snapshots"
         ).fetchone()
@@ -3686,12 +4157,12 @@ def get_altdata_warehouse_summary(
             base["shadow_perp_non_rth_rows"] = int(sp_agg[3] or 0)
 
         sp_latest_rows = con.execute(
-            """
+            f"""
             SELECT us_symbol, perp_symbol, venue, captured_utc, as_of_date, session_phase,
                    mark_price, basis_bps, funding_rate_pct, oi_usd,
                    l2_ofi_top20, bid_depth_usd, ask_depth_usd, spread_bps
             FROM tradfi_shadow_perp_snapshots
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY us_symbol ORDER BY captured_utc DESC, venue ASC) = 1
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY us_symbol ORDER BY {_CAPTURE_ORDER}, venue ASC) = 1
             ORDER BY us_symbol ASC
             """
         ).fetchall()
@@ -3726,7 +4197,7 @@ def get_altdata_warehouse_summary(
         base["shadow_perp_latest_phase"] = latest_phase
 
         macro_cnt_rows = con.execute(
-            "SELECT series_id, COUNT(*) FROM macro_pit_series GROUP BY series_id ORDER BY series_id ASC"
+            "SELECT series_id, COUNT(DISTINCT obs_date) FROM macro_pit_series GROUP BY series_id ORDER BY series_id ASC"
         ).fetchall()
         base["macro_series_counts"] = {str(r[0]): int(r[1] or 0) for r in macro_cnt_rows if r and r[0]}
 
@@ -3734,7 +4205,7 @@ def get_altdata_warehouse_summary(
             """
             SELECT series_id, obs_date, available_date, value, source
             FROM macro_pit_series
-            QUALIFY ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY obs_date DESC) = 1
+            QUALIFY ROW_NUMBER() OVER (PARTITION BY series_id ORDER BY obs_date DESC, available_ts DESC) = 1
             ORDER BY series_id ASC
             """
         ).fetchall()

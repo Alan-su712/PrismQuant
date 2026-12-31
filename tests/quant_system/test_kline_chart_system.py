@@ -581,6 +581,33 @@ def test_kline_source_settings_persistence_and_test_endpoint(tmp_path: Path) -> 
         feed_srv.server_close()
 
 
+def test_schwab_intraday_filters_closed_prints_before_resampling(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.json"
+    save_runtime_config(UserRuntimeConfig(venue="schwab", us_session_mode="23h"), cfg)
+    # 圣诞前半日市尾盘、周日异常记录、维护窗、周一交易日的夜盘首笔。
+    times = ["12-24 21:59", "12-27 10:42", "12-28 01:59", "12-28 02:00"]
+    rows = [
+        Bar(symbol="QQQ", timestamp=datetime.fromisoformat(f"2026-{stamp}+00:00"),
+            open=px, high=px, low=px, close=px, volume=3)
+        for stamp, px in zip(times, [679.74, 678.48, 690.0, 675.37])
+    ]
+    days = []
+
+    class Client:
+        def minute_bars(self, symbol, start, end, **kwargs):
+            days.append((end - start).days)
+            return rows
+
+    for interval in ("1m", "4h"):
+        result = fetch_market_klines(market="tradfi", symbol="QQQ", interval=interval, limit=1000,
+                                      runtime_config_path=cfg, equity_client_override=Client(),
+                                      source_override="schwab", fallback_override=False, bypass_cache=True)
+        assert [(c["h"], c["l"], c["v"]) for c in result["candles"]] == [
+            (679.74, 679.74, 3), (675.37, 675.37, 3),
+        ]
+    assert 5 <= days[0] <= 10
+
+
 def test_tradfi_intraday_klines_enable_extended_hours_by_session_mode(tmp_path: Path) -> None:
     """美股分钟级 K 线在 23h/extended 模式下自动透传 extended_hours=True，regular 模式保持 False。"""
     cfg_23h = tmp_path / "cfg_23h.json"

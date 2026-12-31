@@ -12,7 +12,7 @@
 
 ### Système d'exploitation Open Source local-first de recherche quantitative et d'exécution
 
-**Un projet [PRISM Studio](https://github.com/prismquant-studio) · Propulsé par Lumen OS 2.0 (`v0.41.0`) · Infrastructure de recherche et d'exécution de niveau institutionnel conçue pour les traders indépendants**
+**Un projet [PRISM Studio](https://github.com/prismquant-studio) · Propulsé par Lumen OS 2.0 (`v0.42.0`) · Infrastructure de recherche et d'exécution de niveau institutionnel conçue pour les traders indépendants**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · **Français** · [Español](README_ES.md)
 

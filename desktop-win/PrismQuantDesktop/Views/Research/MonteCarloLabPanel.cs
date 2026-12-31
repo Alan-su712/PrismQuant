@@ -1,5 +1,4 @@
-using System.Diagnostics;
-using System.Text.Json;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -13,13 +12,7 @@ using SkiaSharp;
 
 namespace PrismQuantDesktop.Views.Research;
 
-/// <summary>
-/// Lumen OS 2.0 独创 · 120fps GPU 蒙特卡洛压力测试与黑天鹅冲击实验室 (Monte Carlo &amp; Tail-Risk Shock Lab)：
-/// - 拉取真实历史日线/小时线收益率分布（支持任意美股/加密标的 + SWR 缓存），绝不使用假造高斯参数
-/// - 并行块自助抽样 (Block-Bootstrap 500 条路径，<12ms 完成) 保留真实市场厚尾、波动聚集与偏度特征
-/// - 支持交互式注入「黑天鹅闪崩 / 流动性休克 / 波动率翻倍」冲击与 1x–5x 杠杆，实时输出 P5/P25/P50/P75/P95 扇形置信锥、95% CVaR、破产概率与回撤分布
-/// </summary>
-public sealed class MonteCarloLabPanel : UserControl
+public sealed class MonteCarloLabPanel : UserControl, IDisposable
 {
     private readonly WorkstationHost _host;
     private readonly ComboBox _cmbSym;
@@ -36,18 +29,25 @@ public sealed class MonteCarloLabPanel : UserControl
     private readonly TextBlock _kDdSub = MakeSub();
     private readonly TextBlock _kSharpe = MakeVal();
     private readonly TextBlock _kSharpeSub = MakeSub();
-    private readonly TextBlock _txtSummary = new() { Text = "就绪 · 点击「运行 500 路蒙特卡洛」基于真实历史收益率开展块自助压力推演", FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap };
-
-    private readonly SkiaMonteCarloFanChart _fanChart = new() { MinHeight = 310 };
-    private readonly SkiaMetricBars _ddBars = new() { PrimaryLegend = "最大回撤分位分布 (%)", Bidirectional = false, MinHeight = 200 };
-    private readonly SkiaMarketGrid _gridStats = new() { HeaderHeight = 26, RowHeight = 26, MinHeight = 200, EmptyText = "等待蒙特卡洛路径推演…" };
-
-    private bool _loadedOnce;
+    private readonly TextBlock _txtSummary = new()
+    {
+        FontSize = UiScale.Caption, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(UiScale.Inset, 0, UiScale.Inset, UiScale.Unit),
+    };
+    private readonly TextBlock _readout = new() { FontSize = UiScale.Caption, Classes = { "mono" } };
+    private readonly SkiaMonteCarloFanChart _fanChart = new();
+    private readonly SkiaMetricBars _ddBars = new() { PrimaryLegend = "最大回撤 (%)", Bidirectional = false };
+    private readonly SkiaMarketGrid _gridStats = new() { HeaderHeight = 25, FitRowHeight = 26, EmptyText = "暂无计算结果" };
+    private readonly MarketChannelPicker _source;
+    private readonly long _session = DesktopCacheService.SessionVersion;
+    private int _revision, _seed = 2026;
+    private bool _disposed, _loading;
     private double[] _lastEmpiricalReturns = [];
-    private string _loadedSymKey = "";
+    private string _sample = "";
+    private string[] Selection => UiFactory.GetComboTag(_cmbSym, "tradfi:SPY").Split(':');
 
-    private static TextBlock MakeVal() => new() { Text = "--", FontSize = 16, FontWeight = FontWeight.Bold, Classes = { "mono" } };
-    private static TextBlock MakeSub() => new() { Text = "--", FontSize = 10.5, Classes = { "caption", "mono" } };
+    private static TextBlock MakeVal() => new() { Text = "--", FontSize = UiScale.Heading, FontWeight = FontWeight.Bold, Classes = { "mono" } };
+    private static TextBlock MakeSub() => new() { Text = "--", FontSize = UiScale.Micro, Classes = { "caption", "mono" } };
 
     public MonteCarloLabPanel(WorkstationHost host)
     {
@@ -64,63 +64,53 @@ public sealed class MonteCarloLabPanel : UserControl
             ("ETHUSDT · 以太坊", "crypto:ETHUSDT"),
             ("SOLUSDT · Solana", "crypto:SOLUSDT"),
         ], 168, 0);
-        _cmbHorizon = UiFactory.MakeCombo([("30 交易日", "30"), ("90 交易日", "90"), ("180 交易日", "180"), ("252 交易日 (1年)", "252")], 142, 1);
-        _cmbLev = UiFactory.MakeCombo([("1.0× 现货/无杠杆", "1.0"), ("1.5× 温和增强", "1.5"), ("2.0× 积极杠杆", "2.0"), ("3.0× 合约上限", "3.0"), ("5.0× 极端压力", "5.0")], 150, 0);
-        _cmbShock = UiFactory.MakeCombo([("真实历史分布 (无冲击)", "none"), ("黑天鹅闪崩 (-20% 跳空)", "crash20"), ("2020 流动性休克 (-35%)", "liq35"), ("波动率体制翻倍 (2× Vol)", "vol2x")], 186, 0);
+        _source = new MarketChannelPicker(host, Selection[0]);
+        _cmbHorizon = UiFactory.MakeCombo([("30 日", "30"), ("90 日", "90"), ("180 日", "180"), ("252 日", "252")], 96, 1);
+        _cmbLev = UiFactory.MakeCombo([("1 倍", "1.0"), ("1.5 倍", "1.5"), ("2 倍", "2.0"), ("3 倍", "3.0"), ("5 倍", "5.0")], 94, 0);
+        _cmbShock = UiFactory.MakeCombo([("按历史波动", "none"), ("单日冲击 −20%", "crash20"), ("单日冲击 −35%", "liq35"), ("波动率翻倍", "vol2x")], 154, 0);
+        _btnRun = new Button { Content = "运行模拟", Classes = { "primary" } };
+        _btnRun.Click += async (_, _) => await RunSimulationAsync(false);
+        var reseed = new Button { Content = "重新抽样", Classes = { "ghost" } };
+        ToolTip.SetTip(reseed, "更换随机种子，沿用同一份日线样本");
+        reseed.Click += async (_, _) => { _seed = Random.Shared.Next(); await RunSimulationAsync(false); };
+        foreach (var input in new[] { _cmbHorizon, _cmbLev, _cmbShock })
+            input.SelectionChanged += async (_, _) => await RunSimulationAsync(false);
+        _cmbSym.SelectionChanged += (_, _) => ChangeSource(Selection[0]);
+        _host.ChannelChanged += ChangeSource;
 
-        _btnRun = new Button { Content = "运行 500 路推演", Classes = { "primary" }, Padding = new Thickness(14, 5) };
-        _btnRun.Click += async (_, _) => await RunSimulationAsync(forceFetch: false);
-        var bReseed = new Button { Content = "重抽随机种子", Classes = { "ghost" }, Padding = new Thickness(11, 5) };
-        bReseed.Click += async (_, _) => await RunSimulationAsync(forceFetch: false);
-
-        _cmbSym.SelectionChanged += async (_, _) => { if (_loadedOnce) await RunSimulationAsync(forceFetch: false); };
-        _cmbHorizon.SelectionChanged += async (_, _) => { if (_loadedOnce) await RunSimulationAsync(forceFetch: false); };
-        _cmbLev.SelectionChanged += async (_, _) => { if (_loadedOnce) await RunSimulationAsync(forceFetch: false); };
-        _cmbShock.SelectionChanged += async (_, _) => { if (_loadedOnce) await RunSimulationAsync(forceFetch: false); };
-
-        var ctrlWrap = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        foreach (Control c in new Control[] { _cmbSym, _cmbHorizon, _cmbLev, _cmbShock, _btnRun, bReseed })
+        var tools = new WrapPanel { Margin = new Thickness(0, UiScale.Unit, 0, 0) };
+        foreach (Control c in new Control[] { _cmbSym, _source, _cmbHorizon, _cmbLev, _cmbShock, _btnRun, reseed })
         {
-            c.Margin = new Thickness(0, 0, 8, 4);
-            ctrlWrap.Children.Add(c);
+            c.Margin = new Thickness(0, 0, UiScale.Gap, UiScale.Unit);
+            tools.Children.Add(c);
         }
 
-        var hdrSp = new StackPanel { Spacing = 6 };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(new TextBlock { Text = "蒙特卡洛压力测试室 · 经验块自助与黑天鹅冲击引擎", FontSize = 14.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        titleRow.Children.Add(UiFactory.Badge("LUMEN OS 2.0", out _, "#38BDF8", "#2438BDF8"));
-        hdrSp.Children.Add(titleRow);
-        hdrSp.Children.Add(ctrlWrap);
-        hdrSp.Children.Add(_txtSummary);
-        var hdrCard = new Border { Classes = { "bento-pane" }, Padding = new Thickness(14, 11), Child = hdrSp };
+        var kpiRow = UiFactory.KpiStrip(
+            UiFactory.KpiGlassCard("期末净值中位数", _kP50, _kP50Sub),
+            UiFactory.KpiGlassCard("最差 5% 平均收益", _kCvar, _kCvarSub),
+            UiFactory.KpiGlassCard("最大回撤超 20% 的占比", _kDdProb, _kDdSub),
+            UiFactory.KpiGlassCard("年化夏普中位数", _kSharpe, _kSharpeSub));
 
-        var kpiRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*,8,*") };
-        var k1 = UiFactory.KpiGlassCard("中位终值 (P50 / $10k)", _kP50, _kP50Sub);
-        var k2 = UiFactory.KpiGlassCard("尾部期望亏损 (95% CVaR)", _kCvar, _kCvarSub);
-        var k3 = UiFactory.KpiGlassCard("深回撤与破产概率", _kDdProb, _kDdSub);
-        var k4 = UiFactory.KpiGlassCard("模拟夏普区间 (P10–P90)", _kSharpe, _kSharpeSub);
-        Grid.SetColumn(k1, 0); Grid.SetColumn(k2, 2); Grid.SetColumn(k3, 4); Grid.SetColumn(k4, 6);
-        kpiRow.Children.Add(k1); kpiRow.Children.Add(k2); kpiRow.Children.Add(k3); kpiRow.Children.Add(k4);
-
-        var pFan = UiFactory.BentoPane("500 路经验块自助净值扇形置信锥 (P5 / P25 / P50 / P75 / P95)", null, _fanChart);
-
-        _gridStats.SetColumns(
-            new("压力指标", 170, kind: GridColKind.Text),
-            new("数值", 104, kind: GridColKind.Numeric),
-            new("风控解读", 0, 1, kind: GridColKind.Text));
-
-        var pDd = UiFactory.BentoPane("最大回撤分位直方 (P50 / P75 / P90 / P95 / P99)", null, _ddBars);
-        var pTbl = UiFactory.BentoPane("机构尾部风险诊断表", null, _gridStats);
-        var botRow = new Grid { ColumnDefinitions = new ColumnDefinitions("48*,10,52*") };
-        Grid.SetColumn(pDd, 0); Grid.SetColumn(pTbl, 2);
-        botRow.Children.Add(pDd); botRow.Children.Add(pTbl);
-
-        var stack = new StackPanel { Spacing = 10, Margin = new Thickness(8, 8, 12, 14) };
-        stack.Children.Add(hdrCard);
-        stack.Children.Add(kpiRow);
-        stack.Children.Add(pFan);
-        stack.Children.Add(botRow);
-        Content = new ScrollViewer { Content = stack };
+        _fanChart.DayChanged = ShowDay;
+        var fan = UiFactory.BentoPane("净值分布   500 条路径", _readout, _fanChart);
+        _gridStats.SetColumns(new("指标", 136), new("数值", 100, kind: GridColKind.Numeric), new("口径", 0, 1));
+        var dd = UiFactory.BentoPane("最大回撤分位", _ddBars);
+        var table = UiFactory.BentoPane("样本与结果", _gridStats);
+        var bottom = new Grid { ColumnDefinitions = new ColumnDefinitions("39*,61*"), ColumnSpacing = UiScale.Gap };
+        Grid.SetColumn(table, 1);
+        bottom.Children.Add(dd);
+        bottom.Children.Add(table);
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,1.45*,*,Auto"), RowSpacing = UiScale.Gap };
+        Grid.SetRow(kpiRow, 1);
+        Grid.SetRow(fan, 2);
+        Grid.SetRow(bottom, 3);
+        Grid.SetRow(_txtSummary, 4);
+        root.Children.Add(tools);
+        root.Children.Add(kpiRow);
+        root.Children.Add(fan);
+        root.Children.Add(bottom);
+        root.Children.Add(_txtSummary);
+        Content = root;
     }
 
     public void ApplyTheme(bool isLight)
@@ -129,122 +119,119 @@ public sealed class MonteCarloLabPanel : UserControl
         _ddBars.IsLightTheme = isLight;
     }
 
-    public async Task RefreshAsync(bool force = false)
+    private void ChangeSource(string market)
     {
-        if (_loadedOnce && !force) return;
-        await RunSimulationAsync(forceFetch: force);
+        if (market != Selection[0]) return;
+        _source.Sync(market);
+        Clear(true);
+        if (IsEffectivelyVisible) _ = RunSimulationAsync(false);
     }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _revision++;
+        _host.ChannelChanged -= ChangeSource;
+    }
+
+    private void Clear(bool samples)
+    {
+        ++_revision;
+        _loading = false;
+        _btnRun.IsEnabled = true;
+        if (samples) _lastEmpiricalReturns = [];
+        _kP50.Text = _kCvar.Text = _kDdProb.Text = _kSharpe.Text = "--";
+        _kP50Sub.Text = _kCvarSub.Text = _kDdSub.Text = _kSharpeSub.Text = "";
+        _txtSummary.Text = _readout.Text = "";
+        _fanChart.SetResult(null);
+        _ddBars.SetItems([]);
+        _gridStats.SetRows([]);
+    }
+
+    public Task RefreshAsync(bool force = false) =>
+        !force && (_loading || _lastEmpiricalReturns.Length > 0) ? Task.CompletedTask : RunSimulationAsync(force);
 
     private async Task RunSimulationAsync(bool forceFetch)
     {
+        if (_disposed || _session != DesktopCacheService.SessionVersion) return;
+        var parts = Selection;
+        var feed = _host.Channel(parts[0]);
+        string symbol = parts[1];
+        Clear(forceFetch);
+        int revision = _revision;
+        bool Current() => !_disposed && _session == DesktopCacheService.SessionVersion && revision == _revision;
+        int horizon = int.Parse(UiFactory.GetComboTag(_cmbHorizon, "90"), CultureInfo.InvariantCulture);
+        double lev = double.Parse(UiFactory.GetComboTag(_cmbLev, "1.0"), CultureInfo.InvariantCulture);
+        string shock = UiFactory.GetComboTag(_cmbShock, "none");
+        int days = feed.IsEquity ? 252 : 365, seed = _seed;
+        _loading = true;
         _btnRun.IsEnabled = false;
+        _txtSummary.Text = $"{feed.Label}   {symbol}   正在读取日线样本…";
         try
         {
-            string tag = UiFactory.GetComboTag(_cmbSym, "tradfi:SPY");
-            var parts = tag.Split(':');
-            string mkt = parts.Length == 2 ? parts[0] : "tradfi";
-            string sym = parts.Length == 2 ? parts[1] : "SPY";
-            int horizon = int.TryParse(UiFactory.GetComboTag(_cmbHorizon, "90"), out int h) ? h : 90;
-            double lev = double.TryParse(UiFactory.GetComboTag(_cmbLev, "1.0"), out double lv) ? lv : 1.0;
-            string shock = UiFactory.GetComboTag(_cmbShock, "none");
-
-            string symKey = $"{mkt}:{sym}";
-            if (forceFetch || _loadedSymKey != symKey || _lastEmpiricalReturns.Length < 20)
+            if (_lastEmpiricalReturns.Length == 0)
             {
-                string ck = $"mc_klines_{mkt}_{sym}_1d";
-                JsonElement kDoc = default;
-                bool ok = !forceFetch && DesktopCacheService.TryGet(ck, out kDoc, out _, TimeSpan.FromMinutes(30));
-                if (!ok)
+                var history = await ResearchHistory.LoadAsync(_host, feed, symbol, "1d", 500, forceFetch);
+                if (!Current()) return;
+                if (history == null || history.Bars.Count < 25)
                 {
-                    var res = await _host.Api.GetAsync($"/api/terminal/klines?market={Uri.EscapeDataString(mkt)}&symbol={Uri.EscapeDataString(sym)}&interval=1d&limit=500", suppressAuthEvent: true, timeoutSec: 20);
-                    if (res.Ok && res.Data.ValueKind == JsonValueKind.Object)
-                    {
-                        kDoc = res.Data;
-                        DesktopCacheService.Set(ck, kDoc);
-                        ok = true;
-                    }
-                }
-                if (!ok)
-                {
-                    _txtSummary.Text = LocaleService.T($"拉取 {sym} 历史日线失败，请检查引擎连接。", $"Failed to fetch {sym} daily history.");
+                    _txtSummary.Text = history == null ? $"{feed.Label}   {symbol} 暂无可核实的日线"
+                        : $"{history.Source}   {symbol} 仅有 {history.Bars.Count} 根完整日线，至少需要 25 根";
                     return;
                 }
-
-                var ko = kDoc.GetObj("klines");
-                if (ko.ValueKind != JsonValueKind.Object) ko = kDoc;
-                var candles = ko.GetArr("candles");
-                var closes = new List<double>(candles.Count);
-                foreach (var c in candles)
-                {
-                    double cl = c.GetNum("close", c.GetNum("c", 0));
-                    if (cl > 0) closes.Add(cl);
-                }
-                if (closes.Count < 25)
-                {
-                    _txtSummary.Text = LocaleService.T($"{sym} 可用历史日线不足 25 根，无法构造经验分布。", $"Insufficient history (<25 bars) for {sym}.");
-                    return;
-                }
-
-                var rets = new double[closes.Count - 1];
-                for (int i = 1; i < closes.Count; i++)
-                    rets[i - 1] = Math.Clamp((closes[i] - closes[i - 1]) / closes[i - 1], -0.45, 0.45);
-
-                _lastEmpiricalReturns = rets;
-                _loadedSymKey = symKey;
+                var bars = history.Bars;
+                _lastEmpiricalReturns = bars.Skip(1).Select((b, i) => b.Close / bars[i].Close - 1).ToArray();
+                _sample = $"{history.Source}   {symbol}   截至 {KlineChartControl.FmtTsFull(bars[^1].Ts, "1d")}";
             }
 
-            var sw = Stopwatch.StartNew();
-            var sim = await Task.Run(() => ExecuteBlockBootstrap(_lastEmpiricalReturns, horizon, lev, shock, paths: 500, initialEquity: 10000.0));
-            sw.Stop();
-            _loadedOnce = true;
-
+            var returns = _lastEmpiricalReturns;
+            var sim = await Task.Run(() => ExecuteBlockBootstrap(returns, horizon, lev, shock, 500, 10000, seed, days));
+            if (!Current()) return;
+            if (sim == null)
+            {
+                _txtSummary.Text = "样本或杠杆导致数值溢出，未生成模拟结果";
+                return;
+            }
             _fanChart.SetResult(sim);
-
-            double p50Ret = (sim.P50[^1] / 10000.0 - 1.0) * 100.0;
-            _kP50.Text = $"${sim.P50[^1]:N0}";
-            _kP50.Foreground = new SolidColorBrush(Color.Parse(p50Ret >= 0 ? "#22C55E" : "#EF4444"));
-            _kP50Sub.Text = $"{(p50Ret >= 0 ? "+" : "")}{p50Ret:F1}% · P5 ${sim.P5[^1]:N0} / P95 ${sim.P95[^1]:N0}";
-
-            _kCvar.Text = $"-${sim.Cvar95Usd:N0}";
-            _kCvar.Foreground = new SolidColorBrush(Color.Parse(sim.Cvar95Pct > 25 ? "#EF4444" : "#F59E0B"));
-            _kCvarSub.Text = $"95% VaR -{sim.Var95Pct:F1}% · CVaR -{sim.Cvar95Pct:F1}%";
-
+            _kP50.Text = Value(sim.P50[^1]);
+            _kP50Sub.Text = $"收益 {sim.P50[^1] / 100 - 100:+0.00;-0.00;0.00}%";
+            _kCvar.Text = $"{sim.TailReturnPct:+0.00;-0.00;0.00}%";
+            _kCvarSub.Text = $"平均终值 {Value(sim.TailAverage)}";
             _kDdProb.Text = $"{sim.ProbDdGt20:F1}%";
-            _kDdProb.Foreground = new SolidColorBrush(Color.Parse(sim.ProbDdGt20 > 35 ? "#EF4444" : (sim.ProbDdGt20 > 15 ? "#F59E0B" : "#22C55E")));
-            _kDdSub.Text = $"P(MaxDD>20%) · P(破产/腰斩) {sim.ProbRuin:F1}%";
-
-            _kSharpe.Text = $"{sim.SharpeP50:F2}";
-            _kSharpeSub.Text = $"P10 {sim.SharpeP10:F2} · P90 {sim.SharpeP90:F2} · 耗时 {sw.ElapsedMilliseconds}ms";
-
-            _txtSummary.Text = LocaleService.T(
-                $"已完成 {sym} · 500 路块自助推演（基于真实 {_lastEmpiricalReturns.Length} 个交易日经验分布 · {horizon}D · {lev:0.#}× 杠杆 · 冲击: {shock} · 算力耗时 {sw.ElapsedMilliseconds}ms）",
-                $"Completed 500 block-bootstrap paths for {sym} (empirical {_lastEmpiricalReturns.Length}d returns · {horizon}D · {lev:0.#}x lev · shock: {shock} · {sw.ElapsedMilliseconds}ms)");
+            _kDdSub.Text = $"期末不足一半 {sim.ProbBelowHalf:F1}%";
+            _kSharpe.Text = sim.SharpeP50?.ToString("F2") ?? "—";
+            _kSharpeSub.Text = sim.SharpeP50.HasValue ? $"P10 {sim.SharpeP10:F2}    P90 {sim.SharpeP90:F2}" : "波动为零或路径归零";
+            string eventDay = shock is "crash20" or "liq35" ? $"   冲击在第 {horizon / 4} 日" : "";
+            _txtSummary.Text = $"{_sample}   {returns.Length} 个日收益   初始 10,000 {(feed.IsEquity ? "美元" : "USDT")}   每 5 日连续抽样   种子 {seed}{eventDay}   不含费用与强平规则";
 
             _ddBars.SetItems([
-                new MetricBarItem("P50 中位回撤", sim.DdP50, $"{sim.DdP50:F1}%"),
-                new MetricBarItem("P75 偏高回撤", sim.DdP75, $"{sim.DdP75:F1}%"),
-                new MetricBarItem("P90 压力回撤", sim.DdP90, $"{sim.DdP90:F1}%"),
-                new MetricBarItem("P95 尾部回撤", sim.DdP95, $"{sim.DdP95:F1}%"),
-                new MetricBarItem("P99 极端回撤", sim.DdP99, $"{sim.DdP99:F1}%"),
+                new("P50", sim.DdP50, $"{sim.DdP50:F1}%"),
+                new("P75", sim.DdP75, $"{sim.DdP75:F1}%"),
+                new("P90", sim.DdP90, $"{sim.DdP90:F1}%"),
+                new("P95", sim.DdP95, $"{sim.DdP95:F1}%"),
+                new("P99", sim.DdP99, $"{sim.DdP99:F1}%"),
             ]);
-
-            var rows = new (string K, string V, string Note, int Dir)[]
+            var rows = new (string K, string V, string Note)[]
             {
-                ("样本实证年化波动率", $"{sim.EmpiricalAnnVolPct:F1}%", "来自真实历史日收益标准差 × √252", 0),
-                ("P5 最坏 5% 终值", $"${sim.P5[^1]:N0}", "95% 置信度下组合期末净值下界", sim.P5[^1] >= 10000 ? 1 : -1),
-                ("P95 最优 5% 终值", $"${sim.P95[^1]:N0}", "顺风趋势下的组合期末净值上界", 1),
-                ("95% 条件期望亏损 (CVaR)", $"-{sim.Cvar95Pct:F1}%", "最坏 5% 情景的平均资本回撤深度", -1),
-                ("盈利概率 P(终值 > $10k)", $"{sim.ProbProfit:F1}%", "期末净值高于初始本金的路径占比", sim.ProbProfit >= 50 ? 1 : -1),
-                ("深回撤概率 P(MaxDD > 20%)", $"{sim.ProbDdGt20:F1}%", "路径中任一时点触发 20% 以上回撤概率", sim.ProbDdGt20 < 20 ? 1 : -1),
-                ("极端腰斩概率 P(净值 < $5k)", $"{sim.ProbRuin:F1}%", "高杠杆或黑天鹅冲击下的生存红线", sim.ProbRuin < 2 ? 1 : -1),
+                ("期末盈利占比", $"{sim.ProbProfit:F1}%", "期末净值高于起点"),
+                ("期末净值 P5", Value(sim.P5[^1]), "模拟终值的第 5 百分位"),
+                ("期末净值 P95", Value(sim.P95[^1]), "模拟终值的第 95 百分位"),
+                ("样本年化波动", $"{sim.EmpiricalAnnVolPct:F1}%", $"日收益样本标准差 × √{days}"),
+                ("有效夏普样本", $"{sim.SharpeCount} / 500", $"无风险利率取零，按 {days} 日年化"),
             };
-            _gridStats.SetRows(rows, r => [LocaleService.Tr(r.K), r.V, LocaleService.Tr(r.Note)], r => (0, r.Dir));
+            _gridStats.SetRows(rows, r => [r.K, r.V, r.Note]);
         }
         finally
         {
-            _btnRun.IsEnabled = true;
+            if (Current()) { _loading = false; _btnRun.IsEnabled = true; }
         }
     }
+
+    private static string Value(double x) => x >= 1e7 ? x.ToString("0.00E+0") : x.ToString("N0");
+
+    private void ShowDay(SimResult res, int day) =>
+        _readout.Text = $"第 {day} 日     P5  {Value(res.P5[day])}     P50  {Value(res.P50[day])}     P95  {Value(res.P95[day])}";
+
 
     internal sealed record SimResult(
         double InitialEquity,
@@ -255,29 +242,31 @@ public sealed class MonteCarloLabPanel : UserControl
         double[] P75,
         double[] P95,
         double[][] SamplePaths,
-        double Var95Pct,
-        double Cvar95Pct,
-        double Cvar95Usd,
+        double TailReturnPct,
+        double TailAverage,
         double ProbProfit,
         double ProbDdGt20,
-        double ProbRuin,
+        double ProbBelowHalf,
         double DdP50,
         double DdP75,
         double DdP90,
         double DdP95,
         double DdP99,
-        double SharpeP10,
-        double SharpeP50,
-        double SharpeP90,
+        double? SharpeP10,
+        double? SharpeP50,
+        double? SharpeP90,
+        int SharpeCount,
         double EmpiricalAnnVolPct);
 
-    private static SimResult ExecuteBlockBootstrap(double[] rets, int horizon, double lev, string shock, int paths, double initialEquity)
+    private static SimResult? ExecuteBlockBootstrap(double[] rets, int horizon, double lev, string shock, int paths,
+        double initialEquity, int seed, int yearDays)
     {
         int n = rets.Length;
         const int blockLen = 5; // 5 日块抽样，保留波动率聚集与自相关
         double mean = rets.Average();
         double var = rets.Sum(r => (r - mean) * (r - mean)) / Math.Max(1, n - 1);
-        double annVolPct = Math.Sqrt(var * 252.0) * 100.0;
+        double annVolPct = Math.Sqrt(var * yearDays) * 100;
+        if (!double.IsFinite(annVolPct)) return null;
 
         double volMult = shock == "vol2x" ? 2.0 : 1.0;
         double jumpDrop = shock == "crash20" ? -0.20 : (shock == "liq35" ? -0.35 : 0.0);
@@ -286,43 +275,40 @@ public sealed class MonteCarloLabPanel : UserControl
         var allPaths = new double[paths][];
         var maxDds = new double[paths];
         var sharpes = new double[paths];
-        int baseSeed = Environment.TickCount;
 
         Parallel.For(0, paths, p =>
         {
-            var rng = new Random(unchecked(baseSeed + p * 7919));
+            var rng = new Random(unchecked(seed + p * 7919));
             var eq = new double[horizon + 1];
             eq[0] = initialEquity;
             double peak = initialEquity;
             double maxDd = 0.0;
-            double sumR = 0.0, sumR2 = 0.0;
+            double average = 0, squares = 0;
 
             int t = 1;
             while (t <= horizon)
             {
-                int start = rng.Next(0, Math.Max(1, n - blockLen));
+                int start = rng.Next(n - blockLen + 1);
                 for (int b = 0; b < blockLen && t <= horizon; b++, t++)
                 {
-                    double rawR = rets[(start + b) % n];
-                    double r = (mean + (rawR - mean) * volMult) * lev;
-                    if (jumpDrop < 0 && t == shockDay)
-                        r += jumpDrop * lev;
-                    r = Math.Clamp(r, -0.95, 2.0);
-                    double nextEq = Math.Max(1.0, eq[t - 1] * (1.0 + r));
-                    eq[t] = nextEq;
+                    if (eq[t - 1] == 0) continue;
+                    double raw = rets[start + b];
+                    double r = (mean + (raw - mean) * volMult + (t == shockDay ? jumpDrop : 0)) * lev;
+                    double nextEq = eq[t] = eq[t - 1] * Math.Max(0, 1 + r);
                     if (nextEq > peak) peak = nextEq;
                     double dd = (peak - nextEq) / peak * 100.0;
                     if (dd > maxDd) maxDd = dd;
-                    sumR += r;
-                    sumR2 += r * r;
+                    double delta = r - average;
+                    average += delta / t;
+                    squares += delta * (r - average);
                 }
             }
             allPaths[p] = eq;
             maxDds[p] = maxDd;
-            double mR = sumR / horizon;
-            double vR = Math.Max(1e-10, sumR2 / horizon - mR * mR);
-            sharpes[p] = mR / Math.Sqrt(vR) * Math.Sqrt(252.0);
+            sharpes[p] = eq[^1] > 0 && squares > 0
+                ? average / Math.Sqrt(squares / (horizon - 1)) * Math.Sqrt(yearDays) : double.NaN;
         });
+        if (allPaths.Any(path => path.Any(v => !double.IsFinite(v)))) return null;
 
         var p5 = new double[horizon + 1];
         var p25 = new double[horizon + 1];
@@ -348,54 +334,72 @@ public sealed class MonteCarloLabPanel : UserControl
             p95[t] = Pct(colBuf, 0.95);
         }
 
-        // Terminal losses
-        var finals = allPaths.Select(a => a[^1]).OrderBy(x => x).ToArray();
+        // 最后一列已按终值升序排列。
+        var finals = colBuf;
         int tailCnt = Math.Max(1, (int)Math.Ceiling(paths * 0.05));
         double tailAvg = finals.Take(tailCnt).Average();
-        double var95Usd = Math.Max(0, initialEquity - Pct(finals, 0.05));
-        double cvar95Usd = Math.Max(0, initialEquity - tailAvg);
-
+        if (!double.IsFinite(tailAvg)) return null;
         Array.Sort(maxDds);
-        Array.Sort(sharpes);
+        var usable = sharpes.Where(double.IsFinite).Order().ToArray();
+        double? Sharpe(double q) => usable.Length == 0 ? null : Pct(usable, q);
 
         return new SimResult(
             initialEquity, horizon, p5, p25, p50, p75, p95,
             allPaths.Take(36).ToArray(),
-            var95Usd / initialEquity * 100.0,
-            cvar95Usd / initialEquity * 100.0,
-            cvar95Usd,
+            (tailAvg / initialEquity - 1) * 100, tailAvg,
             finals.Count(x => x > initialEquity) * 100.0 / paths,
             maxDds.Count(d => d > 20.0) * 100.0 / paths,
             finals.Count(x => x < initialEquity * 0.5) * 100.0 / paths,
             Pct(maxDds, 0.50), Pct(maxDds, 0.75), Pct(maxDds, 0.90), Pct(maxDds, 0.95), Pct(maxDds, 0.99),
-            Pct(sharpes, 0.10), Pct(sharpes, 0.50), Pct(sharpes, 0.90),
+            Sharpe(.10), Sharpe(.50), Sharpe(.90), usable.Length,
             annVolPct);
     }
 
-    /// <summary>120fps 纯 Skia GPU 蒙特卡洛置信扇形图。</summary>
     private sealed class SkiaMonteCarloFanChart : Control
     {
         private SimResult? _res;
         private bool _isLight;
-        private static readonly SKTypeface UiReg = SKTypeface.FromFamilyName("Microsoft YaHei UI") ?? SKTypeface.Default;
-        private static readonly SKTypeface UiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
+        private static SKTypeface UiReg => SkiaMarketGrid.ResolveTextFace(false);
+        private int _day = -1;
+        private const float Left = 75, Right = 18;
+        public Action<SimResult, int>? DayChanged { get; set; }
 
         public bool IsLightTheme { get => _isLight; set { _isLight = value; InvalidateVisual(); } }
 
-        public void SetResult(SimResult res)
+        public SkiaMonteCarloFanChart()
+        {
+            PointerMoved += (_, e) =>
+            {
+                if (_res == null || Bounds.Width <= Left + Right) return;
+                double x = e.GetPosition(this).X;
+                int day = (int)Math.Round(Math.Clamp((x - Left) / (Bounds.Width - Left - Right), 0, 1) * _res.Horizon);
+                if (day == _day) return;
+                _day = day;
+                DayChanged?.Invoke(_res, day);
+                InvalidateVisual();
+            };
+            PointerExited += (_, _) =>
+            {
+                if (_res != null) SetResult(_res);
+            };
+        }
+
+        public void SetResult(SimResult? res)
         {
             _res = res;
+            _day = -1;
+            if (res != null) DayChanged?.Invoke(res, res.Horizon);
             InvalidateVisual();
         }
 
         public override void Render(DrawingContext context)
         {
             base.Render(context);
-            if (Bounds.Width < 80 || Bounds.Height < 80) return;
-            context.Custom(new DrawOp(new Rect(0, 0, Bounds.Width, Bounds.Height), _res, _isLight));
+            if (Bounds.Width < 164 || Bounds.Height < 72) return;
+            context.Custom(new DrawOp(new Rect(0, 0, Bounds.Width, Bounds.Height), _res, _isLight, _day));
         }
 
-        private sealed class DrawOp(Rect bounds, SimResult? res, bool isLight) : ICustomDrawOperation
+        private sealed class DrawOp(Rect bounds, SimResult? res, bool isLight, int dayIndex) : ICustomDrawOperation
         {
             public Rect Bounds => bounds;
             public void Dispose() { }
@@ -413,38 +417,38 @@ public sealed class MonteCarloLabPanel : UserControl
                 if (res == null || res.Horizon < 2)
                 {
                     using var tp = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false, Color = new SKColor(0x94, 0xA3, 0xB8), Typeface = UiReg, TextSize = 12, TextAlign = SKTextAlign.Center };
-                    c.DrawText(LocaleService.T("等待蒙特卡洛路径推演…", "Waiting for Monte Carlo simulation..."), w * 0.5f, h * 0.5f, tp);
+                    c.DrawText(LocaleService.Tr("选择标的与模拟条件后查看净值分布"), w * 0.5f, h * 0.5f, tp);
                     return;
                 }
 
-                float padL = 64f, padR = 76f, padT = 18f, padB = 28f;
+                float padL = Left, padR = Right, padT = 12, padB = 24;
                 float plotW = Math.Max(40f, w - padL - padR);
                 float plotH = Math.Max(40f, h - padT - padB);
 
                 double minV = res.P5.Min() * 0.94;
                 double maxV = res.P95.Max() * 1.05;
-                if (maxV - minV < 100) { minV -= 500; maxV += 500; }
+                if (maxV - minV < 100) { minV = Math.Max(0, minV - 500); maxV += 500; }
 
                 float X(int t) => padL + (float)t / res.Horizon * plotW;
-                float Y(double v) => padT + (float)((maxV - v) / (maxV - minV)) * plotH;
-
-                // Gridlines
+                float Y(double v) => padT + (float)Math.Clamp((maxV - v) / (maxV - minV), -1, 2) * plotH;
+                var text = isLight ? new SKColor(0x55, 0x63, 0x75) : new SKColor(0xA6, 0xB2, 0xC2);
                 using var gridP = new SKPaint { Color = isLight ? new SKColor(0x0F, 0x17, 0x2A, 0x18) : new SKColor(0xFF, 0xFF, 0xFF, 0x16), StrokeWidth = 1f };
-                using var lblP = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false, Color = new SKColor(0x94, 0xA3, 0xB8), Typeface = UiReg, TextSize = 10.5f, TextAlign = SKTextAlign.Right };
-                for (int i = 0; i <= 4; i++)
+                using var lblP = new SKPaint { IsAntialias = true, Color = text, Typeface = UiReg, TextSize = 11f, TextAlign = SKTextAlign.Right };
+                int ticks = plotH < 100 ? 2 : 4;
+                for (int i = 0; i <= ticks; i++)
                 {
-                    double val = minV + (maxV - minV) * i / 4.0;
+                    double val = minV + (maxV - minV) * i / ticks;
                     float py = Y(val);
                     c.DrawLine(padL, py, padL + plotW, py, gridP);
-                    c.DrawText($"${val:N0}", padL - 8, py + 4, lblP);
+                    c.DrawText(Value(val), padL - 8, py + 4, lblP);
                 }
 
-                // Initial equity dashed baseline
+                c.Save();
+                c.ClipRect(new SKRect(padL, padT - 1, padL + plotW + 1, padT + plotH + 1));
                 float y0 = Y(res.InitialEquity);
                 using var baseP = new SKPaint { Color = new SKColor(0x94, 0xA3, 0xB8, 0x88), StrokeWidth = 1.1f, PathEffect = SKPathEffect.CreateDash([4f, 4f], 0) };
                 c.DrawLine(padL, y0, padL + plotW, y0, baseP);
 
-                // Outer cone P5–P95
                 void DrawCone(double[] lo, double[] hi, SKColor fillCol)
                 {
                     using var path = new SKPath();
@@ -458,7 +462,6 @@ public sealed class MonteCarloLabPanel : UserControl
                 DrawCone(res.P5, res.P95, new SKColor(0x3B, 0x82, 0xF6, 0x24));
                 DrawCone(res.P25, res.P75, new SKColor(0x38, 0xBD, 0xF8, 0x3A));
 
-                // 36 translucent sample paths
                 using var spP = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 0.8f, Color = new SKColor(0x93, 0xC5, 0xFD, 0x22) };
                 foreach (var arr in res.SamplePaths)
                 {
@@ -468,7 +471,6 @@ public sealed class MonteCarloLabPanel : UserControl
                     c.DrawPath(p, spP);
                 }
 
-                // P5, P50, P95 curves
                 void DrawCurve(double[] arr, SKColor col, float sw)
                 {
                     using var p = new SKPath();
@@ -477,26 +479,23 @@ public sealed class MonteCarloLabPanel : UserControl
                     using var pen = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = sw, StrokeCap = SKStrokeCap.Round, Color = col };
                     c.DrawPath(p, pen);
                 }
-                DrawCurve(res.P95, new SKColor(0x22, 0xC5, 0x5E, 0xCC), 1.5f);
-                DrawCurve(res.P5, new SKColor(0xEF, 0x44, 0x44, 0xCC), 1.5f);
-                DrawCurve(res.P50, new SKColor(0x60, 0xA5, 0xFA), 2.6f);
-
-                // Right-edge tags
-                void DrawTag(string txt, double val, SKColor col)
+                var blue = isLight ? new SKColor(0x17, 0x5D, 0xC8) : new SKColor(0x74, 0xAE, 0xFF);
+                DrawCurve(res.P95, blue.WithAlpha(170), 1.1f);
+                DrawCurve(res.P5, blue.WithAlpha(170), 1.1f);
+                DrawCurve(res.P50, blue, 2f);
+                if (dayIndex >= 0)
                 {
-                    using var p = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false, Color = col, Typeface = UiBold, TextSize = 10.5f, TextAlign = SKTextAlign.Left };
-                    c.DrawText(txt, padL + plotW + 6, Y(val) + 4, p);
+                    float px = X(dayIndex);
+                    c.DrawLine(px, padT, px, padT + plotH, baseP);
+                    using var dot = new SKPaint { Color = blue, IsAntialias = true };
+                    foreach (var curve in new[] { res.P5, res.P50, res.P95 }) c.DrawCircle(px, Y(curve[dayIndex]), 3, dot);
                 }
-                DrawTag($"P95 ${res.P95[^1]:N0}", res.P95[^1], new SKColor(0x22, 0xC5, 0x5E));
-                DrawTag($"P50 ${res.P50[^1]:N0}", res.P50[^1], new SKColor(0x60, 0xA5, 0xFA));
-                DrawTag($"P5  ${res.P5[^1]:N0}", res.P5[^1], new SKColor(0xEF, 0x44, 0x44));
-
-                // X axis labels
-                using var xp = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false, Color = new SKColor(0x94, 0xA3, 0xB8), Typeface = UiReg, TextSize = 10f, TextAlign = SKTextAlign.Center };
+                c.Restore();
+                using var xp = new SKPaint { IsAntialias = true, Color = text, Typeface = UiReg, TextSize = 10.5f, TextAlign = SKTextAlign.Center };
                 for (int i = 0; i <= 4; i++)
                 {
                     int day = res.Horizon * i / 4;
-                    c.DrawText($"T+{day}d", X(day), padT + plotH + 16, xp);
+                    c.DrawText(day == 0 ? "起点" : $"+{day}日", X(day), padT + plotH + 16, xp);
                 }
             }
         }

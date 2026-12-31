@@ -99,11 +99,13 @@ def _bars_per_year_for(interval: str) -> float:
 
 
 def _http_get_json(url: str, timeout: float = 3.0) -> Any:
+    from quant_system.venues.base import open_url_live
+
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "PrismQuant-PureMathCTA-AlphaX/2.0", "Accept": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_url_live(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 

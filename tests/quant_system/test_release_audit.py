@@ -7,6 +7,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from quant_system.security.release_audit import (
     audit_entries,
     audit_repository,
@@ -76,9 +78,12 @@ def test_private_research_cannot_be_renamed_or_repackaged(tmp_path: Path):
     root = _clean_repo(tmp_path / "root")
     for path in (".runtime/a", ".prismquant/x", "docs/research/H1_report.md",
                  "COPY/TRIALS.CSV", "snapshot.zip", "x/strategy-fingerprint.txt",
+                 "copy/ai_dispatcher_state.json", "copy/ai_evolution_ledger.json",
+                 "copy/asymmetric_evolution_ledger.json", "copy/asymmetric_evolution_0123456789abcdef.json",
                  "research/notes.md", "reports/results.md", "weights.safetensors"):
         assert any(f.severity == "block" for f in audit_entries([(path, 1)])), path
     for payload in (b'{"formula":"example(x)"}', b'{"parent_trial_id": 1}',
+                    b'{"pending_llm_experiments":{"scope":{}}}', b'{"last_data_snapshot_ids":{"test":"x"}}',
                     b'{"parameter_grid":[1]}', b'{"model_fingerprint":"example"}',
                     b'trial_id,batch_id,status', b'{"training_records":[1]}'):
         sample = root / "notes.txt"
@@ -87,6 +92,38 @@ def test_private_research_cannot_be_renamed_or_repackaged(tmp_path: Path):
         sample.unlink()
         assert not audit_repository(root, wheel=_wheel(tmp_path, {"notes.txt": payload}), use_git=False)["ok"]
     assert not audit_repository(root, wheel=tmp_path / "missing.whl", use_git=False)["ok"]
+
+
+@pytest.mark.parametrize("stem", [
+    "ai_evolution_trial_floor", "saved_factor_runs", "shadow_paper_state", "shadow_paper_ledger",
+    "shadow_review_steps", "shadow_state_generation", "shadow_arena_state", "live_candidates",
+    "ledger", "alpha_x_live_state", "alpha_x_state", "carry_shadow_ledger",
+    "futures_live_ledger", "futures_paper_ledger", "tradfi_paper_ledger", "crypto_paper_ledger",
+    "prediction_paper_ledger", "prediction_paper_ledger_v1_pre_clean_123",
+])
+def test_runtime_snapshots_blocked_even_if_empty(stem):
+    path = f"archive/{stem.upper()}.JSON"
+    assert any(f.severity == "block" for f in audit_entries([(path, 2)]))
+
+
+@pytest.mark.parametrize("suffix,encoding", [(".md", "utf8"), (".txt", "utf-16"), (".js", "utf-8-sig")])
+@pytest.mark.parametrize("snapshot", [
+    {"generation": 3, "cumulative_trials": 44, "effective_trials": 42.1, "evidence": "b" * 64},
+    {"shadow-" + "a" * 8: 8}, {"shadow-fac-" + "b" * 8: 5},
+    {"deployment_id": "demo", "state_generation": 1, "step_count": 2, "activation_seq": 1},
+    {"positions": {}, "open_orders": [], "cash": 12},
+    {"positions": {}, "pending_orders": {}, "pending_intents": {}},
+    {"positions": [], "shadow_5m_open": [], "shadow_5m_settled": []},
+    {"strategy_fingerprint": "demo"}, {"training_records": [{"epoch": 1}]},
+])
+def test_disguised_runtime_snapshot_rejected(tmp_path, suffix, encoding, snapshot):
+    root = _clean_repo(tmp_path / "root")
+    name = "notes" + suffix
+    raw = json.dumps(snapshot).encode(encoding)
+    (root / name).write_bytes(raw)
+    assert not audit_repository(root, use_git=False)["ok"]
+    (root / name).unlink()
+    assert not audit_repository(root, wheel=_wheel(tmp_path, {name: raw}), use_git=False)["ok"]
 
 
 def test_clean_repository_passes(tmp_path: Path):

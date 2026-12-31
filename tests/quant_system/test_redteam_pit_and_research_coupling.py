@@ -293,11 +293,11 @@ def test_tradfi_alt_factors_dollar_value_and_as_of_date_pit_cutoff(
     (snap_dir / "2025-06-10").mkdir(parents=True)
     (snap_dir / "2025-06-20").mkdir(parents=True)
     (snap_dir / "2025-06-10" / "summary.json").write_text(
-        json.dumps({"AAPL": {"spot": 200.0, "total_net_gex_m": 40.0, "gamma_regime": "POSITIVE_PIN", "data_source": "schwab_opra"}}),
+        json.dumps({"AAPL": {"captured_utc": "2025-06-10T18:00:00Z", "spot": 200.0, "total_net_gex_m": 40.0, "gamma_regime": "POSITIVE_PIN", "data_source": "schwab_opra"}}),
         encoding="utf-8",
     )
     (snap_dir / "2025-06-20" / "summary.json").write_text(
-        json.dumps({"AAPL": {"spot": 180.0, "total_net_gex_m": -80.0, "gamma_regime": "NEGATIVE_VOL", "data_source": "schwab_opra"}}),
+        json.dumps({"AAPL": {"captured_utc": "2025-06-20T18:00:00Z", "spot": 180.0, "total_net_gex_m": -80.0, "gamma_regime": "NEGATIVE_VOL", "data_source": "schwab_opra"}}),
         encoding="utf-8",
     )
 
@@ -439,8 +439,9 @@ def test_cross_sectional_purge_gap_resets_weights_and_ddof1_and_curve_tail() -> 
     assert res["curves"][-1]["t"] == int(panel["BTCUSDT"][min(len(panel["BTCUSDT"]) - 1, oos_steps[-1]["exit_t"])]["t"])
 
 
-def test_service_regime_analysis_uses_unified_causal_hmm() -> None:
-    bars = _make_bars(180, seed=91)
+@pytest.mark.parametrize("length", [180, 720, 721])
+def test_service_regime_analysis_uses_unified_causal_hmm(length) -> None:
+    bars = _make_bars(length, seed=91)
     res = service.run_regime_analysis_service(
         market="crypto",
         symbol="BTCUSDT",
@@ -453,6 +454,10 @@ def test_service_regime_analysis_uses_unified_causal_hmm() -> None:
     assert int(res["train_end_idx"]) == int(len(bars) * 0.80)
     assert len(res["buy_hold_breakdown"]) == 4
     assert len(res["strategy_breakdown"]) == 4
+    assert res["candles"][-1]["t"] == bars[-1]["t"]
+    indices = res["chart_indices"]
+    assert indices == sorted(set(indices)) and indices[-1] == len(bars)-1
+    assert [c["t"] for c in res["candles"]] == [bars[i]["t"] for i in indices]
 
 
 # ---------------------------------------------------------------------------
@@ -535,7 +540,7 @@ def test_shadow_paper_bridge_nested_crypto_broad_double_z_unaudited_and_factor_p
     assert step1["last_signal_z"] == pytest.approx(2.0, abs=1e-3)
     assert bridge._state["parity_history"][-1]["target_weights"].get("BTCUSDT", 0.0) > 0.5
 
-    # 部署一条对近期反转敏感的因子，推进一拍后追加未来剧烈反向 bar，验毒必须按 last_ts 截断仍返回 VERIFIED_CLEAN
+    # 追加未来剧烈反转行情后，回放仍须按原时点截断。外部面板只供诊断。
     bridge2 = shadow_paper_bridge.ShadowPaperBridge(
         base_dir=tmp_path / "sb2",
         warehouse_path=tmp_path / "sb2" / "wh.duckdb",
@@ -574,7 +579,8 @@ def test_shadow_paper_bridge_nested_crypto_broad_double_z_unaudited_and_factor_p
     )
     audit_pit = bridge2.audit_paper_backtest_parity(panel_override={"BTCUSDT": bars_up + future_crash})
     assert audit_pit["ok"] is True
-    assert audit_pit["verdict"] == "VERIFIED_CLEAN"
+    assert audit_pit["verdict"] == "DIAGNOSTIC_ONLY"
+    assert not audit_pit["timing_verified"] and audit_pit["weight_l1_drift"] == 0
     assert audit_pit["weight_l1_drift"] == pytest.approx(0.0, abs=1e-6)
 
 
@@ -858,58 +864,25 @@ def test_dispatcher_causal_hmm_b_formula_current_prob_negative_sr_and_tradfi50_v
     assert len(rep_neg["factor_tree"]["kept_formulas"]) >= 1
 
     # 3) 验证 tradfi_50 提案归属 schwab 且 auto_shadow_sync 扁平化透传 best_recipe
+    from tests.quant_system.dispatch_controls import hourly_control
+
+    # 正面对照需要足够的小时收益。缺失重训证据仍用原始短面板检验。
+    short_panel = base_panel
+    replay = ai_central_dispatcher.evaluate_nested_walk_forward
+    db_path = tmp_path / "route.duckdb"
+    for sym, rows in _make_panel(syms, 3000, start_ts=1_760_000_000, step_sec=3600, seed_base=210).items():
+        data_warehouse.upsert_rich_bars("tradfi", sym, "1h", rows, db_path=db_path, source="yahoo_1h_bvc")
+
+    def short_replay(panel, *args):
+        return replay(short_panel, *args)
+
+    monkeypatch.setattr(ai_central_dispatcher, "evaluate_nested_walk_forward", short_replay)
     _cta_call_idx = {"n": 0}
 
-    def _fake_cta_pass(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        # 构造具备合理正夏普、真实波动率、低换手、显著跑赢同轮 peer 与基准的完整日频收益曲线，
-        # 在不放宽 Stage 6 四重科学硬门禁的前提下验证 tradfi_50 提案归属 schwab 与 shadow_paper_bridge 透传
-        import math as _math
-
-        call_no = _cta_call_idx["n"]
+    def _fake_cta_pass(panel, **kwargs: Any) -> dict[str, Any]:
+        result = hourly_control(panel, _cta_call_idx["n"])
         _cta_call_idx["n"] += 1
-        is_winner = call_no == 0
-        n_bars = 260
-        split = n_bars - 150
-        curves: list[dict[str, Any]] = []
-        oos_rets: list[float] = []
-        eq = 1.0
-        for i in range(n_bars):
-            if is_winner:
-                r = 0.0018 + 0.0075 * _math.sin(i * 0.55) + 0.0028 * _math.cos(i * 1.13)
-            else:
-                r = -0.0002 + 0.0090 * _math.sin(i * 0.41 + call_no)
-            eq *= 1.0 + r
-            is_oos = i >= split
-            if is_oos:
-                oos_rets.append(r)
-            curves.append({"t": i, "hifi_eq": eq, "hifi_ret": r, "hifi_turn": 0.02, "is_oos": is_oos})
-        if is_winner:
-            return {
-                "ok": True,
-                "total_bars": n_bars,
-                "bars_per_year": 252.0,
-                "curves": curves,
-                "oos_bar_returns": oos_rets,
-                "stage_b_in_sample_80": {"sharpe": 4.9, "max_drawdown_pct": 3.5, "total_return_pct": 48.0},
-                "stage_b_oos_20": {"sharpe": 4.8, "max_drawdown_pct": 2.5, "total_return_pct": 26.0, "dsr_prob": 0.96},
-                "stage_b_hifi_full": {"sharpe": 4.85, "max_drawdown_pct": 3.5, "total_return_pct": 78.0, "dsr_prob": 0.97},
-                "oos_audit": {"passed_oos_gate": True, "verdict_cn": "pass"},
-                "three_tier_bridge": {},
-                "latest_sim_allocation": [{"symbol": "AAPL", "side": "LONG", "weight_pct": 25.0}],
-            }
-        return {
-            "ok": True,
-            "total_bars": n_bars,
-            "bars_per_year": 252.0,
-            "curves": curves,
-            "oos_bar_returns": oos_rets,
-            "stage_b_in_sample_80": {"sharpe": -0.2, "max_drawdown_pct": 14.0, "total_return_pct": -4.0},
-            "stage_b_oos_20": {"sharpe": -0.3, "max_drawdown_pct": 12.0, "total_return_pct": -2.5, "dsr_prob": 0.12},
-            "stage_b_hifi_full": {"sharpe": -0.25, "max_drawdown_pct": 15.0, "total_return_pct": -6.0, "dsr_prob": 0.10},
-            "oos_audit": {"passed_oos_gate": False, "verdict_cn": "fail"},
-            "three_tier_bridge": {},
-            "latest_sim_allocation": [{"symbol": "AAPL", "side": "LONG", "weight_pct": 10.0}],
-        }
+        return result
 
     def _fake_diag(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"ok": True, "mode": "rules", "report": {"grade": "PASS", "headline": "ok"}}
@@ -956,13 +929,40 @@ def test_dispatcher_causal_hmm_b_formula_current_prob_negative_sr_and_tradfi50_v
                         lambda *a: {"ok": True, "passed": True, "n_folds": 5})
     other = _make_panel(["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"], 220,
                         start_ts=1_760_000_000, step_sec=3600, seed_base=820)
-    monkeypatch.setattr(ai_central_dispatcher, "load_rich_bars_many",
-                        lambda *a, **kw: other if a[0] == "crypto" else {})
+    for sym, bars in other.items():
+        data_warehouse.upsert_rich_bars("crypto", sym, "1h", bars, db_path=db_path, source="binance_fapi_rich")
+    with data_warehouse.warehouse_connection(db_path) as con:
+        con.execute("""UPDATE rich_bar_versions SET available_ts=ts+3601,
+                       received_ns=(ts+3601)*1000000000 WHERE interval='1h'""")
     monkeypatch.setattr(ai_central_dispatcher, "run_cross_market_blind_validation",
                         lambda *a, **kw: {"ok": True, "is_hard_gate": True, "cross_market_passed": True})
-    rep_t50 = disp_t50.run_cycle_sync(market="tradfi_50", interval="1h", use_llm=False, trigger="t50_pass")
+    revoked = disp_t50.run_cycle_sync(market="tradfi_50", interval="1h", use_llm=False, trigger="t50_changed")
+    assert revoked["idle"] and revoked["requires_revalidation"]
+    assert not captured_proposals and not captured_shadow
+    # 独立的路由正控使用自身冻结的合成输入，不在撤销后重抽。
+    passing = ai_central_dispatcher.ResearchCentralDispatcher(
+        base_dir=tmp_path / "t50_pass", warehouse_path=db_path, proposals_path=tmp_path / "pass.json",
+    )
+    passing.update_config({"auto_sync_if_stale": False, "auto_propose_if_pass": True, "auto_shadow_sync": True})
+    assert passing._default_config()["auto_approve_research"] is False
+    passing.update_config({"auto_approve_research": True})
+    rep_t50 = passing.run_cycle_sync(market="tradfi_50", interval="1h", use_llm=False, trigger="t50_pass")
     assert rep_t50["ok"] is True
     assert captured_proposals and captured_proposals[-1]["venue"] == "schwab"
+    approved = proposal_queue.ProposalQueue(path=tmp_path / "pass.json").list()
+    assert approved[-1]["status"] == "APPROVED" and approved[-1]["reviewed_by"] == "system:research_gate"
     assert captured_shadow and "recipe" not in captured_shadow[-1]
     assert captured_shadow[-1]["market"] == "tradfi_50"
     assert "w_csmom" in captured_shadow[-1] and "rebalance_bars" in captured_shadow[-1]
+
+
+def test_review_scope(tmp_path):
+    from quant_system.agent_bridge.proposal_queue import ProposalQueue
+
+    queue = ProposalQueue(path=tmp_path / "review.json")
+    args = dict(venue="schwab", symbol="TEST", side="BUY", notional_usd=200, rationale="测试")
+    queue.create(**args, actor="agent:research_ai_dispatcher")
+    queue.create(**args, actor="agent:other", auto_approve=True)
+    queue.create(**args, actor="agent:research_ai_dispatcher", auto_approve=True)
+    assert len(queue.list(status="PENDING_HUMAN_APPROVAL")) == 2
+    assert len(queue.list(status="APPROVED")) == 1

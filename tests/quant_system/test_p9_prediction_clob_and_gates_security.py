@@ -6,13 +6,14 @@ import json
 import threading
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.quant_system.prediction_evidence import official_evidence
 from quant_system.broker.base import BrokerError
 from quant_system.dashboard.routes_prediction_lab import PREDICTION_LAB_POST_PATHS
 from quant_system.dashboard.routes_security import handle_security_post
@@ -168,14 +169,24 @@ def _make_unlocked_gate_fixtures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
             return {"sealed": False, "emergency_locked": False, "masked_keys": {}}
 
     monkeypatch.setattr("quant_system.prediction.clob_live_executor.get_vault_for_secrets_path", lambda _p=None: _FakeUnsealedVault())
-    settled_100 = [{"model_brier": 0.12, "market_brier": 0.22, "pnl_usd": 4.0} for _ in range(100)]
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    settled_100 = [
+        {"model_brier": 0.1089 if i % 2 else 0.1296, "market_brier": 0.2209, "pnl_usd": 4.0,
+         "calibrated_prob_side": 0.67 if i % 2 else 0.64, "mid_market_prob_side": 0.53,
+         **official_evidence(i, start + timedelta(days=i), price=.54)}
+        for i in range(100)
+    ]
     ledger = {
         "settled": settled_100,
+        "venue": "polymarket_paper",
+        "updated_utc": settled_100[-1]["settled_utc"],
+        "initial_capital_usd": 1000.0,
+        "unrealized_pnl_usd": 0.0,
         "positions": [],
         "arb_baskets": [],
         "brier_score": 0.12,
         "market_baseline_brier": 0.22,
-        "realized_pnl_usd": 400.0,
+        "realized_pnl_usd": round(sum(r["pnl_usd"] for r in settled_100), 2),
     }
     return cfg_p, sec_p, ledger
 
@@ -212,7 +223,7 @@ def test_hard_cap_and_no_advisory_bypass_in_live_gate_and_guard(tmp_path: Path, 
     assert c5["passed"] is False
 
     # 3) enforce_prediction_live_order_guard 覆盖全部拦截维度
-    g_pass = enforce_prediction_live_order_guard(
+    g_disabled = enforce_prediction_live_order_guard(
         stake_usd=25.0,
         order_type="LIMIT",
         post_only=True,
@@ -222,7 +233,8 @@ def test_hard_cap_and_no_advisory_bypass_in_live_gate_and_guard(tmp_path: Path, 
         runtime_config_path=cfg_p,
         secrets_path=sec_p,
     )
-    assert g_pass["ok"] is True
+    # 模拟资格通过不能代替主动开启预测实盘。
+    assert not g_disabled["ok"] and g_disabled["code"] == "LIVE_AUTHORIZATION_INVALID"
 
     # MARKET 禁单
     g_mkt = enforce_prediction_live_order_guard(
@@ -241,7 +253,7 @@ def test_hard_cap_and_no_advisory_bypass_in_live_gate_and_guard(tmp_path: Path, 
     assert enforce_prediction_live_order_guard(stake_usd=50.01, runtime_config_path=cfg_p, secrets_path=sec_p)["code"] == "SINGLE_ORDER_CAP_EXCEEDED"
 
     # 总在途敞口超限拦截（已有 $180 + 新单 $30 > $200）
-    ledger_heavy = dict(ledger, positions=[{"market_id": "p1", "stake_usd": 180.0}])
+    ledger_heavy = dict(ledger, positions=[{"market_id": "p1", "stake_usd": 180.0, "opened_utc": ledger["updated_utc"]}])
     g_exp = enforce_prediction_live_order_guard(
         stake_usd=30.0,
         order_type="LIMIT",
@@ -354,7 +366,16 @@ def test_binance_prediction_client_guard_market_ban_and_reconciling_freeze(tmp_p
     assert blocked["ok"] is False and blocked["code"] == "LIVE_GATE_BLOCKED"
     assert len(tx_calls) == 0
 
-    # 3) 通过闸口后发单遇 502：预写确定性 client_order_id WAL 并立刻进入 RECONCILING 冻结态
+    # 其他平台的官方结果不能用于币安准入。
+    cross_venue = client.place_order_bundle(
+        quote_id="different-venue", wallet_address="0x1234567890abcdef1234567890abcdef12345678",
+        order_type="LIMIT", stake_usd=15.0, dry_run=False, ledger_state=ledger, auto_status={},
+    )
+    assert cross_venue["code"] == "LIVE_GATE_BLOCKED" and not tx_calls
+
+    # 3) 仅在下列内存传输专项隔离资金守卫，独立验证超时、预写日志和冻结状态。
+    monkeypatch.setattr("quant_system.prediction.clob_live_executor.enforce_prediction_live_order_guard",
+                        lambda **kw: {"ok": True, "provider": "binance_prediction"})
     res_502 = client.place_order_bundle(
         quote_id="q-502",
         wallet_address="0x1234567890abcdef1234567890abcdef12345678",
@@ -580,6 +601,7 @@ def test_preview_or_submit_removes_fake_book_and_enforces_freshness_depth_deviat
         secrets_path=sec_p,
     )
     assert no_fee["ok"] is False and no_fee["code"] == "FEE_RATE_UNAVAILABLE"
+    assert no_fee["guard_code"] == "LIVE_AUTHORIZATION_INVALID" and not no_fee["fee_rate_verified"]
 
 
 # ---------------------------------------------------------------------------

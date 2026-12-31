@@ -878,7 +878,7 @@
     "vault_badge_unset": "Standard-Verschl.",
     "vault_badge_locked": "Tresor · Gesperrt",
     "vault_badge_sealed": "Tresor · Versiegelt",
-    "vault_badge_unsealed": "Live · Bereit",
+    "vault_badge_unsealed": "Tresor · Offen",
     "nav_security_vault": "Sicherheitstresor & MFA",
     "sv_title": "Sicherheitstresor & MFA",
     "sv_sub": "Zero-Trust 4-Faktor-Kryptotresor: Offline-Authenticator-QR-MFA + 3-Slot-Key-Wrapping (Master-Passwort / Sicherheitsfragen / lokale .pqkey-Datei), Speichernullung bei Versiegelung, MFA-Notfallwiederherstellung und manipulationssichere Audit-Kette.",

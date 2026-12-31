@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -35,6 +37,8 @@ public sealed class OptionsChainPanel : UserControl
     private readonly WorkstationHost _host;
     private readonly Grid _root;
     private string _symbol = "SPY";
+    internal string CurrentSymbol => _symbol;
+    internal event Action<string>? SymbolChosen;
     private int _dte = 30;
     private bool _isLight;
     private int _loadSeq;
@@ -46,34 +50,33 @@ public sealed class OptionsChainPanel : UserControl
     private string _lastChipsSig = string.Empty;
 
     private readonly WrapPanel _symWrap = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _txtSnapLabel = new() { Text = "OPRA 快照", FontSize = 11, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+    private readonly TextBlock _txtSnapLabel = new() { Text = "OPRA 快照", FontSize = UiScale.Caption, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
 
     // 内嵌搜索栏与零闪烁真高斯毛玻璃实时联想面板
     private readonly Border _searchWrap;
     private readonly TextBox _searchBox;
-    private readonly Button _btnClearSearch;
     private readonly Border _searchDropCard;
     private readonly Image _dropBlurImg;
     private readonly Border _dropTint;
     private Avalonia.Media.Imaging.WriteableBitmap? _dropBlurBmp;
     private readonly TranslateTransform _dropTranslate = new(0, -6);
     private int _dropAnimGen;
-    private readonly StackPanel _searchDropList = new() { Spacing = 2 };
+    private readonly StackPanel _searchDropList = new() { Spacing = UiScale.Fine };
     private readonly List<SearchSuggestion> _activeSuggestions = [];
     private readonly List<Border> _suggestionRows = [];
     private int _highlightIdx = -1;
     private bool _suppressTextChanged;
 
-    private readonly TextBlock _txtHeader = new() { Text = "SPY 期权链 · OPRA 真实报价与 Greeks", FontSize = 13, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _txtCacheAge = new() { Text = "", FontSize = 10.5, Classes = { "caption", "mono" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _txtHeader = new() { Text = "SPY 期权链 · OPRA 真实报价与 Greeks", FontSize = UiScale.Body, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _txtCacheAge = new() { Text = "", FontSize = UiScale.Micro, Classes = { "caption", "mono" }, VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _kSpot = MakeKpi();
     private readonly TextBlock _kAtmIv = MakeKpi();
     private readonly TextBlock _kVrp = MakeKpi();
     private readonly TextBlock _kSkew = MakeKpi();
-    private readonly SkiaMarketGrid _gridChain = new() { HeaderHeight = 26, RowHeight = 25, EmptyText = "正在加载美股 OPRA 期权链与 Greeks…" };
+    private readonly SkiaMarketGrid _gridChain = new() { HeaderHeight = 24, FitRowHeight = 25, CellPadding = 4, EmptyText = "正在加载美股 OPRA 期权链与 Greeks…" };
     private readonly SkiaMetricBars _termBars = new() { PrimaryLegend = "期限结构 IV%", EmptyText = "等待期限结构…" };
 
-    private static TextBlock MakeKpi() => new() { Text = "--", FontSize = 15.5, FontWeight = FontWeight.Bold, Classes = { "mono" } };
+    private static TextBlock MakeKpi() => new() { Text = "--", FontSize = UiScale.Heading, FontWeight = FontWeight.Bold, Classes = { "mono" } };
 
     public static string CacheKey(string symbol, int dte) => $"opt_chain_{symbol.Trim().ToUpperInvariant()}_{dte}";
 
@@ -83,98 +86,24 @@ public sealed class OptionsChainPanel : UserControl
         LoadRecentSymbols();
 
         // ─── 搜索框 + 清空按钮 + 查询按钮 ───────────────────────────────────
-        _searchBox = new TextBox
+        var btnSearchGo = new Button
         {
-            Watermark = "搜代码/名称，如 TSLA、特斯拉",
-            Classes = { "search-bare" },
-            FontSize = 11.5,
-            BorderThickness = new Thickness(0),
-            Background = Brushes.Transparent,
-            VerticalContentAlignment = VerticalAlignment.Center,
+            Content = "查询", Classes = { "seg-active" }, Padding = new Thickness(UiScale.Gap, 0),
+            FontSize = UiScale.Caption, MinHeight = 0, Height = UiScale.CompactControl,
             VerticalAlignment = VerticalAlignment.Center,
-            Padding = new Thickness(2, 0, 2, 0),
-            MinHeight = 24,
         };
-        _searchBox.GotFocus += (_, _) =>
+        btnSearchGo.Click += async (_, _) => await SubmitSearchInputAsync();
+        _searchBox = UiFactory.MakeSearch("代码或名称", height: UiScale.DenseRow, action: btnSearchGo);
+        _searchBox.GotFocus += (_, _) => OpenSuggestions();
+        // 程序回填时同步判定，避免延迟触发的输入事件再次展开候选列表。
+        _searchBox.TextChanging += (_, _) =>
         {
-            if (_searchWrap != null) _searchWrap.BorderBrush = UiFactory.ResBrush("AccentBlueBrush", "#3B82F6");
-            OpenSuggestions();
-        };
-        _searchBox.LostFocus += (_, _) =>
-        {
-            if (_searchWrap != null) _searchWrap.BorderBrush = UiFactory.ResBrush("BorderSubtleBrush", "#26FFFFFF");
-        };
-        _searchBox.TextChanged += (_, _) =>
-        {
-            if (_btnClearSearch != null)
-                _btnClearSearch.IsVisible = !string.IsNullOrEmpty(_searchBox.Text);
             if (_suppressTextChanged) return;
             OpenSuggestions();
         };
         _searchBox.KeyDown += SearchBox_KeyDown;
 
-        _btnClearSearch = new Button
-        {
-            Content = "×",
-            Classes = { "icon-btn" },
-            Width = 20,
-            Height = 20,
-            Padding = new Thickness(0),
-            FontSize = 12,
-            IsVisible = false,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        ToolTip.SetTip(_btnClearSearch, "清空输入");
-        _btnClearSearch.Click += (_, _) =>
-        {
-            _suppressTextChanged = true;
-            _searchBox.Text = string.Empty;
-            _suppressTextChanged = false;
-            _btnClearSearch.IsVisible = false;
-            _searchBox.Focus();
-            OpenSuggestions();
-        };
-
-        var btnSearchGo = new Button
-        {
-            Content = "查询",
-            Classes = { "seg-active" },
-            Padding = new Thickness(9, 2.5),
-            FontSize = 10.5,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(2, 0, 0, 0),
-        };
-        btnSearchGo.Click += async (_, _) => await SubmitSearchInputAsync();
-
-        var searchInner = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
-            ColumnSpacing = 4,
-            Margin = new Thickness(7, 0, 3, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var searchIcon = UiFactory.MakeIcon("IconSearch", 13);
-        searchIcon.VerticalAlignment = VerticalAlignment.Center;
-        Grid.SetColumn(searchIcon, 0);
-        Grid.SetColumn(_searchBox, 1);
-        Grid.SetColumn(_btnClearSearch, 2);
-        Grid.SetColumn(btnSearchGo, 3);
-        searchInner.Children.Add(searchIcon);
-        searchInner.Children.Add(_searchBox);
-        searchInner.Children.Add(_btnClearSearch);
-        searchInner.Children.Add(btnSearchGo);
-
-        _searchWrap = new Border
-        {
-            Width = 258,
-            Height = 30,
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = searchInner,
-        };
-        _searchWrap.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-        _searchWrap.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
+        _searchWrap = new Border { Width = 256, VerticalAlignment = VerticalAlignment.Center, Child = _searchBox };
 
         // ─── 零闪烁真高斯毛玻璃内嵌联想下拉卡片（复用 FrostedGlassCapture，零 RenderTargetBitmap / 零 PopupRoot 闪烁） ─
         _dropBlurImg = new Image
@@ -190,7 +119,7 @@ public sealed class OptionsChainPanel : UserControl
         var dropScroll = new ScrollViewer
         {
             MaxHeight = 304,
-            Padding = new Thickness(6, 5, 11, 5),
+            Padding = UiScale.CompactPadding,
             Content = _searchDropList,
         };
         var dropLayerHost = new Grid { ClipToBounds = true };
@@ -200,15 +129,15 @@ public sealed class OptionsChainPanel : UserControl
 
         var dropClip = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            CornerRadius = UiScale.Medium,
             ClipToBounds = true,
             Child = dropLayerHost,
         };
 
         _searchDropCard = new Border
         {
-            Width = 318,
-            CornerRadius = new CornerRadius(10),
+            Width = 320,
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Top,
@@ -221,11 +150,11 @@ public sealed class OptionsChainPanel : UserControl
         ApplySearchDropTheme(isLight: false);
 
         // ─── 期限切换 + 刷新 ────────────────────────────────────────────────
-        var dteSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        var dteSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit, VerticalAlignment = VerticalAlignment.Center };
         foreach (int d in new[] { 7, 30, 60, 90, 180 })
         {
             int cap = d;
-            var b = new Button { Content = $"{d}D", Classes = { d == _dte ? "seg-active" : "seg" }, Padding = new Thickness(9, 3), FontSize = 11 };
+            var b = new Button { Content = $"{d}D", Classes = { d == _dte ? "seg-active" : "seg" }, Padding = new Thickness(9, 3), FontSize = UiScale.Caption };
             b.Click += async (_, _) =>
             {
                 _dte = cap;
@@ -235,62 +164,89 @@ public sealed class OptionsChainPanel : UserControl
             _dteBtns[d] = b;
             dteSp.Children.Add(b);
         }
-        var bRefresh = new Button { Content = "刷新", Classes = { "ghost" }, Padding = new Thickness(8, 3), FontSize = 11 };
+        var bRefresh = new Button { Content = "刷新", Classes = { "ghost" }, Padding = new Thickness(8, 3), FontSize = UiScale.Caption };
         bRefresh.Click += async (_, _) => await LoadAsync(_symbol, forceNetwork: true);
+        var switchTable = new Button { Content = "期限结构", Classes = { "ghost" }, Padding = new Thickness(7, 3), FontSize = UiScale.Caption };
+        dteSp.Children.Add(switchTable);
         dteSp.Children.Add(bRefresh);
 
         _txtHeader.TextTrimming = TextTrimming.CharacterEllipsis;
-        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
+        var titleRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = UiScale.Gap, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
         Grid.SetColumn(_txtHeader, 0);
         Grid.SetColumn(_txtCacheAge, 1);
         titleRow.Children.Add(_txtHeader);
         titleRow.Children.Add(_txtCacheAge);
 
-        var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 10, Margin = new Thickness(10, 6, 10, 4) };
+        var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), RowDefinitions = new RowDefinitions("Auto,Auto"), ColumnSpacing = UiScale.Gap, Margin = new Thickness(10, 6, 10, 4) };
         Grid.SetColumn(titleRow, 0); Grid.SetColumn(dteSp, 1);
         hdr.Children.Add(titleRow); hdr.Children.Add(dteSp);
 
         // ─── 搜索 + 动态快照/最近标的快切栏（自适应换行零遮挡） ─────────────
-        var symBar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10, Margin = new Thickness(10, 0, 10, 6) };
+        var symBar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = UiScale.Gap, Margin = new Thickness(10, 0, 0, 6) };
         Grid.SetColumn(_searchWrap, 0);
-        Grid.SetColumn(_symWrap, 1);
+        var symbols = new ScrollViewer { Content = _symWrap, MaxHeight = UiScale.DenseRow * 2,
+            Padding = new Thickness(0, 0, UiScale.Section, 0) };
+        Grid.SetColumn(symbols, 1);
         symBar.Children.Add(_searchWrap);
-        symBar.Children.Add(_symWrap);
+        symBar.Children.Add(symbols);
         RebuildQuickChips();
 
         // ─── KPI 概览卡 ─────────────────────────────────────────────────────
         var kpis = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*,8,*"), Margin = new Thickness(10, 0, 10, 8) };
         Border Card(string t, TextBlock v)
         {
-            var sp = new StackPanel { Spacing = 2 };
-            sp.Children.Add(new TextBlock { Text = t, FontSize = 10.5, Classes = { "muted" } });
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = t, FontSize = UiScale.Micro, Classes = { "muted" } });
             sp.Children.Add(v);
-            return new Border { Classes = { "bento-pane" }, Padding = new Thickness(10, 6), Child = sp };
+            return new Border { Padding = new Thickness(6, 2), Child = sp };
         }
-        var c1 = Card("标的现价 Spot", _kSpot);
-        var c2 = Card("ATM 隐含波动率", _kAtmIv);
-        var c3 = Card("VRP (IV - RV20)", _kVrp);
-        var c4 = Card("25Δ Put-Call Skew", _kSkew);
+        var c1 = Card("标的现价", _kSpot);
+        var c2 = Card("平值隐波", _kAtmIv);
+        var c3 = Card("波动率溢价", _kVrp);
+        var c4 = Card("25Δ 偏斜", _kSkew);
         Grid.SetColumn(c1, 0); Grid.SetColumn(c2, 2); Grid.SetColumn(c3, 4); Grid.SetColumn(c4, 6);
         kpis.Children.Add(c1); kpis.Children.Add(c2); kpis.Children.Add(c3); kpis.Children.Add(c4);
 
-        // 比例权重列宽：确保宽窄窗口下 Put 买/卖 与 Gamma / Vega 均无重叠、数值完整呈现
         _gridChain.SetColumns(
-            new("Call 买/卖", 0, 1.48f, kind: GridColKind.Numeric),
-            new("Call IV", 0, 0.92f, kind: GridColKind.Numeric),
-            new("Call Δ", 0, 0.78f, kind: GridColKind.Numeric),
-            new("行权价 K", 0, 1.04f, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("Put Δ", 0, 0.78f, kind: GridColKind.Numeric),
-            new("Put IV", 0, 0.92f, kind: GridColKind.Numeric),
-            new("Put 买/卖", 0, 1.48f, kind: GridColKind.Numeric),
-            new("Gamma / Vega", 0, 1.78f, kind: GridColKind.Numeric));
+            new("认购买卖", 0, 1.6f, GridColKind.Numeric),
+            new("购 IV", 0, 0.95f, GridColKind.Numeric),
+            new("购 Δ", 0, 0.8f, GridColKind.Numeric),
+            new("行权价", 0, 1.1f, GridColKind.Badge, GridColAlign.Center),
+            new("沽 Δ", 0, 0.8f, GridColKind.Numeric),
+            new("沽 IV", 0, 0.95f, GridColKind.Numeric),
+            new("认沽买卖", 0, 1.6f, GridColKind.Numeric),
+            new("Γ / Vega", 0, 1.9f, GridColKind.Numeric));
 
-        var body = new Grid { ColumnDefinitions = { UiFactory.ColStar(2.65, 340), UiFactory.ColFixed(8), UiFactory.ColStar(0.95, 150) }, Margin = new Thickness(10, 0, 10, 8) };
-        var pChain = UiFactory.BentoPane("T 型期权报价链 (Call | Strike | Put · OPRA 实盘 Greeks)", null, _gridChain);
-        var pTerm = UiFactory.BentoPane("波动率期限结构 (Term Structure)", null, _termBars);
+        var body = new Grid { ColumnDefinitions = { UiFactory.ColStar(3, 0), UiFactory.ColFixed(8), UiFactory.ColStar(1, 0) }, Margin = new Thickness(10, 0, 10, 8) };
+        var pTerm = UiFactory.BentoPane("隐含波动率期限结构", null, _termBars);
         var spCol = UiFactory.BentoSplitCol();
-        Grid.SetColumn(pChain, 0); Grid.SetColumn(spCol, 1); Grid.SetColumn(pTerm, 2);
-        body.Children.Add(pChain); body.Children.Add(spCol); body.Children.Add(pTerm);
+        Grid.SetColumn(spCol, 1);
+        body.Children.Add(_gridChain);
+        body.Children.Add(spCol);
+        body.Children.Add(pTerm);
+
+        // 窄面板一次显示一张表，给八列报价和希腊值留出实际绘制空间。
+        bool showTerm = false;
+        void ArrangeTables()
+        {
+            bool compact = body.Bounds.Width < 750;
+            switchTable.IsVisible = compact;
+            switchTable.Content = showTerm ? "报价链" : "期限结构";
+            spCol.IsVisible = !compact;
+            body.ColumnDefinitions[2].MinWidth = compact ? 0 : 160;
+            _gridChain.IsVisible = !compact || !showTerm;
+            pTerm.IsVisible = !compact || showTerm;
+            Grid.SetColumnSpan(_gridChain, compact ? 3 : 1);
+            Grid.SetColumn(pTerm, compact ? 0 : 2);
+            Grid.SetColumnSpan(pTerm, compact ? 3 : 1);
+        }
+        body.SizeChanged += (_, _) => ArrangeTables();
+        switchTable.Click += (_, _) =>
+        {
+            showTerm = !showTerm;
+            ArrangeTables();
+            MotionEngine.PlayTabCrossFade(showTerm ? pTerm : _gridChain, 0);
+        };
 
         _root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*") };
         Grid.SetRow(hdr, 0); Grid.SetRow(symBar, 1); Grid.SetRow(kpis, 2); Grid.SetRow(body, 3);
@@ -310,7 +266,21 @@ public sealed class OptionsChainPanel : UserControl
             CloseSuggestions();
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
-        Content = _root;
+        // 分屏缩到不足一行报价时，保留可滚动的最小画布。
+        var viewport = new ScrollViewer { Content = _root, AllowAutoHide = false,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        viewport.SizeChanged += (_, e) =>
+        {
+            bool narrow = e.NewSize.Width < 560;
+            _root.Width = Math.Max(420, e.NewSize.Width);
+            _root.Height = Math.Max(narrow ? 224 : 194, e.NewSize.Height);
+            Grid.SetRow(dteSp, narrow ? 1 : 0);
+            Grid.SetColumn(dteSp, narrow ? 0 : 1);
+            hdr.RowSpacing = narrow ? UiScale.Unit : 0;
+            _searchWrap.Width = narrow ? 192 : 256;
+            _kSpot.FontSize = _kAtmIv.FontSize = _kVrp.FontSize = _kSkew.FontSize = narrow ? UiScale.Body : UiScale.Heading;
+        };
+        Content = viewport;
     }
 
     internal void DismissTransientOverlays() => CloseSuggestions();
@@ -425,7 +395,7 @@ public sealed class OptionsChainPanel : UserControl
         var customList = _recentCustomSymbols
             .Where(s => !baseList.Contains(s, StringComparer.OrdinalIgnoreCase))
             .ToList();
-        if (!baseList.Contains(_symbol, StringComparer.OrdinalIgnoreCase) && !customList.Contains(_symbol, StringComparer.OrdinalIgnoreCase))
+        if (_symbol.Length > 0 && !baseList.Contains(_symbol, StringComparer.OrdinalIgnoreCase) && !customList.Contains(_symbol, StringComparer.OrdinalIgnoreCase))
             customList.Insert(0, _symbol);
 
         string sig = $"{string.Join(',', baseList)}|{string.Join(',', customList)}|{_snapshotSymbols.Count}";
@@ -452,17 +422,13 @@ public sealed class OptionsChainPanel : UserControl
                 Content = s,
                 Classes = { string.Equals(s, _symbol, StringComparison.OrdinalIgnoreCase) ? "seg-active" : "seg" },
                 Padding = new Thickness(8, 2.5),
-                FontSize = 10.5,
+                FontSize = UiScale.Micro,
                 Margin = new Thickness(0, 1, 4, 1),
             };
             string name = TradeView.LookupTradfiName(s);
             if (!string.IsNullOrEmpty(name))
                 ToolTip.SetTip(sb, _snapshotSymbols.Contains(s) ? $"{s} · {name}（已采集本地 OPRA 快照）" : $"{s} · {name}");
-            sb.Click += async (_, _) =>
-            {
-                CloseSuggestions();
-                await LoadAsync(cap);
-            };
+            sb.Click += async (_, _) => await SelectSuggestionAsync(cap);
             _symBtns[s] = sb;
             _symWrap.Children.Add(sb);
         }
@@ -487,16 +453,12 @@ public sealed class OptionsChainPanel : UserControl
                     Content = s,
                     Classes = { string.Equals(s, _symbol, StringComparison.OrdinalIgnoreCase) ? "seg-active" : "seg" },
                     Padding = new Thickness(8, 2.5),
-                    FontSize = 10.5,
+                    FontSize = UiScale.Micro,
                     Margin = new Thickness(0, 1, 4, 1),
                 };
                 string name = TradeView.LookupTradfiName(s);
                 ToolTip.SetTip(sb, string.IsNullOrEmpty(name) ? $"{s}（自定义查询标的）" : $"{s} · {name}（自定义查询标的）");
-                sb.Click += async (_, _) =>
-                {
-                    CloseSuggestions();
-                    await LoadAsync(cap);
-                };
+                sb.Click += async (_, _) => await SelectSuggestionAsync(cap);
                 _symBtns[s] = sb;
                 _symWrap.Children.Add(sb);
             }
@@ -518,6 +480,7 @@ public sealed class OptionsChainPanel : UserControl
             left = pt.Value.X;
             top = pt.Value.Y + 5;
         }
+        _searchDropCard.MaxHeight = Math.Max(72, _root.Bounds.Height - top - 4);
         _searchDropCard.Margin = new Thickness(left, top, 0, 0);
         return (left, top);
     }
@@ -542,7 +505,8 @@ public sealed class OptionsChainPanel : UserControl
     private void RunDropTransition(bool open)
     {
         var top = TopLevel.GetTopLevel(this);
-        if (top == null)
+        int gen = ++_dropAnimGen;
+        if (top == null || !MotionEngine.Enabled)
         {
             _searchDropCard.Opacity = open ? 1.0 : 0.0;
             _dropTranslate.Y = 0.0;
@@ -550,7 +514,6 @@ public sealed class OptionsChainPanel : UserControl
             return;
         }
 
-        int gen = ++_dropAnimGen;
         double startOp = _searchDropCard.Opacity;
         double startY = _dropTranslate.Y;
         double endOp = open ? 1.0 : 0.0;
@@ -685,12 +648,12 @@ public sealed class OptionsChainPanel : UserControl
             var rowGrid = new Grid
             {
                 ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-                ColumnSpacing = 8,
+                ColumnSpacing = UiScale.Gap,
             };
             var symTxt = new TextBlock
             {
                 Text = item.Symbol,
-                FontSize = 11.5,
+                FontSize = UiScale.Caption,
                 FontWeight = FontWeight.SemiBold,
                 Classes = { "mono" },
                 VerticalAlignment = VerticalAlignment.Center,
@@ -698,7 +661,7 @@ public sealed class OptionsChainPanel : UserControl
             var nameTxt = new TextBlock
             {
                 Text = string.IsNullOrEmpty(item.Name) ? LocaleService.T("美股 / ETF 标的", "US Equity / ETF") : item.Name,
-                FontSize = 11,
+                FontSize = UiScale.Caption,
                 Classes = { "muted" },
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -715,7 +678,7 @@ public sealed class OptionsChainPanel : UserControl
 
             var rowBorder = new Border
             {
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = UiScale.Small,
                 Padding = new Thickness(9, 6),
                 Cursor = new Cursor(StandardCursorType.Hand),
                 Child = rowGrid,
@@ -801,31 +764,35 @@ public sealed class OptionsChainPanel : UserControl
         if (raw.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) || raw.EndsWith("USDC", StringComparison.OrdinalIgnoreCase))
         {
             CloseSuggestions();
-            _gridChain.EmptyText = LocaleService.T("OPRA 期权链仅支持美股 / ETF 标的，请输入如 SPY、TSLA、NVDA、COIN 等美股代码。", "OPRA options chain supports US equities/ETFs only (e.g. SPY, TSLA, NVDA, COIN).");
-            _gridChain.SetRows(Array.Empty<OptRow>(), _ => []);
+            ShowUnsupported(raw);
             return;
         }
 
         if (!UsTickerRegex.IsMatch(raw))
         {
             CloseSuggestions();
-            _gridChain.EmptyText = LocaleService.T($"未找到匹配标的「{raw}」，请输入 1~7 位美股代码（如 TSLA、PLTR、BRK.B）。", $"No matching symbol for '{raw}'. Enter a US ticker (e.g. TSLA, PLTR, BRK.B).");
-            _gridChain.SetRows(Array.Empty<OptRow>(), _ => []);
+            _loadSeq++;
+            ClearQuotes("输入无效", "请输入美股代码，如 NVDA");
             return;
         }
 
         await SelectSuggestionAsync(raw);
     }
 
+    private void SetSearchText(string text)
+    {
+        _suppressTextChanged = true;
+        try { _searchBox.Text = text; }
+        finally { _suppressTextChanged = false; }
+    }
+
     private async Task SelectSuggestionAsync(string symbol)
     {
         CloseSuggestions();
-        _suppressTextChanged = true;
-        _searchBox.Text = symbol.ToUpperInvariant();
-        _suppressTextChanged = false;
-        _btnClearSearch.IsVisible = true;
-        RememberSymbol(symbol);
-        await LoadAsync(symbol);
+        SetSearchText(symbol.ToUpperInvariant());
+        var loading = LoadAsync(symbol);
+        SymbolChosen?.Invoke(_symbol);
+        await loading;
     }
 
     public void ApplySymbolSnapshotList(JsonElement d)
@@ -841,47 +808,72 @@ public sealed class OptionsChainPanel : UserControl
         if (changed) RebuildQuickChips();
     }
 
+    internal void ShowUnsupported(string symbol)
+    {
+        _loadSeq++;
+        _symbol = "";
+        CloseSuggestions();
+        SetSearchText(string.Empty);
+        RebuildQuickChips();
+        ClearQuotes(symbol, "仅支持美股及 ETF 期权");
+    }
+
+    private void ClearQuotes(string title, string message)
+    {
+        _txtHeader.Text = title;
+        ToolTip.SetTip(_txtHeader, message);
+        _txtCacheAge.Text = "";
+        _kSpot.Text = _kAtmIv.Text = _kVrp.Text = _kSkew.Text = "—";
+        _kVrp.ClearValue(TextBlock.ForegroundProperty);
+        _gridChain.EmptyText = _termBars.EmptyText = message;
+        _gridChain.Clear();
+        _termBars.SetItems([]);
+    }
+
     public async Task LoadAsync(string symbol, bool forceNetwork = false)
     {
+        if (string.IsNullOrWhiteSpace(symbol)) return;
         int seq = ++_loadSeq;
-        if (!string.IsNullOrWhiteSpace(symbol)) _symbol = symbol.Trim().ToUpperInvariant();
+        string next = symbol.Trim().ToUpperInvariant();
+        if (_symbol != next)
+        {
+            CloseSuggestions();
+            if (_searchBox.Text != next) SetSearchText(string.Empty);
+        }
+        _symbol = next;
         RebuildQuickChips();
-
+        var channel = _host.Channel("tradfi");
+        if (!channel.SupportsOptions)
+        {
+            ClearQuotes($"{_symbol} · {channel.Name}", "当前来源未接入美股期权链");
+            return;
+        }
         string ck = CacheKey(_symbol, _dte);
+        bool Matches(JsonElement data) => data.ValueKind == JsonValueKind.Object
+            && string.Equals(data.GetStr("symbol"), _symbol, StringComparison.OrdinalIgnoreCase)
+            && (!data.GetBool("available") || data.GetStr("source") is "schwab_opra_live" or "schwab_opra_snapshot")
+            && data.GetStrOr("venue", "schwab") == "schwab";
         bool hadCache = false;
-        if (!forceNetwork && DesktopCacheService.TryGet(ck, out var cached, out var savedUtc))
+        if (!forceNetwork && DesktopCacheService.TryGet(ck, out var cached, out var savedUtc) && Matches(cached))
         {
             hadCache = true;
             RenderPayload(cached, DesktopCacheService.FormatAgeBadge(savedUtc));
         }
-        else
-        {
-            _gridChain.EmptyText = $"正在读取 {_symbol} ({_dte}D) OPRA 期权链…";
-            _gridChain.InvalidateVisual();
-        }
+        else ClearQuotes($"{_symbol} · {_dte} 天", "正在加载期权链…");
 
-        var res = await _host.Api.GetAsync($"/api/options/chain?symbol={Uri.EscapeDataString(_symbol)}&dte={_dte}", suppressAuthEvent: true, timeoutSec: 20);
-        if (seq != _loadSeq) return; // 丢弃快速切换时的过期响应
-
-        if (!res.Ok)
+        var res = await _host.Api.GetAsync($"/api/options/chain?symbol={Uri.EscapeDataString(_symbol)}&dte={_dte}&venue=schwab", suppressAuthEvent: true, timeoutSec: 20);
+        if (seq != _loadSeq || channel != _host.Channel("tradfi")) return;
+        if (!res.Ok || !Matches(res.Data))
         {
-            if (!hadCache)
-            {
-                _gridChain.EmptyText = $"加载 {_symbol} 期权链失败：{res.Error}";
-                _gridChain.SetRows(Array.Empty<OptRow>(), _ => []);
-            }
+            if (!hadCache) ClearQuotes($"{_symbol} · {_dte} 天", "期权快照不可用");
             return;
         }
-        if (res.Data.ValueKind == JsonValueKind.Object)
+        if (res.Data.GetBool("available"))
         {
-            ApplySymbolSnapshotList(res.Data);
-            if (res.Data.GetBool("available"))
-            {
-                DesktopCacheService.Set(ck, res.Data);
-                RememberSymbol(_symbol);
-            }
-            RenderPayload(res.Data, "实时");
+            DesktopCacheService.Set(ck, res.Data);
+            RememberSymbol(_symbol);
         }
+        RenderPayload(res.Data, res.Data.GetStr("source") == "schwab_opra_live" ? "嘉信实时" : "嘉信快照");
     }
 
     private void RenderPayload(JsonElement d, string freshness)
@@ -889,24 +881,20 @@ public sealed class OptionsChainPanel : UserControl
         ApplySymbolSnapshotList(d);
         bool avail = d.GetBool("available");
         string sym = d.GetStrOr("symbol", _symbol);
-        _txtCacheAge.Text = $"· {freshness}";
+        _txtCacheAge.Text = avail ? freshness : "";
 
         if (!avail)
         {
             string reason = d.GetStrOr("reason", $"暂未采集到 {sym} 的真实 OPRA 期权链快照，可在左上角搜索框输入其他美股代码或点击上方快切标的。");
-            _txtHeader.Text = $"{sym} 期权链 · 等待 OPRA 快照";
-            _kSpot.Text = d.GetDouble("spot") is double sp && sp > 0 ? $"${sp:N2}" : "--";
-            _kAtmIv.Text = "--";
-            _kVrp.Text = "--";
-            _kSkew.Text = "--";
-            _gridChain.EmptyText = reason;
-            _gridChain.SetRows(Array.Empty<OptRow>(), _ => []);
-            _termBars.SetItems([]);
+            ClearQuotes($"{sym} · 等待期权快照", "暂无该标的的期权快照");
+            ToolTip.SetTip(_txtHeader, reason);
+            if (d.GetDouble("spot") is double sp && sp > 0) _kSpot.Text = $"${sp:N2}";
             return;
         }
 
         int dteActual = (int)d.GetNum("dte", _dte);
-        _txtHeader.Text = $"{sym} 期权链 · 到期 {d.GetStr("expiry")} ({dteActual}D) · {d.GetStrOr("pricing_model", "OPRA")}";
+        _txtHeader.Text = $"{sym} · {d.GetStr("expiry")} · {dteActual} 天";
+        ToolTip.SetTip(_txtHeader, d.GetStrOr("pricing_model", "OPRA"));
         _kSpot.Text = d.GetDouble("spot") is double spot && spot > 0 ? $"${spot:N2}" : "--";
         _kAtmIv.Text = d.GetDouble("atm_iv_pct") is double aiv ? $"{aiv:F2}%" : "--";
 
@@ -927,25 +915,27 @@ public sealed class OptionsChainPanel : UserControl
         foreach (var c in d.GetArr("chain"))
         {
             bool atm = c.GetBool("is_atm");
+            string Value(string field, string format = "F2", string unit = "") =>
+                c.GetDouble(field) is double value ? value.ToString(format, CultureInfo.InvariantCulture) + unit : "—";
             rows.Add(new(
-                $"{c.GetNum("call_bid"):F2}/{c.GetNum("call_ask"):F2}",
-                $"{c.GetNum("call_iv_pct"):F1}%",
-                $"{c.GetNum("call_delta"):F2}",
-                atm ? $"★ {c.GetNum("strike"):0.##}" : $"{c.GetNum("strike"):0.##}",
-                $"{c.GetNum("put_delta"):F2}",
-                $"{c.GetNum("put_iv_pct"):F1}%",
-                $"{c.GetNum("put_bid"):F2}/{c.GetNum("put_ask"):F2}",
-                $"{c.GetNum("gamma"):F4} / {c.GetNum("vega"):F2}",
+                $"{Value("call_bid")}/{Value("call_ask")}",
+                Value("call_iv_pct", "F1", "%"),
+                Value("call_delta"),
+                (atm ? "★ " : "") + Value("strike", "0.##"),
+                Value("put_delta"),
+                Value("put_iv_pct", "F1", "%"),
+                $"{Value("put_bid")}/{Value("put_ask")}",
+                $"{Value("gamma", "F4")} / {Value("vega")}",
                 atm));
         }
         _gridChain.EmptyText = "该到期日无期权合约";
         _gridChain.SetRows(rows, r => [r.CallBidAsk, r.CallIv, r.CallDelta, r.Strike, r.PutDelta, r.PutIv, r.PutBidAsk, r.GammaVega], r => (0, r.IsAtm ? 1 : 0));
 
-        var termItems = d.GetArr("term_structure").Select(t =>
-        {
-            double iv = t.GetNum("iv_pct", 0);
-            return new MetricBarItem($"{t.GetNum("dte"):0}D", iv, $"{iv:F1}%");
-        }).ToList();
+        var termItems = new List<MetricBarItem>();
+        foreach (var t in d.GetArr("term_structure"))
+            if (t.GetDouble("iv_pct") is double iv && t.GetDouble("dte") is double days)
+                termItems.Add(new MetricBarItem($"{days:0}D", iv, $"{iv:F1}%"));
+        _termBars.EmptyText = "暂无期限结构";
         _termBars.SetItems(termItems);
     }
 }

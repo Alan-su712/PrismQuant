@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -18,17 +19,23 @@ DEFAULT_COST_DRIFT_TOLERANCE_PCT = 20.0
 DEFAULT_SLIPPAGE_MULT_THRESHOLD = 1.5
 
 
-def _parse_utc(raw: str | None) -> datetime | None:
+def _parse_utc(raw: str | None, *, require_offset: bool = False) -> datetime | None:
     text = str(raw or "").strip()
     if not text:
         return None
     try:
         dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
         if dt.tzinfo is None:
+            if require_offset:
+                return None
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
+
+
+def _finite_amount(value: Any) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
 
 
 def audit_alpha_x_paper_drift(
@@ -55,10 +62,30 @@ def audit_alpha_x_paper_drift(
     )
 
     cutoff = ref_now - timedelta(days=max(1, int(lookback_days)))
+    meta_paper = src_state.get("strategy_mode") == "meta_carry_4h" and src_state.get("execution_mode") == "paper"
     closed_all = [t for t in (src_state.get("closed_trades") or []) if isinstance(t, Mapping)]
     window_trades: list[Mapping[str, Any]] = []
+    total_closed_trades = 0
+    times_complete = True
+    paper_dates = set()
+    scope = src_state.get("paper_scope")
     for tr in closed_all:
-        dt = _parse_utc(str(tr.get("closed_utc") or tr.get("closed_at") or ""))
+        dt = _parse_utc(tr.get("closed_utc") or tr.get("closed_at"), require_offset=meta_paper)
+        if meta_paper:
+            if dt is not None and dt > ref_now:
+                continue
+            opened = _parse_utc(tr.get("opened_utc"), require_offset=True) if "opened_utc" in tr else dt
+            if dt is None or opened is None or opened > dt:
+                times_complete = False
+                continue
+            if "funding_received_utc" in tr:
+                received = _parse_utc(tr["funding_received_utc"], require_offset=True)
+                if received is None or not dt <= received <= ref_now:
+                    tr = dict(tr, funding_complete=False, funding_net_usd=None)
+            if (scope and tr.get("paper_scope") == scope and tr.get("funding_complete") is True
+                    and _finite_amount(tr.get("funding_net_usd")) and tr.get("opened_utc")):
+                paper_dates.add(dt.date())
+        total_closed_trades += 1
         if dt is None or dt >= cutoff:
             window_trades.append(tr)
 
@@ -71,11 +98,17 @@ def audit_alpha_x_paper_drift(
     unverified_trades = 0
     actual_slip_samples_bps: list[float] = []
     leverage_vals: list[int] = []
+    fees_complete = True
     for tr in window_trades:
-        fee = max(0.0, float(tr.get("fee_usd") or 0.0))
+        has_fee = not meta_paper or (_finite_amount(tr.get("fee_usd")) and tr["fee_usd"] >= 0)
+        fees_complete = fees_complete and has_fee
+        fee = max(0.0, float(tr.get("fee_usd") or 0.0)) if has_fee else 0.0
         actual_fee_usd += fee
         lev = int(tr.get("leverage") or 2)
         leverage_vals.append(lev)
+        slip = tr.get("realized_slippage_bps")
+        if slip is not None and (not meta_paper or _finite_amount(slip)):
+            actual_slip_samples_bps.append(abs(float(slip)))
 
         # 独立名义额来源：优先 notional_usd，其次 abs(qty * entry_price)；缺失时计为 unverified_trades
         entry_notional = float(tr.get("notional_usd") or 0.0)
@@ -89,8 +122,21 @@ def audit_alpha_x_paper_drift(
         if entry_notional <= 0.0 and qty_val > 0.0 and entry_px_val > 0.0:
             entry_notional = abs(qty_val * entry_px_val)
 
-        if entry_notional > 0.0:
-            exit_notional = float(tr.get("exit_notional_usd") or 0.0)
+        # 旧分批记录只有尾仓成交额，不能据此认定整笔手续费漂移。
+        missing_partial = (src_state.get("strategy_mode") == "meta_carry_4h"
+                           and tr.get("partial_pnl_usd") and "partial_exit_notional_usd" not in tr)
+        exit_notional = tr.get("exit_notional_usd")
+        if meta_paper:
+            partial = tr.get("partial_exit_notional_usd", 0)
+            if exit_notional is None and qty_val > 0 and exit_px_val > 0 and _finite_amount(partial):
+                exit_notional = qty_val * exit_px_val + partial
+            if (not has_fee or str(tr.get("entry_fee_mode")).upper() not in ("MAKER", "TAKER")
+                    or not math.isfinite(entry_notional) or not _finite_amount(exit_notional) or exit_notional <= 0
+                    or not _finite_amount(partial) or (tr.get("partial_pnl_usd") and partial <= 0)):
+                unverified_trades += 1
+                continue
+        if entry_notional > 0.0 and not missing_partial:
+            exit_notional = float(exit_notional or 0.0)
             if exit_notional <= 0.0 and qty_val > 0.0 and exit_px_val > 0.0:
                 exit_notional = abs(qty_val * exit_px_val)
             if exit_notional <= 0.0:
@@ -108,15 +154,16 @@ def audit_alpha_x_paper_drift(
         else:
             unverified_trades += 1
 
-        if tr.get("realized_slippage_bps") is not None:
-            actual_slip_samples_bps.append(abs(float(tr["realized_slippage_bps"])))
-
     # 若外部传入同期回测重放结果，直接使用其权威理论费用/资金费/信号对齐率
     replay = dict(backtest_replay) if isinstance(backtest_replay, Mapping) else {}
     has_replay_fee = replay.get("expected_fee_usd") is not None
     expected_fee_usd: float | None
     fee_drift_pct: float | None
-    if has_replay_fee:
+    if not fees_complete or (meta_paper and not window_trades):
+        expected_fee_usd = None
+        fee_verified = False
+        fee_drift_pct = None
+    elif has_replay_fee:
         expected_fee_usd = max(0.0, float(replay["expected_fee_usd"]))
         fee_verified = True
         fee_drift_pct = (
@@ -142,10 +189,25 @@ def audit_alpha_x_paper_drift(
         fee_verified = False
         fee_drift_pct = None
 
-    actual_funding_usd = float(src_state.get("funding_net_usd") or 0.0)
+    # 四小时模拟盘按窗口内整笔已平仓交易归集，账户累计值还包含未平仓及窗口外的资金费。
+    actual_funding_usd: float | None
+    if meta_paper:
+        amounts = [tr["funding_net_usd"] for tr in window_trades
+                   if tr.get("funding_complete") is True and _finite_amount(tr.get("funding_net_usd"))]
+        actual_funding_usd = math.fsum(amounts) if len(amounts) == len(window_trades) else None
+        zero_funding = actual_funding_usd is not None and not any(amounts)
+    else:
+        actual_funding_usd = float(src_state.get("funding_net_usd") or 0.0)
+        zero_funding = abs(actual_funding_usd) < 1e-9
     expected_funding_usd: float | None
     funding_drift_pct: float | None
-    if replay.get("expected_funding_usd") is not None:
+    invalid_replay = (meta_paper and replay.get("expected_funding_usd") is not None
+                      and not _finite_amount(replay["expected_funding_usd"]))
+    if actual_funding_usd is None or (meta_paper and not window_trades) or invalid_replay:
+        expected_funding_usd = None
+        funding_verified = False
+        funding_drift_pct = None
+    elif replay.get("expected_funding_usd") is not None:
         expected_funding_usd = float(replay["expected_funding_usd"])
         funding_verified = True
         funding_drift_pct = (
@@ -155,7 +217,7 @@ def audit_alpha_x_paper_drift(
         )
     else:
         funding_verified = False
-        if abs(actual_funding_usd) < 1e-9:
+        if zero_funding:
             expected_funding_usd = 0.0
             funding_drift_pct = 0.0
         else:
@@ -164,7 +226,11 @@ def audit_alpha_x_paper_drift(
 
     avg_slip_bps: float | None
     slippage_multiplier: float | None
-    if actual_slip_samples_bps:
+    if meta_paper and (not window_trades or len(actual_slip_samples_bps) != len(window_trades)):
+        avg_slip_bps = None
+        slippage_verified = False
+        slippage_multiplier = None
+    elif actual_slip_samples_bps:
         avg_slip_bps = sum(actual_slip_samples_bps) / len(actual_slip_samples_bps)
         slippage_verified = True
         slippage_multiplier = avg_slip_bps / max(0.5, float(model_slippage_bps))
@@ -192,9 +258,10 @@ def audit_alpha_x_paper_drift(
 
     drift_detected = bool(drift_reasons)
     telemetry_complete = bool(
-        fee_verified
+        (not meta_paper or (times_complete and window_trades and not unverified_trades))
+        and fee_verified
         and (slippage_verified or not window_trades)
-        and (funding_verified or abs(actual_funding_usd) < 1e-9)
+        and (funding_verified or (zero_funding and not invalid_replay))
     )
     audit_status = (
         "DRIFT_DETECTED"
@@ -236,15 +303,19 @@ def audit_alpha_x_paper_drift(
             edfs_note = str(note_q or "")
 
     cta_meta = src_state.get("cta_meta") if isinstance(src_state.get("cta_meta"), Mapping) else {}
+    modes = [str(row.get("entry_fee_mode") or "").upper() for row in window_trades]
+    known_modes = modes and all(mode in {"MAKER", "TAKER"} for mode in modes)
     report: dict[str, Any] = {
         "ok": True,
         "generated_utc": ref_now.isoformat(timespec="seconds"),
         "venue": str(venue),
         "lookback_days": int(lookback_days),
-        "frozen_strategy_version": str(cta_meta.get("frozen_strategy_version") or "alpha_x_cta_v3_frozen_202612"),
-        "frozen_param_hash": str(cta_meta.get("frozen_param_hash") or ""),
+        "frozen_strategy_version": "meta_carry_4h" if meta_paper else str(cta_meta.get("frozen_strategy_version") or "alpha_x_cta_v3_frozen_202612"),
+        "frozen_param_hash": "" if meta_paper else str(cta_meta.get("frozen_param_hash") or ""),
+        "maker_entry_ratio": round(modes.count("MAKER") / len(modes), 4) if known_modes else None,
+        "verified_close_days": len(paper_dates) if meta_paper else None,
         "window_closed_trades": len(window_trades),
-        "total_closed_trades": len(closed_all),
+        "total_closed_trades": total_closed_trades,
         "verified_trades": verified_trades,
         "unverified_trades": unverified_trades,
         "fee_verified": fee_verified,
@@ -254,10 +325,10 @@ def audit_alpha_x_paper_drift(
         "audit_status": audit_status,
         "actual_avg_leverage": round(sum(leverage_vals) / len(leverage_vals), 2) if leverage_vals else 2.0,
         "est_turnover_usd": round(est_turnover_usd, 2),
-        "actual_fee_usd": round(actual_fee_usd, 4),
+        "actual_fee_usd": round(actual_fee_usd, 4) if fees_complete else None,
         "expected_fee_usd": round(expected_fee_usd, 4) if expected_fee_usd is not None else None,
         "fee_drift_pct": round(fee_drift_pct, 2) if fee_drift_pct is not None else None,
-        "actual_funding_usd": round(actual_funding_usd, 4),
+        "actual_funding_usd": round(actual_funding_usd, 4) if actual_funding_usd is not None else None,
         "expected_funding_usd": round(expected_funding_usd, 4) if expected_funding_usd is not None else None,
         "funding_drift_pct": round(funding_drift_pct, 2) if funding_drift_pct is not None else None,
         "avg_slippage_bps": round(avg_slip_bps, 2) if avg_slip_bps is not None else None,

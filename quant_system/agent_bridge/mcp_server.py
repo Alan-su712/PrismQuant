@@ -406,7 +406,7 @@ class PrismQuantMCPServer:
                 venue=str(args.get("venue") or "binance"),
                 symbol=str(args.get("symbol") or ""),
                 side=str(args.get("side") or ""),
-                notional_usd=float(args.get("notional_usd") or 0.0),
+                notional_usd=args.get("notional_usd"),
                 stop_price=args.get("stop_price"),
                 take_profit_price=args.get("take_profit_price"),
                 rationale=str(args.get("rationale") or ""),

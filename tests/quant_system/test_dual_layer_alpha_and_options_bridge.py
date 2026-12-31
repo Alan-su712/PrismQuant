@@ -245,7 +245,21 @@ def test_schwab_chain_gex_tail_and_summary_json_bridge(tmp_path: Path, monkeypat
     assert by_sym["SPY"]["put_call_oi_ratio"] is not None
     assert by_sym["QQQ"]["alt_score"] > by_sym["SPY"]["alt_score"]
 
-    # 验证 DuckDB 自动沉淀的历史曲面记录
+    # 入库可见时间向上取整到秒。固定读库时钟，同时验证边界两侧。
+    from quant_system.research_os import data_warehouse
+
+    available = raw_summary["SPY"]["available_ts"]
+    assert available == math.ceil(datetime.fromisoformat(raw_summary["SPY"]["captured_utc"]).timestamp())
+    when = datetime.fromtimestamp(available, timezone.utc) - timedelta(microseconds=1)
+
+    class _ReadClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return when.astimezone(tz)
+
+    monkeypatch.setattr(data_warehouse, "datetime", _ReadClock)
+    assert query_options_surface_history("SPY", db_path=db_path) == []
+    when += timedelta(microseconds=1)
     hist = query_options_surface_history("SPY", db_path=db_path)
     assert len(hist) == 1
     assert hist[0]["gamma_regime"] == "NEGATIVE_GAMMA"

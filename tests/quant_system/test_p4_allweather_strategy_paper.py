@@ -201,12 +201,13 @@ def test_allweather_target_graceful_fallback_on_insufficient_data() -> None:
     # 空输入 -> 无 SHY -> 返回 {}
     assert _allweather_hrp_dual_mom_target({}, []) == {}
 
-    # 含 SHY 但数据不足 -> 优雅降级泊入 {"SHY": 1.0}
+    # 有短债行情也不能把缺少日线解释成全仓避险。
     short_bars_with_shy = {
         "AAPL": _make_daily_bars("AAPL", 12, drift=-0.001, vol=0.01, seed=1),
         "SHY": _make_daily_bars("SHY", 12, drift=0.0001, vol=0.0005, seed=2),
     }
-    assert _allweather_hrp_dual_mom_target(short_bars_with_shy, []) == {"SHY": 1.0}
+    assert _allweather_hrp_dual_mom_target(short_bars_with_shy, []) == {}
+    assert _allweather_hrp_dual_mom_target(short_bars_with_shy, ["AAPL"]) == {}
 
     # 不含 SHY 且数据不足 -> 返回 {}
     short_bars_no_shy = {

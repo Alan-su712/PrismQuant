@@ -10,13 +10,17 @@ import logging
 import math
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
-from quant_system.crypto_derivs.futures_risk_guard import HARD_MAX_LEVERAGE, CryptoLiveGate
+from quant_system.crypto_derivs.futures_risk_guard import (
+    HARD_MAX_LEVERAGE, MAX_DAILY_DRAWDOWN_PCT, TRADFI_PERP_SYMBOLS, CryptoLiveGate,
+)
+from quant_system.io_utils import FileLock
 from quant_system.paths import (
     FUTURES_PAPER_LEDGER_PATH,
     KILL_SWITCH_PATH,
@@ -25,6 +29,7 @@ from quant_system.paths import (
     crypto_alpha_state_path,
     crypto_attribution_path,
 )
+from quant_system.prism_core.alpha_x import meta_carry_paper
 from quant_system.prism_core.alpha_x.execution_fsm import (
     MAKER_FEE_RATE,
     TAKER_FEE_RATE,
@@ -34,10 +39,12 @@ from quant_system.prism_core.alpha_x.execution_fsm import (
 )
 from quant_system.prism_core.alpha_x.feature_bus import fetch_symbol_features
 from quant_system.prism_core.alpha_x.regime_router import AlphaXSignal, route_regime_signal
+from quant_system.venues.base import valid_exchange_order_id
 from quant_system.venues.perps.base import (
     PERP_TERMINAL_ORDER_STATUSES,
     OmniExchangeAdapter,
     adapter_supports_live_entry_cancel,
+    confirmed_stop_id,
     is_order_not_found_error,
     is_protective_order_record,
     normalize_perp_client_order_id,
@@ -47,8 +54,13 @@ from quant_system.prism_core.realtime.ws_stream import get_realtime_feed, is_tic
 from quant_system.runtime_config import (
     DEFAULT_RUNTIME_CONFIG_PATH,
     MICRO_CHALLENGE_UNIVERSE,
+    UserRuntimeConfig,
+    _runtime_config_lock_path,
     load_runtime_config,
+    read_strict_settings_json,
     resolve_param_group,
+    stable_execution_config,
+    verified_execution_fields,
 )
 from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 from quant_system.security.api_scope_auditor import OrderVelocityBreaker
@@ -267,6 +279,48 @@ def _get_order_velocity_breaker(venue: str, kill_switch_path: Path) -> OrderVelo
         return breaker
 
 
+def _futures_authorized(vault: Any, gate: dict) -> bool:
+    if not gate or not CryptoLiveGate.check(**gate)["passed"]:
+        return False
+    status = vault.status()
+    return (status.get("enrolled") is True and status.get("sealed") is False
+            and not gate["kill_switch_path"].exists())
+
+
+def _current_futures_grant(cfg: UserRuntimeConfig, config_path: Path | None, venue: str, ex: Any) -> bool:
+    """按原路径复核本轮授权。损坏配置和归一化补出的默认值不能作为开仓凭据。"""
+    profile = getattr(ex, "profile", None)
+    if (cfg.venue != venue or getattr(profile, "venue_id", None) != venue
+            or getattr(profile, "supports_perpetuals", None) is not True
+            or cfg.crypto_exec_mode != "usdm_futures" or cfg.crypto_strategy_mode not in {"alpha_x", "meta_carry_4h"}
+            or cfg.execution_mode != "live" or not cfg.live_auto_trade_enabled or cfg.dry_run_orders):
+        return False
+    path = Path(config_path or DEFAULT_RUNTIME_CONFIG_PATH)
+    try:
+        with FileLock(_runtime_config_lock_path(path)):
+            raw = read_strict_settings_json(path)
+            return (isinstance(raw, dict) and verified_execution_fields(raw, cfg)
+                    and UserRuntimeConfig.from_dict(raw) == cfg)
+    except (OSError, TypeError, ValueError, OverflowError, RecursionError):
+        return False
+
+
+def _futures_state_matches(path: Path, venue: str, live: bool) -> bool:
+    """只在持仓锁内校验，防止读坏账本后以空仓开单，或降级后把模拟交易写回实盘。"""
+    try:
+        state = read_strict_settings_json(Path(path))
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError, RecursionError):
+        return False
+    mode = "live" if live else "paper"
+    return (isinstance(state, dict) and state.get("venue") == venue
+            and type(state.get("wallet_balance_usd")) in (int, float)
+            and isinstance(state.get("positions"), dict)
+            and state.get("execution_mode", mode) == mode
+            and not state.get("paper_scope" if live else "pending_live_intents"))
+
+
 def _resolve_crypto_live_gate_paper_paths(
     venue_id: str,
     *,
@@ -307,7 +361,37 @@ def crypto_paper_lock_path(venue_id: str, *, base_lock_path: Path | None = None)
     return anchor.parent / f"paper_{vid}.lock"
 
 
-_STOP_SYNC_MANAGERS: dict[str, Any] = {}
+def _verify_exit_ack(ack: Any, symbol: str, quantity: float | None = None, side: str | None = None) -> None:
+    """拒绝错误回报和内层失败，避免本地提前确认退出。"""
+    if (not isinstance(ack, dict) or not ack or ack.get("ok") is False
+            or str(ack.get("symbol", symbol)).upper() != symbol):
+        raise ValueError("缺少退出回报")
+    rows = ack.get("closed_orders", [ack.get("order", ack)])
+    if (not isinstance(rows, list) or (quantity is None and ack.get("flat_confirmed") is not True)
+            or (quantity is not None and (len(rows) != 1 or "closed_orders" in ack))):
+        raise ValueError("缺少平仓成交证据")
+    for row in rows:
+        if (not isinstance(row, dict) or not row or row.get("ok") is False
+                or str(row.get("symbol", symbol)).upper() != symbol
+                or str(row.get("status", "")).upper() != "FILLED"):
+            raise ValueError("交易所未确认退出")
+        if quantity is not None:
+            oid = row.get("orderId", row.get("order_id"))
+            if (type(oid) not in (str, int) or not str(oid).strip().strip("0")
+                    or row.get("symbol") != symbol or row.get("side") != side
+                    or ack.get("side", side) != side
+                    or str(row.get("reduceOnly", row.get("reduce_only"))).lower() != "true"
+                    or (ack.get("client_order_id") and row.get("clientOrderId") != ack["client_order_id"])):
+                raise ValueError("减仓成交回报与委托不符")
+        fields = ("executedQty", "filled_quantity", "executed_qty", "cumExecQty", "accFillSz")
+        if not any(key in row for key in fields):
+            raise ValueError("退出成交数量缺失")
+        for key in fields:
+            if key in row:
+                filled = float(row[key])
+                if (isinstance(row[key], bool) or not math.isfinite(filled) or filled <= 0
+                        or (quantity is not None and filled != quantity)):
+                    raise ValueError("退出成交数量不符")
 
 
 def sync_live_fsm_events(
@@ -328,24 +412,32 @@ def sync_live_fsm_events(
         return False
     exec_out = live_executions if live_executions is not None else []
     err_out = live_errors if live_errors is not None else []
+    errors_before = len(err_out)
     vid_key = str(venue_id or getattr(getattr(ex, "profile", None), "venue_id", "") or "binance").strip().lower()
     if stop_sync_mgr is None:
         from quant_system.prism_core.realtime.ws_private_exec import PrivateExecutionSyncManager
 
-        mgr = _STOP_SYNC_MANAGERS.setdefault(vid_key, PrivateExecutionSyncManager(vid_key))
+        mgr = PrivateExecutionSyncManager(vid_key)
     else:
         mgr = stop_sync_mgr
 
     closed_syms: set[str] = set()
     stop_synced_syms: set[str] = set()
+    # 持仓已是整批事件后的数量。减仓确认前，前序保本事件和末尾静默追踪都不能据此换单。
+    reductions = Counter(
+        str(ev.get("symbol") or "").strip().upper() for ev in step_events
+        if isinstance(ev, dict) and str(ev.get("event") or "").upper().startswith("PARTIAL_TP")
+    )
 
     def _sync_stop(sym: str, ev_tag: str, *, pos_side: str, qty: float, new_stop: float, pos_ref: dict[str, Any] | None) -> None:
-        if qty <= 0.0 or new_stop <= 0.0:
+        if reductions[sym] or sym in closed_syms:
             return
         if isinstance(pos_ref, dict):
             old_oid = str(pos_ref.get("stop_order_id") or "").strip()
-            if old_oid and sym not in mgr.active_stop_orders:
+            if old_oid:
                 mgr.active_stop_orders[sym] = {"symbol": sym, "order_id": old_oid}
+            else:
+                mgr.active_stop_orders.pop(sym, None)
         res = mgr.sync_dynamic_stop_order(
             ex,
             symbol=sym,
@@ -357,16 +449,21 @@ def sync_live_fsm_events(
         if res.get("ok"):
             if isinstance(pos_ref, dict) and res.get("new_order_id"):
                 pos_ref["stop_order_id"] = str(res["new_order_id"])
+                pos_ref["confirmed_stop_price"] = res["new_stop_price"]
             exec_out.append({"action": "UPDATE_STOP_ORDER", "symbol": sym, "event": ev_tag, **res})
-        elif res.get("error") == "adapter_missing_stop_order_method":
-            # 场馆适配器暂未实现原生止损改单 API：留痕告警，不误回滚已成交的 PARTIAL_TP/CLOSED。
-            logger.warning("stop_sync skipped on %s/%s: adapter_missing_stop_order_method", vid_key, sym)
-            exec_out.append({"action": "UPDATE_STOP_SKIPPED", "symbol": sym, "event": ev_tag, "reason": "adapter_missing_stop_order_method"})
-        else:
-            err_msg = f"stop_sync {sym} ({ev_tag}): {res.get('error')}"
+        if not res.get("ok") or res.get("cancel_old_error"):
+            reason = res.get("cancel_old_error") or res.get("error")
+            err_msg = f"stop_sync {sym} ({ev_tag}): {reason}"
             err_out.append(err_msg)
             if isinstance(pos_ref, dict):
+                pos_ref["pending_reconcile"] = True
+                pos_ref["unprotected_warning"] = True
                 pos_ref["last_stop_sync_error"] = err_msg
+                if res.get("uncertain_old_stop_id"):
+                    pos_ref["uncertain_old_stop_id"] = res["uncertain_old_stop_id"]
+                prior = (pre_positions or {}).get(sym, {})
+                if not res.get("ok") and "server_stop_price" in prior:
+                    pos_ref["server_stop_price"] = prior["server_stop_price"]
 
     for ev in step_events:
         if not isinstance(ev, dict):
@@ -386,18 +483,22 @@ def sync_live_fsm_events(
             closed_syms.add(sym)
             try:
                 flat_ack = ex.flatten_position(sym)
+                _verify_exit_ack(flat_ack, sym)
                 exec_out.append({"action": "FLATTEN", "symbol": sym, "ack": flat_ack})
             except Exception as l_err:  # noqa: BLE001
                 err_out.append(f"flatten {sym}: {type(l_err).__name__}: {l_err}")
         elif ev_type.startswith("PARTIAL_TP"):
             trim_qty = float(ev.get("closed_quantity") or ev.get("quantity") or 0.0)
-            if trim_qty <= 0.0:
+            if not math.isfinite(trim_qty) or trim_qty <= 0.0 or sym in closed_syms:
+                err_out.append(f"partial_tp {sym}: 减仓数量或持仓状态异常")
                 continue
             pos_side = str(ev.get("side") or (pos_ref or {}).get("side") or "LONG").strip().upper()
             close_side = "SELL" if pos_side in {"LONG", "BUY"} else "BUY"
             if hasattr(ex, "reduce_position"):
                 try:
                     red_ack = ex.reduce_position(sym, close_side, trim_qty)
+                    _verify_exit_ack(red_ack, sym, trim_qty, close_side)
+                    reductions[sym] -= 1
                     exec_out.append(
                         {"action": "PARTIAL_TP", "symbol": sym, "side": close_side, "quantity": trim_qty, "ack": red_ack}
                     )
@@ -443,7 +544,7 @@ def sync_live_fsm_events(
             )
             if improved and qty_cur > 0.0:
                 _sync_stop(sym_u, "TRAILING_STOP_PROFIT", pos_side=pos_side, qty=qty_cur, new_stop=cur_stop, pos_ref=pos_ref)
-    return True
+    return len(err_out) == errors_before
 
 
 def _recover_failed_live_sync_positions(
@@ -494,6 +595,10 @@ def _recover_failed_live_sync_positions(
     non_stop_errors = [e for e in live_errors if not str(e).startswith("stop_sync ")]
     if non_stop_errors and not failed_events_by_sym:
         failed_events_by_sym = dict(action_events_by_sym)
+    for sym, current in fsm.state.get("positions", {}).items():
+        if current.get("last_stop_sync_error") and current.get("pending_reconcile"):
+            # 止损替换失败不逆转已经确认的部分减仓。
+            failed_events_by_sym.setdefault(sym, [])
 
     if not failed_events_by_sym:
         return []
@@ -507,7 +612,11 @@ def _recover_failed_live_sync_positions(
 
     for sym, f_evs in failed_events_by_sym.items():
         pre_pos = pre_positions_snap.get(sym)
-        if isinstance(pre_pos, dict):
+        current = positions.get(sym)
+        if (pre_pos and current and pre_pos.get("client_order_id") != current.get("client_order_id")):
+            live_errors.append(f"reconcile_blocked {sym}: 仓位已更换，禁止旧回报覆盖")
+            continue
+        if f_evs and isinstance(pre_pos, dict):
             restored = copy.deepcopy(pre_pos)
             restored["pending_reconcile"] = True
             restored["unprotected_warning"] = True
@@ -576,7 +685,8 @@ def _recover_failed_live_sync_positions(
 
         if sym not in pending_map:
             pending_map[sym] = {
-                "intent_type": "EXIT_SYNC_FAILED",
+                "intent_type": "STOP_SYNC_FAILED" if not f_evs else "EXIT_SYNC_FAILED",
+                "client_order_id": str((pre_pos or {}).get("client_order_id") or ""),
                 "venue": str(venue_id or "").strip().lower(),
                 "symbol": sym,
                 "side": str((pre_pos or {}).get("side") or "").upper(),
@@ -591,6 +701,28 @@ def _recover_failed_live_sync_positions(
 
     fsm.save()
     return sorted(recovered_syms)
+
+
+@dataclass
+class _PaperExitQuotes:
+    """慢查询期间只要求检查保护价，不让普通刷新改写账本。"""
+    feed: Any
+
+    def all_snapshots(self) -> dict:
+        return getattr(self.feed, "_paper_snapshots", self.feed.all_snapshots)()
+
+
+def _first_exit_tick(tick: dict, pos: dict, floor: float, now_ms: int, age_ms: int = 15_000) -> dict:
+    # 零点是可用区间的起点。只有开仓和实际处理过的报价时刻需要排除。
+    processed = max(pos.get("last_priced_ms", 0), datetime.fromisoformat(pos["opened_utc"]).timestamp() * 1000)
+    for stamp, received, price in tick.get("_marks", ()):
+        if (floor <= stamp <= received <= now_ms and stamp > processed and now_ms - stamp <= age_ms
+                and meta_carry_paper.exit_crossed(pos, price)):
+            return dict(tick, mark_price=price, mark_update_ms=stamp, last_update_ms=received)
+    if tick.get("mark_update_ms", tick.get("last_update_ms")) == processed:
+        # 推送与开仓同毫秒且无成交先后凭据，不能当作开仓后的下一笔。
+        return {}
+    return tick
 
 
 def step_ws_fast_positions(
@@ -614,29 +746,37 @@ def step_ws_fast_positions(
     """执行 1s WebSocket 快通道盯市演进，并在实盘激活态下自动同步 CLOSED 全平与 PARTIAL_TP 减仓。"""
     cur_rt = load_runtime_config(runtime_config_path)
     vid = str(venue_id or "binance").strip().lower()
+    exits_only = isinstance(ws_feed, _PaperExitQuotes)
+    if exits_only and (
+        allow_live_execution or vid != "binance" or cur_rt.execution_mode != "paper"
+        or cur_rt.crypto_strategy_mode != "meta_carry_4h" or not cur_rt.crypto_ws_fast_mode
+        or (cur_rt.active_domain == "crypto" and cur_rt.venue != vid)
+    ):
+        return {"events": [], "live_executions": [], "live_errors": [], "live_armed": False}
     eff_kill_path = Path(kill_switch_path or KILL_SWITCH_PATH)
     kill_active = eff_kill_path.exists()
-    vault = get_vault_for_secrets_path(secrets_path)
-    vault_st = vault.status()
-    vault_sealed = bool(vault_st.get("enrolled") and vault_st.get("sealed"))
 
     ex: OmniExchangeAdapter | None = adapter
     fast_live_requested = (
-        bool(allow_live_execution)
+        allow_live_execution is True
         and str(cur_rt.execution_mode).lower() == "live"
         and bool(cur_rt.live_auto_trade_enabled)
         and (not bool(cur_rt.dry_run_orders))
     )
     fast_live_armed = False
+    vault = get_vault_for_secrets_path(secrets_path) if fast_live_requested else None
+    vault_st = vault.status() if vault is not None else {}
+    vault_sealed = vault_st.get("enrolled") is not True or vault_st.get("sealed") is not False
     if fast_live_requested and (not kill_active) and (not vault_sealed):
         ex = ex or get_omni_adapter(vid, secrets_path=secrets_path, timeout=float(cur_rt.api_timeout_seconds))
-        if ex.has_credentials():
+        if ex.has_credentials() and _current_futures_grant(cur_rt, runtime_config_path, vid, ex):
             gate_ledger_p, gate_paper_state_p = _resolve_crypto_live_gate_paper_paths(
                 vid,
                 runtime_config_path=runtime_config_path,
                 futures_paper_ledger_path=futures_paper_ledger_path,
             )
             gate_kwargs: dict[str, Any] = {
+                "venue_id": vid, "strategy_mode": cur_rt.crypto_strategy_mode, "now": now,
                 "futures_paper_ledger_path": gate_ledger_p,
                 "paper_state_path": gate_paper_state_p,
                 "kill_switch_path": eff_kill_path,
@@ -655,8 +795,7 @@ def step_ws_fast_positions(
             }
             if min_paper_trades is not None:
                 gate_kwargs["min_paper_trades"] = int(min_paper_trades)
-            gate = CryptoLiveGate.check(**gate_kwargs)
-            fast_live_armed = bool(gate["passed"])
+            fast_live_armed = _futures_authorized(vault, gate_kwargs)
 
     eff_cap = float(
         capital_usd
@@ -674,6 +813,8 @@ def step_ws_fast_positions(
         return {"events": [], "live_executions": [], "live_errors": [], "live_armed": False}
     if ws_feed is None:
         return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
+    if not exits_only and not fast_live_requested and vid == "binance" and cur_rt.crypto_strategy_mode == "meta_carry_4h":
+        ws_feed = _PaperExitQuotes(ws_feed)
     snaps = ws_feed.all_snapshots()
 
     def _build_fast_fsm() -> ConvexityExecutionFSM:
@@ -720,22 +861,50 @@ def step_ws_fast_positions(
     pre_positions_snap: dict[str, dict[str, Any]] = {}
     pre_cooldowns_snap: dict[str, Any] = {}
     with alpha_x_state_lock(eff_state_path):
+        if not _futures_state_matches(eff_state_path, vid, fast_live_requested):
+            return {"events": [], "live_executions": [], "live_errors": ["持仓账本损坏或渠道、模式不匹配"], "live_armed": False}
+        # 行情和持仓锁都可能阻塞。改变持仓状态之前确认仍为原账户的有效授权。
+        if fast_live_armed and not stable_execution_config(
+            lambda: _current_futures_grant(cur_rt, runtime_config_path, vid, ex)
+            and _futures_authorized(vault, gate_kwargs), runtime_config_path,
+        ):
+            return {"events": [], "live_executions": [], "live_errors": ["授权已变化，请重新核对持仓"], "live_armed": False}
         fsm_fast = _build_fast_fsm()
+        if not fast_live_requested and not cur_rt.dry_run_orders and not is_cta_mode:
+            fsm_fast.bind_paper_scope(cur_rt.crypto_strategy_mode)
         open_pos = fsm_fast.state.get("positions") or {}
         if not open_pos:
             return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
+        decision_time = now or datetime.now(timezone.utc)
+        decision_ms = int(decision_time.timestamp() * 1000)
+        if not fast_live_requested and cur_rt.crypto_strategy_mode == "meta_carry_4h":
+            error = meta_carry_paper.scope_error(fsm_fast.state, vid, decision_time)
+            if error:
+                return {"events": [], "live_executions": [], "live_errors": [error], "live_armed": False}
+            floors = meta_carry_paper.price_floor(fsm_fast.state, decision_time)
+            visible = {}
+            for s, tick in snaps.items():
+                if s in floors and isinstance(tick, dict):
+                    selected = (_first_exit_tick(tick, open_pos[s], floors[s], decision_ms, max_tick_age_ms)
+                                if vid == "binance" else tick)
+                    if meta_carry_paper.mark_current(selected, floors[s], decision_ms, max_tick_age_ms):
+                        visible[s] = selected
+            snaps = visible
         live_marks = {
             s: float(snaps[s]["mark_price"])
             for s in open_pos
-            if s in snaps and is_tick_fresh(snaps[s], max_age_ms=max_tick_age_ms)
+            if s in snaps and is_tick_fresh(snaps[s], max_age_ms=max_tick_age_ms, now_ms=decision_ms)
         }
+        if exits_only:
+            # 普通报价不改账本，否则每次慢查询都会被并发写入作废。
+            live_marks = {s: px for s, px in live_marks.items() if meta_carry_paper.exit_crossed(open_pos[s], px)}
         if not live_marks:
             return {"events": [], "live_executions": [], "live_errors": [], "live_armed": fast_live_armed}
         if fast_live_armed:
             pre_positions_snap = copy.deepcopy(open_pos)
             pre_cooldowns_snap = dict(fsm_fast.state.get("symbol_stop_cooldowns") or {})
         cached_atrs = fsm_fast.state.get("last_atr_pcts") or {}
-        cta_meta = fsm_fast.state.get("cta_meta") if isinstance(fsm_fast.state.get("cta_meta"), dict) else {}
+        cta_meta = fsm_fast.state.get("cta_meta") if is_cta_mode and isinstance(fsm_fast.state.get("cta_meta"), dict) else {}
         live_funding_rates_pct = (
             cta_meta.get("live_funding_rates_pct")
             if isinstance(cta_meta.get("live_funding_rates_pct"), dict)
@@ -754,14 +923,15 @@ def step_ws_fast_positions(
         evs = fsm_fast.update_positions(
             live_marks,
             cached_atrs,
+            mark_times_ms={s: snaps[s].get("mark_update_ms", snaps[s].get("last_update_ms")) for s in live_marks},
             funding_rates_pct=live_funding_rates_pct or None,
             funding_intervals_sec=live_funding_intervals_sec or None,
-            now=now,
+            now=decision_time,
         )
     live_execs: list[dict[str, Any]] = []
     live_errs: list[str] = []
     reconcile_pending_syms: list[str] = []
-    if evs and fast_live_armed and ex is not None:
+    if fast_live_armed and ex is not None:
         sync_ok = sync_live_fsm_events(
             ex,
             evs,
@@ -773,10 +943,21 @@ def step_ws_fast_positions(
             pre_positions=pre_positions_snap,
             venue_id=vid,
         )
-        if (not sync_ok) or live_errs:
+        if (not sync_ok) or live_errs or any(e.get("action") == "UPDATE_STOP_ORDER" for e in live_execs):
             ref_ts = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds")
             with alpha_x_state_lock(eff_state_path):
                 fsm_rec = _build_fast_fsm()
+                for sym, updated in fsm_fast.state["positions"].items():
+                    current = fsm_rec.state["positions"].get(sym)
+                    if (current is None or current.get("trade_id") != updated.get("trade_id")
+                            or current.get("client_order_id") != updated.get("client_order_id")):
+                        continue
+                    for key in ("stop_order_id", "confirmed_stop_price", "uncertain_old_stop_id", "last_stop_sync_error", "unprotected_warning", "pending_reconcile"):
+                        if key in updated:
+                            current[key] = updated[key]
+                    if updated.get("last_stop_sync_error"):
+                        current["server_stop_price"] = updated.get("server_stop_price")
+                fsm_rec.save()
                 reconcile_pending_syms = _recover_failed_live_sync_positions(
                     fsm_rec,
                     venue_id=vid,
@@ -1094,14 +1275,14 @@ def _crypto_position_sides(account: dict[str, Any], symbol: str) -> dict[str, fl
     out: dict[str, float] = {"LONG": 0.0, "SHORT": 0.0}
     target = str(symbol or "").strip().upper()
     rows = account.get("positions")
-    if rows is None:
-        rows = []
     if not isinstance(rows, list):
         raise ValueError("account positions 不是列表")
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("account positions 包含非对象记录")
-        if str(row.get("symbol") or "").strip().upper() != target:
+        if not str(row.get("symbol") or "").strip():
+            raise ValueError("仓位缺少标的")
+        if _norm_order_symbol(row["symbol"]) != _norm_order_symbol(target):
             continue
         raw_qty: Any = None
         used_signed_amt = False
@@ -1110,10 +1291,10 @@ def _crypto_position_sides(account: dict[str, Any], symbol: str) -> dict[str, fl
                 raw_qty = row[key]
                 used_signed_amt = key == "positionAmt"
                 break
-        if raw_qty is None:
+        if raw_qty is None or isinstance(raw_qty, bool):
             raise ValueError("同标的仓位缺 quantity/qty/size/positionAmt")
         qty = float(raw_qty)
-        if not math.isfinite(qty) or ((not used_signed_amt) and qty < -1e-9):
+        if not math.isfinite(qty) or ((not used_signed_amt) and qty < 0):
             raise ValueError("同标的仓位数量非法")
         amt_signed = qty if used_signed_amt else None
         qty = abs(qty)
@@ -1127,7 +1308,7 @@ def _crypto_position_sides(account: dict[str, Any], symbol: str) -> dict[str, fl
             if signed is None:
                 raise ValueError("同标的仓位缺可判定的方向")
             sv = float(signed)
-            if not math.isfinite(sv):
+            if isinstance(signed, bool) or not math.isfinite(sv) or abs(sv) != qty:
                 raise ValueError("同标的仓位 signed_qty 非法")
             if sv > 0:
                 bucket = "LONG"
@@ -1135,8 +1316,106 @@ def _crypto_position_sides(account: dict[str, Any], symbol: str) -> dict[str, fl
                 bucket = "SHORT"
             else:
                 continue
+        for signed in (row.get("signed_qty"), row.get("positionAmt")):
+            if signed is not None and (isinstance(signed, bool) or float(signed) != (qty if bucket == "LONG" else -qty)):
+                raise ValueError("仓位方向与有符号数量冲突")
         out[bucket] += qty
     return out
+
+
+def _empty_entry_baseline(ex: Any, symbol: str, venue: str) -> dict[str, float]:
+    # 仅凭请求中的附带止损价无法确认保护已经生效。保留查仓、撤单和退出能力。
+    if venue in {"bybit", "okx", "bitget"} and not callable(getattr(ex, "place_stop_market_order", None)):
+        raise ValueError("该通道尚不能独立核实服务端止损，禁止新增实盘敞口")
+    account = ex.account_summary()
+    if not isinstance(account, dict) or str(account.get("status") or "").lower() not in {"ready", "ok"}:
+        raise ValueError("账户状态未确认")
+    sides = _crypto_position_sides(account, symbol)
+    if any(sides.values()):
+        raise ValueError("已有同标的交易所仓位，禁止重复开仓")
+    ok, orders, _ = _fetch_live_open_orders(ex, symbol)
+    if not ok or any(not order["protective"] for order in orders):
+        raise ValueError("同标的开仓挂单未排除，禁止重复开仓")
+    return sides
+
+
+def _save_entry_submission(fsm: ConvexityExecutionFSM, intent: dict, terms: dict) -> None:
+    """每次发单前固化本次规整或改价后的真实委托，重启后不再推测派生订单。"""
+    intent["submitted_entry"] = dict(terms)
+    fsm.save()
+
+
+def _bind_entry_stop(pos: dict, ack: Any) -> None:
+    entry = ack.get("entry_order") if isinstance(ack, dict) else None
+    if not isinstance(entry, dict) or entry.get("ok") is False or ack.get("ok") is False:
+        raise ValueError("开仓回报缺少有效订单编号")
+    entry_id = entry.get("orderId", entry.get("order_id"))
+    cid = pos.get("client_order_id")
+    sent_cid = ack.get("client_order_id")
+    opening = {"LONG": "BUY", "BUY": "BUY", "SHORT": "SELL", "SELL": "SELL"}.get(pos.get("side"))
+    if (not opening or not valid_exchange_order_id(entry_id)
+            or not isinstance(cid, str) or not cid or sent_cid not in (cid, f"{cid[:33]}_R1")
+            or entry.get("clientOrderId", entry.get("client_order_id")) != sent_cid
+            or entry.get("symbol") != pos["symbol"] or ack.get("symbol", pos["symbol"]) != pos["symbol"]
+            or entry.get("side") != opening or ack.get("side", opening) != opening
+            or entry.get("type", "LIMIT") != "LIMIT" or is_protective_order_record(entry)):
+        raise ValueError("开仓回报身份不符")
+    status = str(entry.get("status", "")).upper()
+    try:
+        qty = float(str(entry.get("origQty", entry.get("quantity"))))
+        filled = float(str(entry.get("executedQty", entry.get("filled_quantity"))))
+        price = float(str(entry.get("price")))
+        expected = float(str(pos.get("entry_price")))
+        tick = float(str(ack.get("price_tick", 0)))
+        submitted_price = float(str(ack.get("submitted_stop_price", pos.get("server_stop_price"))))
+        stop_price = float(str(pos.get("initial_stop_price", pos.get("server_stop_price"))))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("开仓价量或止损凭据缺失") from None
+    if (not all(math.isfinite(v) and v > 0 for v in (qty, price, expected, submitted_price, stop_price))
+            or not math.isfinite(tick) or tick < 0 or qty != pos.get("quantity")
+            or price != ack.get("submitted_entry_price", expected)
+            or abs(price - expected) > tick * (3 if sent_cid != cid else 1)
+            or (price > expected if opening == "BUY" else price < expected)
+            or abs(submitted_price - stop_price) > tick
+            or not ((status in {"NEW", "OPEN"} and filled == 0)
+                    or (status == "FILLED" and filled == qty)
+                    or (status == "PARTIALLY_FILLED" and 0 < filled < qty))):
+        raise ValueError("开仓数量、成交状态或限价未核实")
+    stop = ack.get("stop_order")
+    side = "SELL" if opening == "BUY" else "BUY"
+    oid = confirmed_stop_id(stop, pos["symbol"], side, quantity=qty, stop_price=submitted_price)
+    if (not valid_exchange_order_id(oid) or oid == str(entry_id).strip() or not is_protective_order_record(stop)
+            or stop.get("symbol") != pos["symbol"] or stop.get("side") != side
+            or not stop.get("type", stop.get("order_type"))
+            or not any(k in stop for k in ("stopPrice", "stop_price", "triggerPrice"))
+            or (not any(k in stop for k in ("origQty", "quantity", "qty"))
+                and str(stop.get("closePosition", stop.get("close_position"))).lower() != "true")):
+        raise ValueError("缺少独立的有效保护单回执")
+    pos["stop_order_id"] = oid
+    pos["confirmed_stop_price"] = submitted_price
+
+
+def _check_active_stops(ex: Any, fsm: ConvexityExecutionFSM, errors: list[str]) -> None:
+    """实盘慢循环复查旧止损。撤销、失效或身份不明时保留仓位并暂停开仓。"""
+    tracked = {sym: pos for sym, pos in fsm.state.get("positions", {}).items()
+               if pos.get("live_order_synced") and not pos.get("pending_reconcile")}
+    if not tracked:
+        return
+    ok, orders, _ = _fetch_live_open_orders(ex)
+    for sym, pos in tracked.items():
+        oid = pos.get("stop_order_id")
+        side = "SELL" if pos["side"] in {"BUY", "LONG"} else "BUY"
+        if ok and oid and any(
+            o["symbol"] == sym and o["protective"] and confirmed_stop_id(
+                o["raw"], sym, side, quantity=pos.get("quantity"),
+                stop_price=pos.get("confirmed_stop_price", pos.get("server_stop_price"))
+            ) == oid
+            for o in orders
+        ):
+            continue
+        reason = f"stop_sync {sym}: 保护单失效或无法核实，禁止增加敞口"
+        pos.update(pending_reconcile=True, unprotected_warning=True, last_stop_sync_error=reason)
+        errors.append(reason)
 
 
 def _crypto_record_filled_qty(record: Any, *, status: str = "", fallback_qty: float = 0.0) -> float:
@@ -1221,18 +1500,32 @@ def _reconcile_crypto_pending_intent(
             fsm.save()
         return True
 
-    if str(intent.get("intent_type") or "").upper() == "EXIT_SYNC_FAILED":
+    intent_type = str(intent.get("intent_type") or "").upper()
+    if intent_type in {"EXIT_SYNC_FAILED", "STOP_SYNC_FAILED"}:
         try:
             chk_acct = ex.account_summary()
             if not isinstance(chk_acct, dict):
                 return _keep_pending("平仓/减仓失败待对账：account_summary 返回格式异常")
-            acct_st = str(chk_acct.get("status") or "ready").lower()
+            acct_st = str(chk_acct.get("status") or "").lower()
             if acct_st not in {"ready", "ok"}:
                 return _keep_pending(f"平仓/减仓失败待对账：account_summary 状态异常 ({acct_st})")
             cur_sides = _crypto_position_sides(chk_acct, sym_check)
         except Exception as chk_err:  # noqa: BLE001
             return _keep_pending(f"平仓/减仓失败待对账核查异常: {type(chk_err).__name__}: {chk_err}")
-        if cur_sides["LONG"] <= tol and cur_sides["SHORT"] <= tol:
+        if not any(cur_sides.values()):
+            if intent_type == "STOP_SYNC_FAILED" or cid:
+                ok, orders, _ = _fetch_live_open_orders(ex, sym_check)
+                if not ok or orders:
+                    return _keep_pending("保护异常后仍有未核实挂单，空仓不足以解除阻断")
+                try:
+                    entry = ex.get_entry_order_status(sym_check, client_order_id=cid) if cid else None
+                except Exception:
+                    entry = None
+                if (not isinstance(entry, dict) or entry.get("found") is not True
+                        or not valid_exchange_order_id(entry.get("order_id")) or entry.get("client_order_id") != cid
+                        or entry.get("symbol") != sym_check or is_protective_order_record(entry)
+                        or str(entry.get("status", "")).upper() not in PERP_TERMINAL_ORDER_STATUSES):
+                    return _keep_pending("原始开仓单终态未核实")
             pending_map.pop(sym_check, None)
             pos_map.pop(sym_check, None)
             step_events.append({
@@ -1247,16 +1540,77 @@ def _reconcile_crypto_pending_intent(
             f"交易所仍持有 {sym_check} 真实仓位 (LONG={cur_sides['LONG']:.6g}, SHORT={cur_sides['SHORT']:.6g})，禁止清除本地持仓"
         )
 
-    if not cid:
+    if not cid or intent.get("symbol") != sym_check:
         return _keep_pending("未决意图缺 client_order_id，无法证明原单终态")
+    opening = {"LONG": "BUY", "BUY": "BUY", "SHORT": "SELL", "SELL": "SELL"}.get(intent.get("side"))
+    try:
+        quantity = float(str(intent.get("quantity")))
+        filled_evidence = float(str(intent.get("confirmed_filled_qty", 0)))
+    except (TypeError, ValueError, OverflowError):
+        return _keep_pending("未决意图数量无效")
+    if not opening or not math.isfinite(quantity) or not 0 <= filled_evidence <= quantity or quantity <= 0:
+        return _keep_pending("未决意图方向或数量不可信")
+
+    active_cid = cid
+    price = intent.get("entry_price")
+    retry_cid = f"{cid[:33]}_R1"
+    terms = intent.get("submitted_entry")
+    if terms is None:
+        last = getattr(ex, "last_entry_submission", None)
+        if isinstance(last, dict) and last.get("client_order_id") == cid:
+            terms = last
+    if terms is not None:
+        if (not isinstance(terms, dict) or terms.get("client_order_id") != cid or terms.get("symbol") != sym_check
+                or terms.get("side") != opening or terms.get("requested_quantity") != quantity
+                or terms.get("requested_price") != price or terms.get("sent_cid") not in (cid, retry_cid)):
+            return _keep_pending("实发记录与原开仓意图不符")
+        try:
+            sent_qty = float(str(terms.get("quantity")))
+            sent_price = float(str(terms.get("price")))
+            if (not 0 < sent_qty <= quantity or not math.isfinite(sent_price) or sent_price <= 0
+                    or (sent_price > float(price) if opening == "BUY" else sent_price < float(price))):
+                return _keep_pending("实发价量超出原开仓意图")
+        except (TypeError, ValueError, OverflowError):
+            return _keep_pending("实发价量缺失")
+        active_cid, price, quantity = terms["sent_cid"], sent_price, sent_qty
+        intent["submitted_entry"] = dict(terms)
+    if intent.get("retry_client_order_id", active_cid) != active_cid:
+        return _keep_pending("缺少与重试单一致的实发记录")
+
+    def _verified_fill(record: dict[str, Any], client_id: str, order_id: str) -> float | None:
+        """查单结果须同时绑定原意图和交易所订单，原始回执缺成交量时不可用默认零代替。"""
+        oid = record.get("order_id")
+        if (record.get("found") is not True or not valid_exchange_order_id(oid)
+                or (order_id and str(oid) != order_id) or record.get("client_order_id") != client_id
+                or record.get("symbol") != sym_check or record.get("side") != opening
+                or is_protective_order_record(record) or record.get("reduce_only_unknown")
+                or str(record.get("order_type", record.get("type", "LIMIT"))).upper() != "LIMIT"):
+            return None
+        status = str(record.get("status", "")).upper()
+        try:
+            filled = float(str(record.get("filled_quantity", record.get("executed_qty"))))
+            if (not filled_evidence <= filled <= quantity or float(str(record.get("quantity"))) != quantity
+                    or (status == "FILLED" and filled != quantity)
+                    or (status in {"NEW", "OPEN", "REJECTED"} and filled != 0)
+                    or (status == "PARTIALLY_FILLED" and not 0 < filled < quantity)
+                    or (price is not None and float(str(record.get("price"))) != float(str(price)))):
+                return None
+            raw = record.get("raw")
+            if record.get("venue") == "binance" and (
+                not isinstance(raw, dict) or raw.get("symbol") != sym_check or raw.get("clientOrderId") != client_id
+                or raw.get("type", raw.get("origType")) != "LIMIT" or raw.get("side") != opening
+                or str(raw.get("orderId")) != str(oid) or float(str(raw.get("origQty"))) != quantity
+                or float(str(raw.get("executedQty"))) != filled or is_protective_order_record(raw)
+            ):
+                return None
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return filled
     status_fn = getattr(ex, "get_entry_order_status", None)
     if not callable(status_fn):
         return _keep_pending("适配器无 get_entry_order_status，缺订单终态正证据，禁止回滚")
 
     # 1) 只采信 found=True 且状态为已知终态的正证据；查无此单/NOT_FOUND 必须保持未决。
-    #    同时覆盖 Binance -5022 post-only 重试派生的确定性 _R1 cid。
-    retry_cid = f"{cid[:33]}_R1"
-    active_cid = str(intent.get("retry_client_order_id") or cid).strip() or cid
     found_order_id = str(intent.get("order_id") or "").strip()
     try:
         st_res = status_fn(sym_check, order_id=found_order_id or None, client_order_id=active_cid)
@@ -1264,41 +1618,28 @@ def _reconcile_crypto_pending_intent(
         return _keep_pending(f"按 client_order_id={active_cid} 查单失败: {type(st_err).__name__}: {st_err}")
     if not isinstance(st_res, dict):
         return _keep_pending(f"get_entry_order_status 返回格式异常: {type(st_res).__name__}")
-    if st_res.get("found") is not True and (not found_order_id) and retry_cid != active_cid:
-        try:
-            retry_st = status_fn(sym_check, order_id=None, client_order_id=retry_cid)
-        except Exception:  # noqa: BLE001
-            retry_st = None
-        if isinstance(retry_st, dict) and retry_st.get("found") is True:
-            st_res = retry_st
-            active_cid = retry_cid
-            intent["retry_client_order_id"] = retry_cid
-    actual_oid = str(st_res.get("order_id") or "").strip()
-    if actual_oid:
-        found_order_id = actual_oid
-        intent["order_id"] = found_order_id
     st_found = st_res.get("found") is True
     st_upper = str(st_res.get("status") or "UNKNOWN").strip().upper()
     st_terminal = bool(st_found and st_upper in PERP_TERMINAL_ORDER_STATUSES)
-    order_found_open = bool(st_found and not st_terminal)
-    try:
-        filled_evidence = max(0.0, float(intent.get("confirmed_filled_qty") or 0.0))
-    except (TypeError, ValueError):
-        filled_evidence = 0.0
     if st_found:
-        filled_evidence = max(filled_evidence, _crypto_record_filled_qty(
-            st_res, status=st_upper, fallback_qty=float(intent.get("quantity") or 0.0),
-        ))
+        verified = _verified_fill(st_res, active_cid, found_order_id)
+        if verified is None:
+            return _keep_pending("开仓查单身份、数量或累计成交与原意图不符")
+        filled_evidence = verified
+        found_order_id = str(st_res["order_id"])
+        intent["order_id"] = found_order_id
+        if active_cid != cid:
+            intent["retry_client_order_id"] = active_cid
     intent["confirmed_filled_qty"] = filled_evidence
 
     # 2) 实时开放挂单只用于定位本意图订单：确定性 cid 及其 Binance post-only 重试派生 cid。
     ok_open, open_items, open_err = _fetch_live_open_orders(ex, symbol=sym_check)
     if not ok_open:
         return _keep_pending(f"实时查询 {sym_check} 开放挂单失败: {open_err}")
-    owned_cids = {cid.upper(), retry_cid.upper(), f"{cid}_R1".upper()}
+    owned_cids = {cid, retry_cid}
 
     def _is_owned(item: dict[str, Any]) -> bool:
-        icid = str(item.get("client_order_id") or "").strip().upper()
+        icid = str(item.get("client_order_id") or "").strip()
         if icid and icid in owned_cids:
             return True
         return bool(found_order_id and str(item.get("order_id") or "").strip() == found_order_id)
@@ -1307,27 +1648,24 @@ def _reconcile_crypto_pending_intent(
         item for item in open_items
         if _is_owned(item) and item["status"] not in PERP_TERMINAL_ORDER_STATUSES
     ]
-    if any(item["protective"] for item in owned_open):
-        return _keep_pending("本意图订单带 reduceOnly 保护标志，无法确认是否为开仓单，保留未决")
-
-    # 3) 仅精确单撤本意图挂单并逐笔复核；无关手工单/其它策略单不触碰。
-    targets: list[tuple[str, str]] = []
-    for item in owned_open:
-        oid_t = str(item.get("order_id") or "").strip()
-        cid_t = str(item.get("client_order_id") or "").strip()
-        if not oid_t and not cid_t:
-            return _keep_pending("本意图开放挂单缺 order_id/client_order_id，无法精确撤单")
-        if not any((oid_t and oid_t == a) or (cid_t and cid_t == b) for a, b in targets):
-            targets.append((oid_t, cid_t))
-    if order_found_open and not any(
-        (found_order_id and found_order_id == a) or (active_cid and active_cid == b) for a, b in targets
-    ):
-        targets.append((found_order_id, active_cid))
-
+    # 3) 只撤可唯一归属的原挂单。相似客户号或单号不得当作独立的授权依据。
+    if len(owned_open) > 1:
+        return _keep_pending("同一开仓意图对应多条挂单，禁止撤单")
     terminal_proven = st_terminal
-    for t_oid, t_cid in targets:
-        if not t_oid and not t_cid:
-            return _keep_pending("待撤本意图订单缺标识")
+    if owned_open:
+        item = owned_open[0]
+        raw = item["raw"]
+        if (st_terminal or not isinstance(raw, dict) or price is None or item["protective"]
+                or item["status"] not in {"NEW", "OPEN", "PARTIALLY_FILLED"}):
+            return _keep_pending("实时挂单状态或原始限价不可核实")
+        verified = _verified_fill({**raw, "found": True}, active_cid, found_order_id)
+        if verified is None:
+            return _keep_pending("实时挂单身份、方向、价量或类型与原单冲突")
+        filled_evidence = verified
+        found_order_id = item["order_id"]
+        intent.update(order_id=found_order_id, confirmed_filled_qty=filled_evidence)
+        fsm.save()
+        t_oid, t_cid = found_order_id, active_cid
         ok_c, c_err, c_res = _cancel_single_crypto_entry_order(
             ex, symbol=sym_check, order_id=t_oid or None, client_order_id=t_cid or None,
         )
@@ -1335,11 +1673,8 @@ def _reconcile_crypto_pending_intent(
             return _keep_pending(f"撤销本意图挂单 {t_oid or t_cid} 失败: {c_err}")
         ack = c_res if isinstance(c_res, dict) else {}
         ack_status = str(ack.get("status") or "").strip().upper()
-        ack_terminal = ack_status in PERP_TERMINAL_ORDER_STATUSES
         if ack_status:
-            filled_evidence = max(filled_evidence, _crypto_record_filled_qty(
-                ack, status=ack_status, fallback_qty=float(intent.get("quantity") or 0.0),
-            ))
+            filled_evidence = max(filled_evidence, _crypto_record_filled_qty(ack))
         live_executions.append({
             "action": "CANCEL_ORPHAN_ENTRY",
             "symbol": sym_check,
@@ -1350,28 +1685,13 @@ def _reconcile_crypto_pending_intent(
         # 撤后必须再查实际受撤订单（含 _R1 重试 cid），不以开放列表为空替代终态证明。
         try:
             v_st = status_fn(sym_check, order_id=t_oid or None, client_order_id=t_cid or None)
-        except Exception as vst_err:  # noqa: BLE001
-            if not ack_terminal:
-                return _keep_pending(f"撤单后复核订单终态失败: {type(vst_err).__name__}: {vst_err}")
-            live_errors.append(f"撤单终态回执已确认，但复查查单异常 {sym_check}/{t_oid or t_cid}: {type(vst_err).__name__}: {vst_err}")
-        else:
-            if not isinstance(v_st, dict):
-                if not ack_terminal:
-                    return _keep_pending("撤单后查单返回格式异常")
-            else:
-                v_found = v_st.get("found") is True
-                v_upper = str(v_st.get("status") or "UNKNOWN").strip().upper()
-                v_terminal = bool(v_found and v_upper in PERP_TERMINAL_ORDER_STATUSES)
-                if v_found:
-                    filled_evidence = max(filled_evidence, _crypto_record_filled_qty(
-                        v_st, status=v_upper, fallback_qty=float(intent.get("quantity") or 0.0),
-                    ))
-                    if not v_terminal:
-                        return _keep_pending(f"撤单后本意图订单 {t_oid or t_cid} 仍非终态 {v_upper}")
-                elif not ack_terminal:
-                    return _keep_pending(f"撤单回执未证明终态且复查查无此单 {t_oid or t_cid}")
+        except Exception:
+            return _keep_pending("撤单后复核订单终态失败")
+        verified = _verified_fill(v_st, t_cid, t_oid) if isinstance(v_st, dict) else None
+        if verified is None or str(v_st.get("status", "")).upper() not in PERP_TERMINAL_ORDER_STATUSES:
+            return _keep_pending("撤单后未确认同一订单及累计成交终态")
+        filled_evidence = verified
 
-    if targets:
         ok_open2, open_items2, open_err2 = _fetch_live_open_orders(ex, symbol=sym_check)
         if not ok_open2:
             return _keep_pending(f"撤单后复核开放挂单失败: {open_err2}")
@@ -1391,7 +1711,7 @@ def _reconcile_crypto_pending_intent(
         chk_acct = ex.account_summary()
         if not isinstance(chk_acct, dict):
             return _keep_pending("account_summary 返回格式异常，无法核对真实持仓")
-        acct_st = str(chk_acct.get("status") or "ready").lower()
+        acct_st = str(chk_acct.get("status") or "").lower()
         if acct_st not in {"ready", "ok"}:
             return _keep_pending(f"account_summary 状态异常 ({acct_st})，无法确认持仓")
         cur_sides = _crypto_position_sides(chk_acct, sym_check)
@@ -1401,12 +1721,12 @@ def _reconcile_crypto_pending_intent(
     baseline_known = intent.get("baseline_position_known") is True
     if not baseline_known:
         # 兼容旧意图：无法区分新增仓与原有仓，有仓即保持未决交人工；无仓且已证终态才清理。
-        if cur_sides["LONG"] > tol or cur_sides["SHORT"] > tol:
+        if filled_evidence or intent.get("reduce_attempt") or cur_sides["LONG"] > tol or cur_sides["SHORT"] > tol:
             return _keep_pending("旧未决意图无发单前仓位基线，同标的已有持仓无法归因，禁止整平")
         return _clear_pending()
     try:
-        base_long = float(intent.get("baseline_position_long") or 0.0)
-        base_short = float(intent.get("baseline_position_short") or 0.0)
+        base_long = float(str(intent.get("baseline_position_long")))
+        base_short = float(str(intent.get("baseline_position_short")))
     except (TypeError, ValueError):
         return _keep_pending("未决意图的仓位基线损坏，无法归因")
     if not (math.isfinite(base_long) and math.isfinite(base_short)) or base_long < 0.0 or base_short < 0.0:
@@ -1415,7 +1735,28 @@ def _reconcile_crypto_pending_intent(
     def _same_as_baseline(sides: dict[str, float]) -> bool:
         return abs(sides["LONG"] - base_long) <= tol and abs(sides["SHORT"] - base_short) <= tol
 
+    close_side = "SELL" if opening == "BUY" else "BUY"
+    if intent.get("reduce_attempt"):
+        # 上次调用可能已经成交。只按原减仓单号查询，禁止据持仓快照重新提交。
+        close_cid = intent.get("reduce_client_order_id")
+        if not close_cid or not _same_as_baseline(cur_sides) or intent.get("reduce_quantity") != filled_evidence:
+            return _keep_pending("已提交减仓，缺少与原成交匹配的回执或仓位基线")
+        if intent.get("reduce_fill_confirmed") is not True:
+            try:
+                checked = status_fn(sym_check, client_order_id=close_cid)
+                if checked.get("found") is not True or checked.get("client_order_id") != close_cid:
+                    return _keep_pending("尚未查到原减仓单")
+                raw = checked.get("raw")
+                if not valid_exchange_order_id(raw.get("orderId")) or str(raw["orderId"]) == found_order_id:
+                    return _keep_pending("减仓订单号缺失或与开仓单冲突")
+                _verify_exit_ack({"order": raw, "client_order_id": close_cid}, sym_check, filled_evidence, close_side)
+            except Exception:
+                return _keep_pending("减仓成交尚未核实，禁止重发")
+        return _clear_pending()
+
     if _same_as_baseline(cur_sides):
+        if filled_evidence > 0:
+            return _keep_pending("已报告成交但持仓尚未反映，不能推定已经回滚")
         return _clear_pending()
 
     side_u = str(intent.get("side") or "").strip().upper()
@@ -1427,7 +1768,7 @@ def _reconcile_crypto_pending_intent(
         return _keep_pending(f"未决意图方向非法 ({side_u})，无法归因仓位变化")
     delta_dir = cur_sides[intent_dir] - (base_long if intent_dir == "LONG" else base_short)
     delta_opp = cur_sides[opposite_dir] - (base_short if intent_dir == "LONG" else base_long)
-    if delta_opp > tol or delta_dir < -tol:
+    if abs(delta_opp) > tol or delta_dir < -tol or delta_dir + tol < filled_evidence:
         return _keep_pending(
             f"同标的仓位相对发单前基线的变化不可归因为本意图 (dir_delta={delta_dir:.10g}, opp_delta={delta_opp:.10g})"
         )
@@ -1440,19 +1781,25 @@ def _reconcile_crypto_pending_intent(
     reduce_fn = getattr(ex, "reduce_position", None)
     if not callable(reduce_fn):
         return _keep_pending("适配器无 reduce_position，无法只减本意图归因增量，保留未决禁止整平")
-    reduce_attempt = int(intent.get("reduce_attempt") or 0) + 1
-    intent["reduce_attempt"] = reduce_attempt
-    ts_nonce = int(time.time() * 1000) % 100_000
-    close_cid = normalize_perp_client_order_id(
-        f"AXR{cid[:12]}A{reduce_attempt}T{ts_nonce}",
-        prefix="AXR",
-        max_len=28,
-        alnum_only=True,
-    )
+    # 同一秒内不同开仓单的前十二位可能相同。减仓编号绑定完整的实发单与交易所回执。
+    identity = f"{sym_check}|{active_cid}|{found_order_id}"
+    close_cid = "AXR" + hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24].upper()
+    intent.update(reduce_attempt=1, reduce_client_order_id=close_cid, reduce_quantity=close_qty)
+    pending_map[sym_check] = intent
+    fsm.save()
     try:
         reduce_ack = reduce_fn(sym_check, intent_dir, close_qty, client_order_id=close_cid)
-    except Exception as red_err:  # noqa: BLE001
-        return _keep_pending(f"归因减仓 reduce_position({close_qty}) 失败: {type(red_err).__name__}: {red_err}")
+        if reduce_ack.get("client_order_id") != close_cid:
+            return _keep_pending("减仓回执与原客户单号不符")
+        _verify_exit_ack(reduce_ack, sym_check, close_qty, close_side)
+        order = reduce_ack.get("order", reduce_ack)
+        close_oid = order.get("orderId", order.get("order_id"))
+        if not valid_exchange_order_id(close_oid) or str(close_oid) == found_order_id:
+            return _keep_pending("减仓订单号缺失或与开仓单冲突")
+    except Exception:
+        return _keep_pending("归因减仓结果尚未核实，禁止重复提交")
+    intent["reduce_fill_confirmed"] = True
+    fsm.save()
     live_executions.append({
         "action": "REDUCE_ATTRIBUTABLE_ORPHAN",
         "symbol": sym_check,
@@ -1474,7 +1821,7 @@ def _reconcile_crypto_pending_intent(
         chk2 = ex.account_summary()
         if not isinstance(chk2, dict):
             return _keep_pending("归因减仓后 account_summary 返回格式异常，保留未决待复核")
-        st2 = str(chk2.get("status") or "ready").lower()
+        st2 = str(chk2.get("status") or "").lower()
         if st2 not in {"ready", "ok"}:
             return _keep_pending(f"归因减仓后 account_summary 状态异常 ({st2})，保留未决待复核")
         cur2 = _crypto_position_sides(chk2, sym_check)
@@ -1494,6 +1841,12 @@ def _get_pulse_shield(venue_id: str) -> _LocalPulseShield:
     return _PULSE_SHIELDS[vid]
 
 
+def _auto_leverage_cap(risk_profile: str, allow_high_leverage_sandbox: bool) -> int:
+    if str(risk_profile or "standard").strip().lower() in {"micro_challenge", "aggressive"}:
+        return 30 if allow_high_leverage_sandbox else 10
+    return 10 if allow_high_leverage_sandbox else 5
+
+
 def compute_adaptive_isolated_leverage(
     *,
     base_recommended: int,
@@ -1504,10 +1857,7 @@ def compute_adaptive_isolated_leverage(
     is_tradfi_perp: bool = False,
 ) -> int:
     """全自动波动率与置信度自适应逐仓杠杆引擎（自适应上限 30x · 全局硬顶 30x，并由 FSM 2.2x 强平安全垫兜底）。"""
-    prof = str(risk_profile or "standard").strip().lower()
-    is_agg = prof in {"micro_challenge", "aggressive"}
-    cap = (30 if allow_high_leverage_sandbox else 10) if is_agg else (10 if allow_high_leverage_sandbox else 5)
-    cap = min(30, max(2, cap))
+    cap = _auto_leverage_cap(risk_profile, allow_high_leverage_sandbox)
 
     raw = float(max(1, int(base_recommended or 3)))
     atr = max(0.05, float(atr_15m_pct or 0.6))
@@ -1662,13 +2012,13 @@ def run_alpha_x_cycle(
     kill_active = eff_kill_path.exists()
     vault = get_vault_for_secrets_path(secrets_path)
     vault_st = vault.status()
-    vault_sealed_blocked = bool(vault_st.get("enrolled") and vault_st.get("sealed"))
+    vault_sealed_blocked = vault_st.get("enrolled") is not True or vault_st.get("sealed") is not False
 
     live_executions: list[dict[str, Any]] = []
     live_errors: list[str] = []
     kill_cancel_incomplete = False
     kill_cancel_res: dict[str, Any] | None = None
-    if kill_active and allow_live_execution and ex.has_credentials():
+    if kill_active and allow_live_execution is True and ex.has_credentials():
         kill_cancel_res = cancel_crypto_open_entries_on_kill(ex, venue=vid)
         if kill_cancel_res["cancelled_count"] > 0:
             live_executions.append({"action": "KILL_CANCEL_OPEN_ENTRIES", **kill_cancel_res})
@@ -1680,7 +2030,7 @@ def run_alpha_x_cycle(
         live_errors.append("安全金库处于加密封存态，已阻断实盘自动下单")
 
     live_requested = (
-        bool(allow_live_execution)
+        allow_live_execution is True
         and str(rt_cfg.execution_mode).lower() == "live"
         and bool(rt_cfg.live_auto_trade_enabled)
         and (not bool(rt_cfg.dry_run_orders))
@@ -1693,6 +2043,7 @@ def run_alpha_x_cycle(
     )
 
     effective_live_cap: float | None = None
+    gate_kwargs_cycle: dict[str, Any] = {}
     if live_armed:
         live_cap_limit = float(rt_cfg.futures_live_capital_cap_usd)
         req_lev_check = int(leverage_override if leverage_override is not None else rt_cfg.futures_leverage)
@@ -1702,7 +2053,8 @@ def run_alpha_x_cycle(
             runtime_config_path=runtime_config_path,
             futures_paper_ledger_path=futures_paper_ledger_path,
         )
-        gate_kwargs_cycle: dict[str, Any] = {
+        gate_kwargs_cycle = {
+            "venue_id": vid, "strategy_mode": crypto_strat, "now": ref_now,
             "futures_paper_ledger_path": gate_ledger_p,
             "paper_state_path": gate_paper_state_p,
             "kill_switch_path": eff_kill_path,
@@ -1720,6 +2072,20 @@ def run_alpha_x_cycle(
             gate_msg = f"CryptoLiveGate 拦截实盘激活: {'; '.join(gate_res['reasons'])}"
             logger.warning(gate_msg)
             live_errors.append(gate_msg)
+
+    if live_armed and (
+        not _current_futures_grant(rt_cfg, runtime_config_path, vid, ex)
+        or (venue_id is not None and str(venue_id).strip().lower() != vid)
+        or prof != rt_cfg.crypto_risk_profile
+        or (trade_scope is not None and trade_scope != rt_cfg.crypto_trade_scope)
+        or (leverage_mode is not None and leverage_mode != rt_cfg.crypto_leverage_mode)
+        or (leverage_override is not None and (
+            type(leverage_override) is not int or rt_cfg.crypto_leverage_mode != "fixed"
+            or leverage_override > rt_cfg.futures_leverage
+        ))
+    ):
+        live_armed = False
+        live_errors.append("合约交易渠道、产品、范围或杠杆与授权不符")
 
     if live_armed:
         can_cancel_entries, cancel_unsup_reason = adapter_supports_live_entry_cancel(ex)
@@ -1749,12 +2115,47 @@ def run_alpha_x_cycle(
             logger.warning(fail_msg)
             live_errors.append(fail_msg)
 
+    def entry_authorized(pos: dict) -> bool:
+        from quant_system.engine.runner import _live_entry_allowed
+
+        # 自动杠杆依信号调整，最终门槛必须使用实发杠杆。仅对新开仓复查，不拦截保护性减仓和撤单。
+        leverage = int(pos["leverage"])
+        allowed_scope = "tradfi_perps" if pos["asset_class"] == "TRADFI_PERP" else "crypto_major"
+        if rt_cfg.crypto_trade_scope not in {"both", allowed_scope}:
+            return False
+        if rt_cfg.crypto_leverage_mode == "fixed" and leverage > rt_cfg.futures_leverage:
+            return False
+        gate = {**gate_kwargs_cycle, "requested_leverage": leverage}
+        # 读取配置可能等待文件锁，等待期间验收和金库凭据都可能撤回。
+        return stable_execution_config(
+            lambda: _futures_authorized(vault, gate) and _current_futures_grant(rt_cfg, runtime_config_path, vid, ex)
+            and _futures_authorized(vault, gate), runtime_config_path,
+        ) and _live_entry_allowed(eff_kill_path, runtime_config_path)
+
     ax_p = resolve_param_group(rt_cfg, "alpha_x")
     eff_state_path = state_path or crypto_alpha_state_path(
         vid, mode="live" if (live_armed or live_requested) else "paper"
     )
-    with alpha_x_state_lock(eff_state_path):
+    with ExitStack() as ledger_lock:
+        ledger_lock.enter_context(alpha_x_state_lock(eff_state_path))
+        if live_armed and (not _current_futures_grant(rt_cfg, runtime_config_path, vid, ex) or eff_kill_path.exists()):
+            live_armed = False
+            kill_active = eff_kill_path.exists()
+            live_errors.append("等待持仓锁期间实盘授权已撤销")
+        state_ok = _futures_state_matches(eff_state_path, vid, live_requested)
+        if not state_ok:
+            live_errors.append("持仓账本损坏或渠道、模式不匹配")
+        if not state_ok or (live_requested and not live_armed):
+            # 拒绝实盘时，不能用模拟撮合覆盖实盘持仓和待对账意图。
+            return {
+                "ok": False, "venue": vid, "execution_mode": "paper", "live_armed": False,
+                "kill_switch": kill_active, "live_errors": live_errors, "live_executions": live_executions,
+                "state": {}, "step_events": [], "opened": [], "kill_cancel": kill_cancel_res,
+            }
         return _run_alpha_x_cycle_locked(
+            entry_authorized=entry_authorized,
+            paper_lock=ledger_lock if not live_requested and crypto_strat == "meta_carry_4h" else None,
+            fixed_time=now is not None,
             rt_cfg=rt_cfg,
             ax_p=ax_p,
             vid=vid,
@@ -1811,40 +2212,48 @@ def _coerce_4h_bar_dict(bar: Any) -> dict[str, Any] | None:
             if val is not None:
                 extras[k] = val
 
-    t_sec: int | None = None
+    t_sec: float | None = None
     if isinstance(raw_t, datetime):
         dt_val = raw_t if raw_t.tzinfo is not None else raw_t.replace(tzinfo=timezone.utc)
-        t_sec = int(dt_val.timestamp())
+        t_sec = dt_val.timestamp()
     elif isinstance(raw_t, (int, float)) and math.isfinite(float(raw_t)):
         tv = float(raw_t)
-        t_sec = int(tv / 1000.0) if tv > 1e11 else int(tv)
+        t_sec = tv / 1000.0 if tv > 1e11 else tv
     elif isinstance(raw_t, str) and raw_t.strip():
         s_t = raw_t.strip()
         try:
             tv = float(s_t)
             if math.isfinite(tv):
-                t_sec = int(tv / 1000.0) if tv > 1e11 else int(tv)
+                t_sec = tv / 1000.0 if tv > 1e11 else tv
         except ValueError:
             try:
                 dt_val = datetime.fromisoformat(s_t.replace("Z", "+00:00"))
                 if dt_val.tzinfo is None:
                     dt_val = dt_val.replace(tzinfo=timezone.utc)
-                t_sec = int(dt_val.timestamp())
+                t_sec = dt_val.timestamp()
             except ValueError:
                 t_sec = None
 
-    if t_sec is None or t_sec <= 0:
+    # 四小时线开盘应在整秒上。禁止将下一毫秒才收盘的记录截成已收盘。
+    if isinstance(raw_t, bool) or t_sec is None or t_sec <= 0 or not t_sec.is_integer():
         return None
+    unavailable = {"t": int(t_sec), "tradable": False}
     try:
         c_val = float(raw_c)
         o_val = float(raw_o if raw_o is not None else c_val)
         h_val = float(raw_h if raw_h is not None else max(o_val, c_val))
         l_val = float(raw_l if raw_l is not None else min(o_val, c_val))
-        v_val = max(0.0, float(raw_v if raw_v is not None else 0.0))
-    except (TypeError, ValueError):
-        return None
+        v_val = float(raw_v)
+        for field, value in (("c", c_val), ("close", c_val), ("v", v_val), ("volume", v_val)):
+            other = bar.get(field, value) if isinstance(bar, dict) else getattr(bar, field, value)
+            if isinstance(other, bool) or float(other) != value:
+                return unavailable
+    except (TypeError, ValueError, OverflowError):
+        return unavailable
     if not (math.isfinite(c_val) and c_val > 0.0 and math.isfinite(o_val) and math.isfinite(h_val) and math.isfinite(l_val)):
-        return None
+        return unavailable
+    if not math.isfinite(v_val) or v_val <= 0:
+        return unavailable
 
     out: dict[str, Any] = {
         "t": int(t_sec),
@@ -1854,6 +2263,21 @@ def _coerce_4h_bar_dict(bar: Any) -> dict[str, Any] | None:
         "c": float(c_val),
         "v": float(v_val),
     }
+    # 补价仍可沿用旧求权流程，不能据此判定低波动并放大仓位。
+    if (any(v is None or isinstance(v, bool) for v in (raw_o, raw_h, raw_l))
+            or not 0 < l_val <= min(o_val, c_val) <= max(o_val, c_val) <= h_val):
+        out["_incomplete_range"] = True
+    for key in ("halted", "suspended", "tradable"):
+        if isinstance(bar, dict) and key in bar:
+            flag = bar[key]
+        elif not isinstance(bar, dict) and hasattr(bar, key):
+            flag = getattr(bar, key)
+        else:
+            continue
+        if not isinstance(flag, bool):
+            out["tradable"] = False
+            break
+        out[key] = flag
     for k, val in extras.items():
         if k == "source":
             out[k] = str(val)
@@ -1885,9 +2309,53 @@ def _calc_4h_atr_pct(bars: Sequence[dict[str, Any]], period: int = 14) -> float:
     return round(max(0.6, min(12.0, (sum(trs) / len(trs)) / last_c * 100.0)), 4)
 
 
+def _visible_at(row: Any, after_ms: float, now_ms: float, received_at: datetime | None) -> dict:
+    if not isinstance(row, dict):
+        return {}
+    # 旧适配器只提供整批接收时间。已声明行情时间的来源不得用接收时间补空。
+    stamp = row.get("observed_at_ms", received_at.timestamp() * 1000 if received_at else None)
+    if type(stamp) in (int, float) and stamp >= after_ms and 0 <= now_ms - stamp < 60_000:
+        return row
+    return {}
+
+
+def _observed_4h_mark(
+    sym: str, now_ms: float, received_at: datetime | None, mark_after_ms: dict[str, float] | None,
+    prem_cache: dict, tik_cache: dict, ws_ticks: dict,
+) -> tuple[dict, float, float]:
+    after_ms = max((mark_after_ms or {}).get(sym, 0), int(now_ms) // 14_400_000 * 14_400_000)
+    prem = _visible_at((prem_cache or {}).get(sym), after_ms, now_ms, received_at)
+    tik = _visible_at((tik_cache or {}).get(sym), after_ms, now_ms, received_at)
+
+    wt = ws_ticks.get(sym)
+    fresh_wt = {}
+    if (isinstance(wt, dict) and is_tick_fresh(wt, now_ms=int(now_ms))
+            and meta_carry_paper.mark_current(wt, after_ms, now_ms)):
+        fresh_wt = wt
+
+    received_ms = received_at.timestamp() * 1000 if received_at else 0
+    for cand_px, stamp in (
+        (fresh_wt.get("mark_price"), fresh_wt.get("mark_update_ms", fresh_wt.get("last_update_ms"))),
+        (prem.get("observed_mark_price", prem.get("mark_price")), prem.get("observed_at_ms", received_ms)),
+        (tik.get("last_price"), tik.get("observed_at_ms", received_ms)),
+    ):
+        if isinstance(cand_px, bool):
+            continue
+        try:
+            fv = float(cand_px or 0.0)
+            if math.isfinite(fv) and fv > 0.0:
+                return prem, fv, stamp
+        except (TypeError, ValueError):
+            continue
+    return prem, 0., 0.
+
+
 def _collect_meta_carry_4h_panel(
     ex: Any,
     *,
+    ref_now: datetime,
+    received_at: datetime | None = None,
+    mark_after_ms: dict[str, float] | None = None,
     symbols: Sequence[str],
     meta_cache: dict[str, Any],
     prem_cache: dict[str, Any],
@@ -1900,6 +2368,8 @@ def _collect_meta_carry_4h_panel(
     dict[str, float],
     dict[str, float],
     dict[str, float],
+    dict[str, int],
+    dict[str, float],
 ]:
     """收集 4h 闭盘 K 线面板并附加实时资金费率/持仓量，支持离线 fake adapter 确定性运行。"""
     bars_map_4h: dict[str, list[dict[str, Any]]] = {}
@@ -1907,8 +2377,15 @@ def _collect_meta_carry_4h_panel(
     atr_pcts: dict[str, float] = {}
     funding_rates_pct: dict[str, float] = {}
     min_notionals: dict[str, float] = {}
+    intervals: dict[str, int] = {}
+    current: dict[str, float] = {}
 
     accepts_closed_only = _callable_accepts_kwarg(getattr(ex, "klines", None), "closed_only")
+    venue = str(getattr(getattr(ex, "profile", None), "venue_id", "")).lower()
+    origins = {f"{venue}_perp_rich"} if venue else set()
+    if venue == "binance":
+        origins.add("binance_fapi_rich")
+    history_limit = 361 if venue == "binance" else 180
     default_min_not = float(getattr(getattr(ex, "profile", None), "default_min_notional_usd", 5.0) or 5.0)
 
     wh_loader = None
@@ -1920,6 +2397,8 @@ def _collect_meta_carry_4h_panel(
         except Exception:  # noqa: BLE001
             wh_loader = None
 
+    now_ms = ref_now.timestamp() * 1000
+
     for raw_sym in symbols:
         sym = str(raw_sym or "").strip().upper()
         if not sym:
@@ -1930,28 +2409,29 @@ def _collect_meta_carry_4h_panel(
         raw_klines: Sequence[Any] = ()
         try:
             if accepts_closed_only:
-                raw_klines = ex.klines(sym, interval="4h", limit=180, closed_only=True) or ()
+                raw_klines = ex.klines(sym, interval="4h", limit=history_limit, closed_only=True) or ()
             else:
-                raw_klines = ex.klines(sym, interval="4h", limit=180) or ()
+                raw_klines = ex.klines(sym, interval="4h", limit=history_limit) or ()
         except Exception:  # noqa: BLE001
             raw_klines = ()
 
         ex_bars_by_ts: dict[int, dict[str, Any]] = {}
         for item in raw_klines:
             norm = _coerce_4h_bar_dict(item)
-            if norm is not None:
+            if norm is not None and norm["t"] + 14_400 <= ref_now.timestamp():
                 ex_bars_by_ts[int(norm["t"])] = norm
 
         merged_by_ts: dict[int, dict[str, Any]] = {}
         if wh_loader is not None:
             try:
-                wh_rows = wh_loader("crypto", sym, interval="4h", limit=360) or []
+                wh_rows = wh_loader("crypto", sym, interval="4h", limit=360, as_of_ts=int(ref_now.timestamp())) or []
             except Exception:  # noqa: BLE001
                 wh_rows = []
             max_ex_ts = max(ex_bars_by_ts.keys()) if ex_bars_by_ts else None
             for wbar in wh_rows:
                 norm_w = _coerce_4h_bar_dict(wbar)
-                if norm_w is None:
+                if (norm_w is None or norm_w.get("source") not in origins
+                        or norm_w["t"] + 14_400 > ref_now.timestamp()):
                     continue
                 if max_ex_ts is not None and int(norm_w["t"]) > max_ex_ts:
                     continue
@@ -1967,66 +2447,42 @@ def _collect_meta_carry_4h_panel(
                 merged_by_ts[ts_k] = dict(ex_b)
 
         ordered_bars = [merged_by_ts[t_k] for t_k in sorted(merged_by_ts.keys())][-360:]
-        if not ordered_bars:
-            continue
+        latest = ordered_bars[-1] if ordered_bars and ex_bars_by_ts else None
+        safe_close = (latest and meta_carry_paper.tradable(latest)
+                      and latest["t"] + 14_400 <= ref_now.timestamp() < latest["t"] + 28_800)
 
-        prem = (prem_cache or {}).get(sym) if isinstance(prem_cache, dict) else None
-        prem = prem if isinstance(prem, dict) else {}
-        tik = (tik_cache or {}).get(sym) if isinstance(tik_cache, dict) else None
-        tik = tik if isinstance(tik, dict) else {}
+        prem, mark_px, stamp = _observed_4h_mark(
+            sym, now_ms, received_at, mark_after_ms, prem_cache, tik_cache, ws_ticks,
+        )
         meta = (meta_cache or {}).get(sym) if isinstance(meta_cache, dict) else None
         meta = meta if isinstance(meta, dict) else {}
-
-        wt = ws_ticks.get(sym)
-        fresh_wt = wt if (isinstance(wt, dict) and is_tick_fresh(wt, max_age_ms=15_000)) else None
-
-        mark_px = 0.0
-        for cand_px in (
-            fresh_wt.get("mark_price") if fresh_wt else None,
-            prem.get("mark_price"),
-            tik.get("last_price"),
-            ordered_bars[-1]["c"],
-        ):
-            try:
-                fv = float(cand_px or 0.0)
-                if math.isfinite(fv) and fv > 0.0:
-                    mark_px = fv
-                    break
-            except (TypeError, ValueError):
-                continue
-        if mark_px <= 0.0:
+        if mark_px > 0.0:
+            current[sym] = stamp
+        elif safe_close:
+            mark_px = latest["c"]
+        else:
             continue
 
-        fr_pct = 0.0
-        has_prem_fr = False
-        if prem.get("last_funding_pct") is not None:
+        marks[sym] = mark_px
+        # 区分缺报和明确的零费率。旧柱上的费率只属于历史，不能拿来给当前持仓结算。
+        interval = prem.get("funding_interval_sec")
+        if type(interval) is int and interval in (3600, 7200, 14400, 28800):
+            intervals[sym] = interval
+        raw = prem.get("observed_funding_pct", prem.get("last_funding_pct", prem.get("funding_rate")))
+        if raw is not None and not isinstance(raw, bool):
             try:
-                fv = float(prem["last_funding_pct"])
-                if math.isfinite(fv):
-                    fr_pct = fv
-                    has_prem_fr = True
-            except (TypeError, ValueError):
+                rate = float(raw)
+                if "observed_funding_pct" not in prem and "last_funding_pct" not in prem:
+                    rate *= 100.0
+                if math.isfinite(rate):
+                    funding_rates_pct[sym] = rate
+            except (TypeError, ValueError, OverflowError):
                 pass
-        elif prem.get("funding_rate") is not None:
-            try:
-                fv = float(prem["funding_rate"])
-                if math.isfinite(fv):
-                    fr_pct = fv * 100.0
-                    has_prem_fr = True
-            except (TypeError, ValueError):
-                pass
-        elif ordered_bars[-1].get("funding_rate") is not None:
-            try:
-                fv = float(ordered_bars[-1]["funding_rate"])
-                if math.isfinite(fv):
-                    fr_pct = fv * 100.0
-            except (TypeError, ValueError):
-                pass
-
-        # 将实时资金费率与持仓量信息因果附加到末根闭盘 bar（不伪造缺失 OI）
-        last_bar = dict(ordered_bars[-1])
-        if has_prem_fr or "funding_rate" not in last_bar:
-            last_bar["funding_rate"] = float(fr_pct) / 100.0
+        if not latest:
+            continue
+        last_bar = dict(latest)
+        if sym in funding_rates_pct:
+            last_bar["funding_rate"] = funding_rates_pct[sym] / 100.0
 
         oi_usd_val: float | None = None
         oi_val: float | None = None
@@ -2053,6 +2509,8 @@ def _collect_meta_carry_4h_panel(
             if hasattr(ex, "open_interest_change"):
                 try:
                     oi_snap = ex.open_interest_change(sym, period="4h", limit=4) or {}
+                    # 此次查询发生在决策时刻之后，必须有独立的行情时点。
+                    oi_snap = _visible_at(oi_snap, 0, now_ms, received_at) if "observed_at_ms" in oi_snap else {}
                     if isinstance(oi_snap, dict):
                         for k_oi_usd in ("oi_usd", "open_interest_usd"):
                             if oi_snap.get(k_oi_usd) is not None:
@@ -2078,20 +2536,78 @@ def _collect_meta_carry_4h_panel(
 
         ordered_bars[-1] = last_bar
         bars_map_4h[sym] = ordered_bars
-        marks[sym] = mark_px
-        atr_pcts[sym] = _calc_4h_atr_pct(ordered_bars, period=14)
-        funding_rates_pct[sym] = round(fr_pct, 5)
+        atr_pcts[sym] = _calc_4h_atr_pct([
+            row for row in ordered_bars
+            if meta_carry_paper.tradable(row)
+        ], period=14)
         try:
             mn = float(meta.get("min_notional") or default_min_not)
             min_notionals[sym] = max(5.0, mn) if math.isfinite(mn) else max(5.0, default_min_not)
         except (TypeError, ValueError):
             min_notionals[sym] = max(5.0, default_min_not)
 
-    return bars_map_4h, marks, atr_pcts, funding_rates_pct, min_notionals
+    return bars_map_4h, marks, atr_pcts, funding_rates_pct, min_notionals, intervals, current
+
+
+def _pause_paper_lock(lock: ExitStack, path: Path) -> Callable[[], bool]:
+    """让出模拟账本给快通道。取数后重新加锁，旧结果不得覆盖新记录。"""
+    def snapshot() -> bytes | None:
+        return path.read_bytes() if path.is_file() else None
+
+    original = snapshot()
+    lock.close()
+
+    def resume() -> bool:
+        lock.enter_context(alpha_x_state_lock(path))
+        return snapshot() == original
+
+    return resume
+
+
+def _complete_4h_range(rows: list[dict[str, Any]]) -> bool:
+    # 十四段真实波幅还要前一根收盘价。不得跨缺口或把停牌当低波动。
+    return len(rows) >= 15 and all(
+        row["t"] == rows[-1]["t"] - i * 14_400 and meta_carry_paper.tradable(row)
+        and not row.get("_incomplete_range") and row["h"] > row["l"] > 0
+        for i, row in enumerate(reversed(rows[-15:]))
+    )
+
+
+def _paper_entry_limit(
+    fsm: ConvexityExecutionFSM, waiting: dict, entry: float, stop: float, max_risk_pct: float,
+) -> float:
+    """按决策前总名义、单笔与组合止损余量定容。跳空可能越过止损线。"""
+    state = fsm.state
+    equity = float(state["equity_usd"])
+    daily_floor = state["meta_carry_day"]["peak"] * (1 - MAX_DAILY_DRAWDOWN_PCT / 100)
+    peak = max(state["initial_capital_usd"], state["peak_equity_usd"])
+    floor = max(daily_floor, peak * (1 - fsm.max_dd_stop_pct / 100))
+    room, risk = equity, equity - floor
+    for pos in state["positions"].values():
+        qty, opened, mark, exit_px = (pos.get(k) for k in ("quantity", "entry_price", "mark_price", "server_stop_price"))
+        if not all(type(v) in (float, int) and math.isfinite(v) and v > 0 for v in (qty, opened, mark, exit_px)):
+            return 0.0
+        # 开仓费和浮盈亏已在权益中，只预留余仓从当前标记到保护价的损失和退出费。
+        room -= qty * max(opened, mark)
+        risk -= qty * (abs(mark - exit_px) + exit_px * TAKER_FEE_RATE)
+    for order in waiting.values():
+        signal = order["signal"]
+        price, exit_px = signal["maker_limit_price"], signal["stop_price"]
+        room -= order["budget"]
+        risk -= order["budget"] * (MAKER_FEE_RATE + (abs(price - exit_px) + exit_px * TAKER_FEE_RATE) / price)
+    fee = MAKER_FEE_RATE if fsm.maker_only_entry else TAKER_FEE_RATE
+    unit_loss = abs(entry - stop) + entry * fee + stop * TAKER_FEE_RATE
+    budget = min(equity * max_risk_pct / 100, risk)
+    return max(0.0, min(room, budget / unit_loss * entry))
 
 
 def _run_meta_carry_4h_cycle_locked(
     *,
+    entry_authorized: Callable[[dict], bool],
+    relock: Callable[[], bool] | None = None,
+    paper_lock: ExitStack | None = None,
+    received_at: datetime,
+    fixed_time: bool = True,
     fsm: ConvexityExecutionFSM,
     rt_cfg: Any,
     vid: str,
@@ -2124,6 +2640,11 @@ def _run_meta_carry_4h_cycle_locked(
     ax_p: dict[str, Any],
 ) -> dict[str, Any]:
     """执行 crypto_strategy_mode='meta_carry_4h' 的 4h 同源多空 Carry+Trend 纸面/受控周期。"""
+    error = None if live_requested else meta_carry_paper.scope_error(fsm.state, vid, ref_now)
+    if error or (not live_requested and fsm._stale_tick(ref_now)):
+        return {"ok": False, "error": error or "STALE_PAPER_CYCLE", "state": fsm.state, "opened": [],
+                "step_events": [], "live_executions": [], "live_errors": [],
+                "attribution": build_attribution_report(fsm.state)}
     # 跨市场正交池隔离：未显式传 symbols 时严格排除美股永续（tradfi_set），仅使用纯加密永续宽池，
     # 防止加密右侧买入 SPY/QQQ/NVDA 等美股永续破坏与美股左侧模拟盘的零相关性（rho ~ 0.01）。
     tradfi_upper = {str(s).strip().upper() for s in (tradfi_set or set()) if str(s).strip()}
@@ -2141,7 +2662,7 @@ def _run_meta_carry_4h_cycle_locked(
     else:
         for s_raw in target_syms:
             s_up = str(s_raw).strip().upper()
-            if s_up and s_up not in tradfi_upper and s_up not in signal_syms:
+            if s_up and s_up not in tradfi_upper and s_up not in signal_syms and (not meta_cache or s_up in meta_cache):
                 signal_syms.append(s_up)
         for u_sym in list(getattr(rt_cfg, "crypto_universe", ()) or ()) + list(_CRYPTO_BROAD):
             u_up = str(u_sym).strip().upper()
@@ -2161,8 +2682,36 @@ def _run_meta_carry_4h_cycle_locked(
         if h_up and h_up not in panel_syms:
             panel_syms.append(h_up)
 
-    bars_map_4h, marks, atr_pcts, funding_rates_pct, min_notionals = _collect_meta_carry_4h_panel(
+    step_events: list[dict[str, Any]] = []
+    conflict = {"ok": False, "error": "PAPER_STATE_CHANGED", "state": {}, "opened": [],
+                "step_events": step_events, "live_executions": [], "live_errors": []}
+    if paper_lock is not None and fsm.state.get("positions"):
+        # 当前报价已穿越保护价时，先用原状态机退出，不能等历史查询结束再处理。
+        floors = meta_carry_paper.price_floor(fsm.state, ref_now)
+        exits, stamps, periods = {}, {}, {}
+        for sym, pos in fsm.state["positions"].items():
+            if vid == "binance" and isinstance(ws_ticks.get(sym), dict):
+                ws_ticks[sym] = _first_exit_tick(ws_ticks[sym], pos, floors[sym], int(ref_now.timestamp() * 1000))
+            prem, px, stamp = _observed_4h_mark(
+                sym, ref_now.timestamp() * 1000, received_at, floors, prem_cache, tik_cache, ws_ticks,
+            )
+            if px and meta_carry_paper.exit_crossed(pos, px):
+                exits[sym], stamps[sym] = px, stamp
+                if prem.get("funding_interval_sec") in (3600, 7200, 14400, 28800):
+                    periods[sym] = prem["funding_interval_sec"]
+        if exits:
+            if relock is None or not relock():
+                return conflict
+            step_events.extend(fsm.update_positions(
+                exits, mark_times_ms=stamps, funding_intervals_sec=periods, now=ref_now,
+            ))
+            relock = _pause_paper_lock(paper_lock, fsm.state_path)
+
+    bars_map_4h, marks, atr_pcts, funding_rates_pct, min_notionals, intervals, current = _collect_meta_carry_4h_panel(
         ex,
+        ref_now=ref_now,
+        received_at=received_at,
+        mark_after_ms={} if live_requested else meta_carry_paper.price_floor(fsm.state, ref_now),
         symbols=panel_syms,
         meta_cache=meta_cache,
         prem_cache=prem_cache,
@@ -2170,10 +2719,16 @@ def _run_meta_carry_4h_cycle_locked(
         ws_ticks=ws_ticks,
         use_warehouse_backfill=(adapter is None),
     )
+    # 历史收盘只供求权。它可能早于开仓，不能据此止损、扣资金费或换仓。
+    marks = {symbol: marks[symbol] for symbol in current}
     signal_sym_set = set(signal_syms)
     signal_bars_map_4h = {k: v for k, v in bars_map_4h.items() if k in signal_sym_set}
 
-    step_events: list[dict[str, Any]] = []
+    if relock is not None:
+        if not relock():
+            return conflict
+        kill_active = kill_active or eff_kill_path.exists()
+
     pending_at_start = fsm.state.setdefault("pending_live_intents", {})
     if live_armed:
         for p_sym in list(pending_at_start.keys()):
@@ -2203,7 +2758,11 @@ def _run_meta_carry_4h_cycle_locked(
         pre_positions_snap = copy.deepcopy(fsm.state.get("positions") or {})
         pre_cooldowns_snap = dict(fsm.state.get("symbol_stop_cooldowns") or {})
 
-    update_events = fsm.update_positions(marks, atr_pcts, funding_rates_pct=funding_rates_pct, now=ref_now)
+    settlement = getattr(ex, "funding_settlement", None) if not live_requested and vid == "binance" else None
+    update_events = fsm.update_positions(
+        marks, atr_pcts, funding_rates_pct=funding_rates_pct, funding_intervals_sec=intervals,
+        funding_settlement=settlement, mark_times_ms=current, now=ref_now,
+    )
     step_events.extend(update_events)
     if kill_cancel_incomplete and isinstance(kill_cancel_res, dict):
         step_events.append({
@@ -2216,7 +2775,7 @@ def _run_meta_carry_4h_cycle_locked(
     fsm.state["last_atr_pcts"] = {k: round(v, 4) for k, v in atr_pcts.items()}
 
     recovered_sync_failed_syms: set[str] = set()
-    if live_armed and update_events:
+    if live_armed:
         errs_before = len(live_errors)
         execs_before = len(live_executions)
         sync_ok = sync_live_fsm_events(
@@ -2230,6 +2789,7 @@ def _run_meta_carry_4h_cycle_locked(
             pre_positions=pre_positions_snap,
             venue_id=vid,
         )
+        _check_active_stops(ex, fsm, live_errors)
         if (not sync_ok) or (len(live_errors) > errs_before):
             rec_syms = _recover_failed_live_sync_positions(
                 fsm,
@@ -2242,7 +2802,20 @@ def _run_meta_carry_4h_cycle_locked(
                 ref_ts=ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
             )
             recovered_sync_failed_syms.update(s.upper() for s in rec_syms)
-        live_armed = sync_ok
+        live_armed = sync_ok and not fsm.state.get("pending_live_intents") and len(live_errors) == errs_before
+
+    # 保护性退出已由状态机落账。此后读取历史费率，账目冲突只放弃本轮调仓。
+    history_ok = True
+    history = getattr(ex, "settled_funding_4h", None) if vid == "binance" and not live_requested else None
+    if history is not None:
+        resume = _pause_paper_lock(paper_lock, fsm.state_path) if paper_lock is not None else None
+        try:
+            history_ok = meta_carry_paper.apply_settlements(history, signal_bars_map_4h, intervals, ref_now)
+        except Exception:
+            history_ok = False
+        if resume is not None and not resume():
+            return conflict
+        kill_active = kill_active or eff_kill_path.exists()
 
     # 函数内 lazy import 同源 4h Meta-Carry 权重求解器（严格 0 架构倒流）
     mc_res: dict[str, Any]
@@ -2251,15 +2824,18 @@ def _run_meta_carry_4h_cycle_locked(
             compute_live_crypto_meta_carry_weights,
         )
 
-        raw_mc = compute_live_crypto_meta_carry_weights(
-            signal_bars_map_4h,
-            interval="4h",
-            rebalance_bars=4,
-            vol_target_ann=0.15,
-            max_gross=1.0,
-            gp_alpha=0.35,
-            use_meta_sizer=True,
-        )
+        if not history_ok:
+            raw_mc = {"ok": False, "error": "funding_history_unavailable"}
+        else:
+            raw_mc = compute_live_crypto_meta_carry_weights(
+                signal_bars_map_4h,
+                interval="4h",
+                rebalance_bars=4,
+                vol_target_ann=0.15,
+                max_gross=1.0,
+                gp_alpha=0.35,
+                use_meta_sizer=True,
+            )
         mc_res = dict(raw_mc) if isinstance(raw_mc, dict) else {"ok": False, "error": "invalid_weights_response"}
     except Exception as mc_err:  # noqa: BLE001
         mc_res = {"ok": False, "error": f"{type(mc_err).__name__}: {mc_err}"}
@@ -2274,20 +2850,33 @@ def _run_meta_carry_4h_cycle_locked(
         except (TypeError, ValueError):
             continue
 
-    weights_ok = bool(mc_res.get("ok")) and bool(target_weights)
-    mc_error = str(mc_res.get("error") or "") if not weights_ok else None
-    if not weights_ok and not mc_error:
-        mc_error = "empty_target_weights"
-
     as_of_ts_raw = mc_res.get("as_of_ts")
-    latest_bar_ts = 0
-    if as_of_ts_raw is not None:
-        try:
-            latest_bar_ts = int(as_of_ts_raw)
-        except (TypeError, ValueError):
-            latest_bar_ts = 0
-    if latest_bar_ts <= 0:
-        latest_bar_ts = max((int(b[-1]["t"]) for b in bars_map_4h.values() if b), default=0)
+    latest_bar_ts = max((int(b[-1]["t"]) for b in signal_bars_map_4h.values() if b), default=0)
+    # 缺失标的不能解释为清仓。所有信号必须属于本轮同一个已收盘时点。
+    weights_ok = (
+        mc_res.get("ok") is True and bool(target_weights)
+        and len(target_weights) == len(raw_tw) and target_weights.keys() <= signal_sym_set
+        and all(type(value) in (int, float) for value in raw_tw.values())
+        and type(as_of_ts_raw) is int and as_of_ts_raw == latest_bar_ts > 0
+        and latest_bar_ts == int(ref_now.timestamp()) // 14_400 * 14_400 - 14_400
+        and signal_bars_map_4h.keys() == signal_sym_set
+        and signal_sym_set <= current.keys()
+        and all(
+            rows and rows[-1]["t"] == latest_bar_ts and meta_carry_paper.tradable(rows[-1])
+            for rows in signal_bars_map_4h.values()
+        )
+    )
+    if weights_ok and not live_requested and not fixed_time:
+        # 拉取历史数据会耗时。慢轮次不消费本根调仓机会，也不按旧价换仓。
+        ready_ms = datetime.now(timezone.utc).timestamp() * 1000
+        if (int(ready_ms) // 14_400_000 != int(ref_now.timestamp()) // 14_400
+                or any(not 0 <= ready_ms - current[s] < 60_000 for s in signal_sym_set)):
+            weights_ok = False
+            mc_res["error"] = "signal_quote_expired"
+    mc_error = None
+    if not weights_ok:
+        mc_error = str(mc_res.get("error") or ("empty_target_weights" if not target_weights else "invalid_target_evidence"))
+        target_weights.clear()
 
     prev_mc_meta = fsm.state.get("meta_carry_meta") if isinstance(fsm.state.get("meta_carry_meta"), dict) else {}
     last_rebal_bar_ts = int(prev_mc_meta.get("last_rebalance_bar_ts") or 0)
@@ -2304,6 +2893,15 @@ def _run_meta_carry_4h_cycle_locked(
                 break
 
     same_bar_window = bool(last_rebal_bar_ts > 0 and latest_bar_ts > 0 and latest_bar_ts <= last_rebal_bar_ts)
+    previous_decision = None
+    if same_bar_window and prev_mc_meta.get("last_rebalance_utc"):
+        try:
+            previous = datetime.fromisoformat(prev_mc_meta["last_rebalance_utc"])
+            if previous.tzinfo and previous <= ref_now:
+                previous_decision = previous
+        except (TypeError, ValueError):
+            pass
+        has_direction_flip &= previous_decision is not None and previous_decision < ref_now
     should_rebalance = bool(weights_ok and ((not same_bar_window) or has_direction_flip))
     rebalance_skipped_same_bar = bool(weights_ok and same_bar_window and not has_direction_flip)
 
@@ -2316,35 +2914,63 @@ def _run_meta_carry_4h_cycle_locked(
     guard_rejected_count = 0
 
     allow_new_opens = (not kill_active) and ((not live_requested) or live_armed)
+    paper_maker = not live_requested and vid == "binance" and fsm.maker_only_entry
+    paper_perp = (
+        vid == "binance" and not live_requested and not live_armed and fsm._meta_paper()
+        and rt_cfg.execution_mode == "paper" and not rt_cfg.dry_run_orders
+        and rt_cfg.crypto_exec_mode == "usdm_futures"
+    )
+    if paper_perp and leverage_override is None and eff_lev_mode == rt_cfg.crypto_leverage_mode == "fixed":
+        leverage_override = int(rt_cfg.futures_leverage)
+    paper_auto = paper_perp and eff_lev_mode == rt_cfg.crypto_leverage_mode == "auto" and leverage_override is None
+    expand = paper_auto and (prof in {"micro_challenge", "aggressive"} or rt_cfg.futures_allow_high_leverage_sandbox)
+    auto_cap = min(18, _auto_leverage_cap(prof, rt_cfg.futures_allow_high_leverage_sandbox)) if paper_auto else None
+    waiting = fsm.state.pop("meta_carry_pending", {}) if not live_requested else {}
+    order_scope = meta_carry_paper.order_scope(fsm.state, vid) if paper_maker else {}
+    if (not paper_maker or not weights_ok or not allow_new_opens or should_rebalance
+            or not isinstance(waiting, dict) or not fsm._meta_paper() or fsm.state.get("venue") != vid):
+        waiting = {}
+    if paper_maker:
+        fsm.state["meta_carry_pending"] = waiting
     cfg_max_tf_slots = int(ax_p.get("max_tradfi_slots", 1))
     eff_max_tradfi_slots: int | None = (cfg_max_tf_slots if cfg_max_tf_slots > 0 else None) if eff_scope == "both" else None
 
     if weights_ok:
-        now_iso = ref_now.isoformat(timespec="seconds")
+        now_iso = ref_now.isoformat()
         # 1) 已有持仓若与目标方向相反或目标权重归零 (abs(w) < 0.015)，在允许调仓时安全平仓（不破坏保护单安全规则）
         if should_rebalance and allow_new_opens:
             for sym_held, pos_held in list((fsm.state.get("positions") or {}).items()):
                 if not isinstance(pos_held, dict) or pos_held.get("pending_reconcile"):
                     continue
                 sym_up = str(sym_held).strip().upper()
+                if sym_up not in signal_sym_set:
+                    continue
                 cur_side = str(pos_held.get("side") or "").upper()
                 tw = float(target_weights.get(sym_up, 0.0) or 0.0)
                 is_opposite = (cur_side == "LONG" and tw < 0.0) or (cur_side == "SHORT" and tw > 0.0)
                 is_zeroed = abs(tw) < 0.015
                 if not (is_opposite or is_zeroed):
                     continue
-                mark_px = float(marks.get(sym_up) or pos_held.get("mark_price") or 0.0)
+                mark_px = float(marks.get(sym_up) or 0.0)
                 if mark_px <= 0.0:
                     continue
                 close_reason = "META_CARRY_DIRECTION_FLIP" if is_opposite else "META_CARRY_ZERO_TARGET"
                 if live_armed:
                     try:
                         flat_ack = ex.flatten_position(sym_up)
+                        _verify_exit_ack(flat_ack, sym_up)
                         live_executions.append(
                             {"action": "META_CARRY_FLATTEN", "symbol": sym_up, "reason": close_reason, "ack": flat_ack}
                         )
                     except Exception as fl_err:  # noqa: BLE001
                         live_errors.append(f"meta_carry flatten {sym_up}: {type(fl_err).__name__}: {fl_err}")
+                        pos_held.update(pending_reconcile=True, unprotected_warning=True)
+                        fsm.state.setdefault("pending_live_intents", {}).setdefault(sym_up, {
+                            "intent_type": "EXIT_SYNC_FAILED", "symbol": sym_up, "status": "PENDING_RECONCILE",
+                            "client_order_id": pos_held.get("client_order_id", ""), "created_utc": now_iso,
+                        })
+                        fsm.save()
+                        allow_new_opens = False
                         continue
                 closed_ev = fsm._close_full(
                     sym_up,
@@ -2371,14 +2997,25 @@ def _run_meta_carry_4h_cycle_locked(
             ((s, w) for s, w in target_weights.items() if abs(w) >= 0.02 and float(marks.get(s) or 0.0) > 0.0),
             key=lambda kv: (-abs(kv[1]), kv[0]),
         )
+        auto_symbols = target_weights.keys() - tradfi_upper - TRADFI_PERP_SYMBOLS if paper_auto else set()
+        gross = sum(abs(w) for w in target_weights.values())
+        adaptive: set[str] = set()
         mc_candidates: list[tuple[AlphaXSignal, float, float]] = []
         for sym_t, w_t in ranked_targets:
             mark_px = float(marks[sym_t])
             side_t = "LONG" if w_t > 0.0 else "SHORT"
             conviction = round(min(92.0, max(60.0, 60.0 + min(abs(w_t), 0.40) / 0.40 * 32.0)), 1)
             rec_lev = 3 if abs(w_t) >= 0.20 else 2
-            atr_frac = max(0.012, min(0.045, float(atr_pcts.get(sym_t, 2.0)) / 100.0))
+            atr = float(atr_pcts.get(sym_t, 2.0)) / 100.0
+            atr_frac = max(0.012, min(0.045, atr))
             stop_dist = max(0.015, min(0.050, atr_frac * 2.0))
+            if (auto_cap is not None and sym_t in auto_symbols and sym_t in funding_rates_pct and sym_t in intervals
+                    and _complete_4h_range(signal_bars_map_4h[sym_t])):
+                # 止损封顶后，真实波幅继续扩大仍须降档。
+                width = max(stop_dist, 2 * atr)
+                steps = int(min(abs(w_t), 0.40) / width)
+                rec_lev = min(2 + steps, auto_cap)
+                adaptive.add(sym_t)
             expected_rr = 2.5
             maker_off = 0.0002
             if side_t == "LONG":
@@ -2417,8 +3054,35 @@ def _run_meta_carry_4h_cycle_locked(
             })
             mc_candidates.append((sig, float(w_t), float(min_notionals.get(sym_t, 5.0))))
 
-        # 3) 100% 经过 FuturesRiskGuard.evaluate_entry + ConvexityExecutionFSM + STOP_MARKET + KILL_SWITCH 执行开仓
-        if should_rebalance and allow_new_opens:
+        # 模拟挂单成交时沿用下单时的价格和预算，再按当前账户复核风险。
+        blocked = set() if live_requested else meta_carry_paper.exited_this_bar(
+            fsm.state.get("closed_trades", []), ref_now,
+        )
+        if paper_maker and (should_rebalance or waiting):
+            # 必须在任何成交清理到期记录前，按原决策时刻核对整批挂单。
+            decided = ref_now if should_rebalance else previous_decision
+            legacy_wait = 0 if should_rebalance else fsm.stop_cooldown_seconds
+            to_check = (sig.symbol for sig, _, _ in mc_candidates) if should_rebalance else waiting
+            for sym in to_check:
+                if not meta_carry_paper.stop_wait_over(fsm.state, sym, decided, legacy_wait, waiting.get(sym)):
+                    blocked.add(sym)
+                    guard_rejects.append(f"{sym} 止损等待未结束或挂单时间无法核实")
+        if not live_requested and (fsm.state.get("closed_funding_pending")
+                                   or any(p.get("pending_funding") for p in fsm.state["positions"].values())):
+            # 保护性退出照常执行，未结金额可能改变可用资金及回撤。
+            waiting.clear()
+            allow_new_opens = False
+            guard_rejects.append("资金费待核，暂停新开仓")
+        for sym in list(waiting):
+            old = waiting[sym]
+            if (not meta_carry_paper.valid_ticket(old, order_scope, sym, ref_now)
+                    or previous_decision is None
+                    or int(previous_decision.timestamp()) // 14_400 != old["seen_ms"] // 14_400_000
+                    or int(previous_decision.timestamp() * 1000) > old["seen_ms"]
+                    or sym in blocked or sym in fsm.state.get("positions", {})
+                    or abs(target_weights.get(sym, 0)) < .02 or old["weight"] * target_weights[sym] <= 0):
+                del waiting[sym]
+        if (should_rebalance or waiting) and allow_new_opens:
             raw_eq_risk = fsm.state.get("equity_usd")
             cur_eq_for_risk = max(0.0, float(raw_eq_risk)) if raw_eq_risk is not None else float(cap or 10_000.0)
             if effective_live_cap is not None:
@@ -2428,6 +3092,9 @@ def _run_meta_carry_4h_cycle_locked(
             else:
                 max_risk = min(2.5, max(0.5, float(rt_cfg.futures_max_risk_per_trade_pct or 1.5)))
 
+            if paper_perp:
+                max_risk = min(max_risk, float(rt_cfg.futures_max_risk_per_trade_pct))
+            filled_marks: dict[str, float] = {}
             for sig, w_t, min_not in mc_candidates:
                 if kill_active or eff_kill_path.exists() or (live_requested and not live_armed):
                     if eff_kill_path.exists():
@@ -2437,13 +3104,36 @@ def _run_meta_carry_4h_cycle_locked(
                     continue
                 if sig.symbol in (fsm.state.get("positions") or {}):
                     continue
+                if sig.symbol in blocked:
+                    continue
+                current_lev = sig.recommended_leverage
+                ticket = None
+                if paper_maker and not should_rebalance:
+                    ticket = waiting.get(sig.symbol)
+                    if not ticket or not meta_carry_paper.crossed(ticket, tik_cache.get(sig.symbol, {}), ref_now):
+                        continue
+                    del waiting[sig.symbol]
+                    sig = AlphaXSignal(**ticket["signal"])
+                    w_t = ticket["weight"]
+                    if current[sig.symbol] < ticket["seen_ms"]:
+                        # 标记价早于成交，改用本次合约实际越价记录，禁止用成交前的价格止损。
+                        marks[sig.symbol] = tik_cache[sig.symbol]["last_price"]
+                        current[sig.symbol] = ticket["seen_ms"]
 
                 is_tf_sym = str(sig.symbol).upper() in tradfi_set
                 asset_cls = "TRADFI_PERP" if is_tf_sym else "CRYPTO_PERP"
                 if leverage_override is not None:
                     eff_req_lev = int(leverage_override)
+                elif sig.symbol in auto_symbols:
+                    eff_req_lev = min(current_lev, sig.recommended_leverage)
                 else:
                     eff_req_lev = min(3, max(1, int(sig.recommended_leverage)))
+                if ticket and (paper_perp or "approved_leverage" in ticket):
+                    # 旧挂单可能只保存了建议倍数，没有保留用户按一倍挂出的事实。
+                    approved = ticket.get("approved_leverage", 1)
+                    if type(approved) is not int or not 1 <= approved <= HARD_MAX_LEVERAGE:
+                        continue
+                    eff_req_lev = min(eff_req_lev, approved)
 
                 pending_intents = fsm.state.setdefault("pending_live_intents", {})
                 if live_armed and sig.symbol in pending_intents:
@@ -2485,6 +3175,11 @@ def _run_meta_carry_4h_cycle_locked(
                     )
                     cur_eq = min(cur_eq, float(effective_live_cap))
                     cur_avail = min(cur_avail, max(0.0, float(effective_live_cap) - other_used))
+                if not live_requested and fsm._meta_paper():
+                    if raw_dd_frac * 100 >= fsm.max_dd_stop_pct:
+                        guard_rejects.append(f"{sig.symbol} 达到账户总回撤上限，停止新开仓")
+                        continue
+                    raw_dd_frac = fsm.state["meta_carry_day"]["max_loss"]
                 guard_daily_pnl_usd = -cur_eq * raw_dd_frac
                 guard_entry_px = float(sig.maker_limit_price if fsm.maker_only_entry else sig.entry_price)
 
@@ -2522,13 +3217,49 @@ def _run_meta_carry_4h_cycle_locked(
 
                 capped_lev = min(int(eff_req_lev), int(guard_chk.effective_leverage), HARD_MAX_LEVERAGE)
                 desired_notional = cur_eq * abs(float(w_t))
+                if paper_perp:
+                    weight = min(abs(w_t), abs(target_weights[sig.symbol]))
+                    scale = min(capped_lev, 1.0 / gross) if expand and sig.symbol in adaptive else 1.0
+                    room = _paper_entry_limit(fsm, waiting, guard_entry_px, sig.stop_price, max_risk)
+                    sizing_equity = cur_eq_for_risk if ticket else cur_eq
+                    desired_notional = min(room, sizing_equity * (weight * scale))
                 bounded_notional = min(desired_notional, float(guard_chk.notional_usd))
+                if ticket:
+                    bounded_notional = min(bounded_notional, ticket["budget"])
+                if paper_perp:
+                    # 状态机按六位数量四舍五入，这里先向下取整，避免穿过核准金额。
+                    units = min(guard_chk.quantity, bounded_notional / guard_entry_px)
+                    bounded_notional = math.floor(units * 1e6) / 1e6 * guard_entry_px
+                    if bounded_notional < max(5.0, min_not):
+                        guard_rejects.append(f"{sig.symbol} 风险预算内的名义金额不足最低下单额")
+                        continue
+                if bounded_notional <= 0:
+                    continue
+                if paper_maker and should_rebalance:
+                    slots = 2 if cur_eq < 200 else 6
+                    if len(fsm.state["positions"]) + len(waiting) >= slots:
+                        break
+                    posted_at = ref_now if fixed_time else datetime.now(timezone.utc)
+                    if posted_at < ref_now or int(posted_at.timestamp()) // 14_400 != int(ref_now.timestamp()) // 14_400:
+                        guard_rejects.append("行情计算跨越决策时间，挂单作废")
+                        break
+                    draft = meta_carry_paper.post(
+                        sig, tik_cache.get(sig.symbol, {}), posted_at, w_t, bounded_notional,
+                    )
+                    if draft:
+                        draft["paper_scope"] = order_scope
+                        draft["approved_leverage"] = capped_lev
+                        draft["stop_until"] = fsm.state.get("symbol_stop_cooldowns", {}).get(sig.symbol, 0)
+                        waiting[sig.symbol] = draft
+                    continue
                 res = fsm.try_open_from_signal(
                     sig,
                     leverage_override=capped_lev,
                     max_risk_pct=max_risk,
                     min_notional_usd=min_not,
-                    target_notional_usd=bounded_notional if bounded_notional > 0.0 else None,
+                    target_notional_usd=bounded_notional,
+                    funding_interval_sec=intervals.get(sig.symbol, 28_800),
+                    mark_price=(guard_entry_px if ticket and paper_perp else marks[sig.symbol]) if not live_requested else None,
                     allow_high_leverage_sandbox=bool(rt_cfg.futures_allow_high_leverage_sandbox),
                     asset_class=asset_cls,
                     max_tradfi_slots=eff_max_tradfi_slots,
@@ -2579,10 +3310,15 @@ def _run_meta_carry_4h_cycle_locked(
 
                 pos["asset_class"] = asset_cls
                 pos["strategy_mode"] = "meta_carry_4h"
+                if not live_requested and sig.symbol not in intervals:
+                    pos["funding_incomplete"] = True
                 pos["target_weight"] = round(float(w_t), 6)
                 pos["guard_effective_leverage"] = int(guard_chk.effective_leverage)
                 pos["guard_approved"] = True
-                pos["leverage_mode"] = "fixed" if leverage_override is not None else "meta_carry_capped"
+                if sig.symbol in adaptive:
+                    pos["leverage_mode"] = "auto"
+                else:
+                    pos["leverage_mode"] = "fixed" if leverage_override is not None else "meta_carry_capped"
 
                 if live_armed:
                     if eff_kill_path.exists():
@@ -2624,11 +3360,7 @@ def _run_meta_carry_4h_cycle_locked(
                         live_errors.append(f"open {sig.symbol}: 下单前复查 KILL_SWITCH 已激活，已阻断发单")
                         continue
                     try:
-                        base_acct = ex.account_summary()
-                        base_st = str(base_acct.get("status") or "ready").lower() if isinstance(base_acct, dict) else "invalid"
-                        if not isinstance(base_acct, dict) or base_st not in {"ready", "ok"}:
-                            raise RuntimeError(f"account_summary status={base_st}")
-                        base_sides = _crypto_position_sides(base_acct, str(pos["symbol"]))
+                        base_sides = _empty_entry_baseline(ex, str(pos["symbol"]), vid)
                     except Exception as base_err:  # noqa: BLE001
                         _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
                         live_errors.append(
@@ -2680,7 +3412,19 @@ def _run_meta_carry_4h_cycle_locked(
                         }
                         if _callable_accepts_kwarg(ex.place_maker_protected_entry, "client_order_id"):
                             place_kwargs["client_order_id"] = client_intent_id
+                        if _callable_accepts_kwarg(ex.place_maker_protected_entry, "pre_submit_check"):
+                            place_kwargs["pre_submit_check"] = lambda position=pos: entry_authorized(position) and not eff_kill_path.exists()
+                        if _callable_accepts_kwarg(ex.place_maker_protected_entry, "report_submission"):
+                            place_kwargs["report_submission"] = lambda terms, order=intent_rec: _save_entry_submission(fsm, order, terms)
+                        if not entry_authorized(pos):
+                            kill_active = eff_kill_path.exists()
+                            pending_intents.pop(str(pos["symbol"]).upper(), None)
+                            _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                            live_errors.append("开仓前合约实盘授权失效")
+                            live_armed = False
+                            continue
                         ord_ack = ex.place_maker_protected_entry(**place_kwargs)
+                        _bind_entry_stop(pos, ord_ack)
                         pending_intents.pop(str(pos["symbol"]).upper(), None)
                         pos.pop("pending_reconcile", None)
                         pos.pop("unprotected_warning", None)
@@ -2718,6 +3462,24 @@ def _run_meta_carry_4h_cycle_locked(
                         continue
 
                 opened.append(pos)
+                if ticket:
+                    # 越价时可能已经穿过止损。先成交再处理损失，不能事后跳过这笔模拟交易。
+                    pos["last_funding_slot"] = ticket["seen_ms"] // (1000 * pos["funding_interval_sec"])
+                    if paper_perp:
+                        # 同批越价全部入账后统一盯市，不能用首笔的跳空损失取消其余已穿价委托。
+                        filled_marks[sig.symbol] = marks[sig.symbol]
+                    else:
+                        step_events.extend(fsm.update_positions(
+                            {sig.symbol: marks[sig.symbol]}, atr_pcts, funding_rates_pct=funding_rates_pct,
+                            funding_intervals_sec=intervals, funding_settlement=settlement,
+                            mark_times_ms=current, now=ref_now,
+                        ))
+            if filled_marks:
+                step_events.extend(fsm.update_positions(
+                    filled_marks, atr_pcts, funding_rates_pct=funding_rates_pct,
+                    funding_intervals_sec=intervals, funding_settlement=settlement,
+                    mark_times_ms=current, now=ref_now,
+                ))
 
     if live_armed and bool(getattr(rt_cfg, "crypto_reconcile_enabled", False)):
         try:
@@ -2778,6 +3540,7 @@ def _run_meta_carry_4h_cycle_locked(
         "symbols_evaluated": int(mc_res.get("symbols_evaluated") or len(bars_map_4h)),
         "as_of_ts": int(latest_bar_ts) if latest_bar_ts > 0 else None,
         "rebalanced": rebalanced_this_cycle,
+        "pending_count": len(waiting),
         "rebalance_skipped_same_bar": rebalance_skipped_same_bar,
         "guard_checks_count": guard_checks_count,
         "guard_approved_count": guard_approved_count,
@@ -2785,10 +3548,16 @@ def _run_meta_carry_4h_cycle_locked(
         "error": mc_error,
     }
 
+    if paper_perp:
+        meta_carry_summary.update(
+            paper_policy="meta_carry_4h_v4",
+            auto_leverage_cap=auto_cap,
+            sizing_mode="risk_budget" if expand else "target_weight",
+        )
     fsm.state["engine"] = "meta_carry_4h_alphax"
     fsm.state["strategy_mode"] = "meta_carry_4h"
     fsm.state["cycles_run"] = int(fsm.state.get("cycles_run") or 0) + 1
-    fsm.state["execution_mode"] = "live" if live_armed else "paper"
+    fsm.state["execution_mode"] = "live" if live_requested else "paper"
     fsm.state["kill_switch"] = kill_active
     fsm.state["trade_scope"] = eff_scope
     fsm.state["leverage_mode"] = eff_lev_mode
@@ -2800,7 +3569,7 @@ def _run_meta_carry_4h_cycle_locked(
         "interval": "4h",
         "last_rebalance_bar_ts": int(recorded_rebal_ts),
         "last_rebalance_utc": (
-            ref_now.isoformat(timespec="seconds")
+            ref_now.isoformat()
             if rebalanced_this_cycle
             else str(prev_mc_meta.get("last_rebalance_utc") or "")
         ),
@@ -2832,6 +3601,9 @@ def _run_meta_carry_4h_cycle_locked(
 
 def _run_alpha_x_cycle_locked(
     *,
+    entry_authorized: Callable[[dict], bool],
+    paper_lock: ExitStack | None = None,
+    fixed_time: bool,
     rt_cfg: Any,
     ax_p: dict[str, Any],
     vid: str,
@@ -2878,10 +3650,18 @@ def _run_alpha_x_cycle_locked(
         stale_crypto_hours=float(ax_p["crypto_stale_hours"]),
     )
 
+    if not live_requested and not rt_cfg.dry_run_orders and rt_cfg.crypto_strategy_mode != "pure_math_cta":
+        fsm.bind_paper_scope(rt_cfg.crypto_strategy_mode)
+
+    relock = _pause_paper_lock(paper_lock, fsm.state_path) if paper_lock is not None else None
+
     # 批量一次拉取元数据与行情缓存减少 API 次数
     ex_info = ex.exchange_info()
     prem_cache = ex.premium_index()
     tik_cache = ex.ticker_24hr()
+    received_at = getattr(ex, "observed_at", None) or datetime.now(timezone.utc)
+    if not fixed_time:
+        ref_now = datetime.now(timezone.utc)
     meta_cache = ex_info.get("symbols") or {}
 
     eff_lev_mode = str(leverage_mode or getattr(rt_cfg, "crypto_leverage_mode", "auto") or "auto").strip().lower()
@@ -2921,6 +3701,8 @@ def _run_alpha_x_cycle_locked(
         try:
             feed = get_realtime_feed(vid, target_syms, auto_start=True)
             if feed is not None:
+                if vid == "binance" and paper_lock is not None:
+                    feed = _PaperExitQuotes(feed)
                 ws_ticks = feed.all_snapshots()
         except Exception:  # noqa: BLE001
             ws_ticks = {}
@@ -2944,6 +3726,11 @@ def _run_alpha_x_cycle_locked(
         }
     if crypto_strat_mode == "meta_carry_4h":
         return _run_meta_carry_4h_cycle_locked(
+            entry_authorized=entry_authorized,
+            relock=relock,
+            paper_lock=paper_lock,
+            received_at=received_at,
+            fixed_time=fixed_time,
             fsm=fsm,
             rt_cfg=rt_cfg,
             vid=vid,
@@ -2996,13 +3783,16 @@ def _run_alpha_x_cycle_locked(
             feat = fetch_symbol_features(
                 ex,
                 sym,
+                as_of=ref_now if fixed_time else None,
                 prem_cache=prem_cache,
                 tik_cache=tik_cache,
                 meta_cache=meta_cache,
             )
+            if not fixed_time:
+                ref_now = datetime.now(timezone.utc)
             # 仅当秒级 WebSocket 盘口流在 <=15s 新鲜窗口内时覆盖慢 REST，防止断流僵尸价污染
             wt = ws_ticks.get(sym)
-            fresh_wt = wt if (isinstance(wt, dict) and is_tick_fresh(wt, max_age_ms=15_000)) else None
+            fresh_wt = wt if (isinstance(wt, dict) and is_tick_fresh(wt, now_ms=int(ref_now.timestamp() * 1000))) else None
             if fresh_wt is not None:
                 feat = replace(
                     feat,
@@ -3203,7 +3993,7 @@ def _run_alpha_x_cycle_locked(
     fsm.state["last_atr_pcts"] = {k: round(v, 4) for k, v in atr_pcts.items()}
 
     recovered_sync_failed_syms: set[str] = set()
-    if live_armed and update_events:
+    if live_armed:
         errs_before = len(live_errors)
         execs_before = len(live_executions)
         sync_ok = sync_live_fsm_events(
@@ -3217,6 +4007,7 @@ def _run_alpha_x_cycle_locked(
             pre_positions=pre_positions_snap,
             venue_id=vid,
         )
+        _check_active_stops(ex, fsm, live_errors)
         if (not sync_ok) or (len(live_errors) > errs_before):
             rec_syms = _recover_failed_live_sync_positions(
                 fsm,
@@ -3229,7 +4020,7 @@ def _run_alpha_x_cycle_locked(
                 ref_ts=ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
             )
             recovered_sync_failed_syms.update(s.upper() for s in rec_syms)
-        live_armed = sync_ok
+        live_armed = sync_ok and not fsm.state.get("pending_live_intents") and len(live_errors) == errs_before
 
     # 按确信度排序尝试开新仓（KILL_SWITCH 激活时强制冻结新开仓）
     # 宏观/微观震荡软门禁：若本轮加密池中位效率比偏低（震荡市），自动抬高 SQUEEZE_BREAKOUT 确信度门槛至 >=72
@@ -3458,11 +4249,7 @@ def _run_alpha_x_cycle_locked(
 
                 # 发单瞬间取真仓基线用于超时归因：只可减本次归因增量，不碰既有仓。
                 try:
-                    base_acct = ex.account_summary()
-                    base_st = str(base_acct.get("status") or "ready").lower() if isinstance(base_acct, dict) else "invalid"
-                    if not isinstance(base_acct, dict) or base_st not in {"ready", "ok"}:
-                        raise RuntimeError(f"account_summary status={base_st}")
-                    base_sides = _crypto_position_sides(base_acct, str(pos["symbol"]))
+                    base_sides = _empty_entry_baseline(ex, str(pos["symbol"]), vid)
                 except Exception as base_err:  # noqa: BLE001
                     _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
                     live_errors.append(f"open {sig.symbol}: 发单前真实仓位基线获取失败，禁止实盘下单: {type(base_err).__name__}: {base_err}")
@@ -3528,7 +4315,19 @@ def _run_alpha_x_cycle_locked(
                     }
                     if _callable_accepts_kwarg(ex.place_maker_protected_entry, "client_order_id"):
                         place_kwargs["client_order_id"] = client_intent_id
+                    if _callable_accepts_kwarg(ex.place_maker_protected_entry, "pre_submit_check"):
+                        place_kwargs["pre_submit_check"] = lambda position=pos: entry_authorized(position) and not eff_kill_path.exists()
+                    if _callable_accepts_kwarg(ex.place_maker_protected_entry, "report_submission"):
+                        place_kwargs["report_submission"] = lambda terms, order=intent_rec: _save_entry_submission(fsm, order, terms)
+                    if not entry_authorized(pos):
+                        kill_active = eff_kill_path.exists()
+                        pending_intents.pop(str(pos["symbol"]).upper(), None)
+                        _rollback_opened_position(fsm, sig.symbol, pos, rt_cfg)
+                        live_errors.append("开仓前合约实盘授权失效")
+                        live_armed = False
+                        continue
                     ord_ack = ex.place_maker_protected_entry(**place_kwargs)
+                    _bind_entry_stop(pos, ord_ack)
                     pending_intents.pop(str(pos["symbol"]).upper(), None)
                     pos.pop("pending_reconcile", None)
                     pos.pop("unprotected_warning", None)
@@ -3630,7 +4429,7 @@ def _run_alpha_x_cycle_locked(
         }
 
     fsm.state["cycles_run"] = int(fsm.state.get("cycles_run") or 0) + 1
-    fsm.state["execution_mode"] = "live" if live_armed else "paper"
+    fsm.state["execution_mode"] = "live" if live_requested else "paper"
     fsm.state["kill_switch"] = kill_active
     fsm.state["trade_scope"] = eff_scope
     fsm.state["leverage_mode"] = eff_lev_mode
@@ -3678,7 +4477,7 @@ class _CryptoKillMonitor:
         self._exchange = exchange
         self._venue = str(venue)
         self._kill_switch_path = Path(kill_switch_path)
-        self._allow_live_execution = bool(allow_live_execution)
+        self._allow_live_execution = allow_live_execution is True
         self._poll_seconds = max(0.02, float(poll_seconds))
         self._rescan_seconds = max(0.0, float(rescan_seconds))
         self._clean_rescan_seconds = max(3.0, min(5.0, float(clean_rescan_seconds)))
@@ -3794,6 +4593,30 @@ class _CryptoKillMonitor:
             self._stop_event.wait(self._poll_seconds)
 
 
+@contextmanager
+def _watch_paper_exits(feed, config_path, kill_path, capital, profile):
+    """慢查询期间只复核已穿越的保护价。离开本轮前等本次核验写完。"""
+    done = threading.Event()
+
+    def watch():
+        while not done.wait(1.0):
+            try:
+                step_ws_fast_positions(
+                    "binance", _PaperExitQuotes(feed), allow_live_execution=False,
+                    capital_usd=capital, risk_profile=profile, runtime_config_path=config_path, kill_switch_path=kill_path,
+                )
+            except Exception as err:  # noqa: BLE001
+                logger.warning("币安模拟盘保护价检查失败 (%s)", type(err).__name__)
+
+    worker = threading.Thread(target=watch, name="binance-paper-exits", daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        done.set()
+        worker.join()
+
+
 def run_crypto_paper_daemon(
     *,
     venue_id: str | None = None,
@@ -3845,7 +4668,7 @@ def run_crypto_paper_daemon(
         reload_venue = False
         # 独立后台急停监视线程覆盖“周期执行中 + 等待期”，不再等同步周期返回后才检查 KILL。
         kill_monitor = None
-        if allow_live_execution:
+        if allow_live_execution is True:
             try:
                 monitor_ex = adapter or get_omni_adapter(vid, timeout=float(rt_cfg.api_timeout_seconds))
                 candidate = _CryptoKillMonitor(
@@ -3861,26 +4684,34 @@ def run_crypto_paper_daemon(
         try:
             while True:
                 try:
-                    res = run_alpha_x_cycle(
-                        venue_id=vid,
-                        capital_usd=eff_cap,
-                        risk_profile=eff_prof,
-                        allow_live_execution=allow_live_execution,
-                        runtime_config_path=runtime_config_path,
-                        kill_switch_path=eff_kill_path,
-                        adapter=adapter,
-                    )
-                    st = res["state"]
-                    att = res["attribution"]
-                    ws_lat = ws_feed.status().get("avg_latency_ms") if ws_feed else None
-                    lat_txt = f"WS={ws_lat:.0f}ms" if isinstance(ws_lat, (int, float)) else "REST"
-                    print(
-                        f"[{st.get('updated_utc')}] {vid.upper()} ({lat_txt}) 净值=${st.get('equity_usd'):.2f} "
-                        f"({att.get('total_return_pct'):+.2f}%) | 持仓={len(st.get('positions') or {})} | "
-                        f"闭环={att.get('closed_trades_count')}笔 胜率={att.get('win_rate_pct')}% | "
-                        f"费率=${att.get('fees_paid_usd'):.4f}",
-                        flush=True,
-                    )
+                    with ExitStack() as guards:
+                        if vid == "binance" and not allow_live_execution and ws_feed is not None:
+                            guards.enter_context(_watch_paper_exits(
+                                ws_feed, runtime_config_path, eff_kill_path, eff_cap, eff_prof,
+                            ))
+                        res = run_alpha_x_cycle(
+                            venue_id=vid,
+                            capital_usd=eff_cap,
+                            risk_profile=eff_prof,
+                            allow_live_execution=allow_live_execution,
+                            runtime_config_path=runtime_config_path,
+                            kill_switch_path=eff_kill_path,
+                            adapter=adapter,
+                        )
+                    if res.get("error") == "PAPER_STATE_CHANGED":
+                        print("模拟账本在取数期间已更新，本轮放弃旧调仓结果。", flush=True)
+                    else:
+                        st = res["state"]
+                        att = res["attribution"]
+                        ws_lat = ws_feed.status().get("avg_latency_ms") if ws_feed else None
+                        lat_txt = f"WS={ws_lat:.0f}ms" if isinstance(ws_lat, (int, float)) else "REST"
+                        print(
+                            f"[{st.get('updated_utc')}] {vid.upper()} ({lat_txt}) 净值=${st.get('equity_usd'):.2f} "
+                            f"({att.get('total_return_pct'):+.2f}%) | 持仓={len(st.get('positions') or {})} | "
+                            f"闭环={att.get('closed_trades_count')}笔 胜率={att.get('win_rate_pct')}% | "
+                            f"费率=${att.get('fees_paid_usd'):.4f}",
+                            flush=True,
+                        )
                 except KeyboardInterrupt:
                     print("Alpha-X 加密模拟引擎已安全停止。", flush=True)
                     return 0

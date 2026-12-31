@@ -12,7 +12,7 @@
 
 ### Sistema operativo de código abierto local-first para investigación cuantitativa y ejecución
 
-**Un proyecto de [PRISM Studio](https://github.com/prismquant-studio) · Impulsado por Lumen OS 2.0 (`v0.41.0`) · Maquinaria de investigación y ejecución de grado institucional creada para traders independientes**
+**Un proyecto de [PRISM Studio](https://github.com/prismquant-studio) · Impulsado por Lumen OS 2.0 (`v0.42.0`) · Maquinaria de investigación y ejecución de grado institucional creada para traders independientes**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · **Español**
 

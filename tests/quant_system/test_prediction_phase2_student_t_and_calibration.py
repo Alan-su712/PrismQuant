@@ -8,9 +8,10 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from tests.quant_system.prediction_evidence import official_evidence
 from quant_system.dashboard.server import create_server
 from quant_system.prediction.auto_runner import PredictionAutoRunner
 from quant_system.prediction.calibration_engine import (
@@ -238,6 +239,13 @@ def test_online_brier_guard_throttles_kelly_when_lagging_market() -> None:
         }
         for i in range(12)
     ]
+    assert compute_online_brier_guard({"settled": bad_settled})["sample_count"] == 0
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    for i, row in enumerate(bad_settled):
+        row.update(official_evidence(i, start + timedelta(minutes=i), pillar="LEGACY_5M", won=row["outcome_won"], price=.56))
+        y = float(row["outcome_won"])
+        row.update(mid_market_prob_side=0.55, model_brier=round((0.85-y)**2, 4),
+                   market_brier=round((0.55-y)**2, 4))
     g_bad = compute_online_brier_guard({"settled": bad_settled})
     assert g_bad["status"] == "DEFENSIVE_THROTTLE"
     assert g_bad["kelly_scale_mult"] == 0.50
@@ -254,6 +262,10 @@ def test_online_brier_guard_throttles_kelly_when_lagging_market() -> None:
         }
         for _ in range(12)
     ]
+    assert compute_online_brier_guard({"settled": good_settled})["sample_count"] == 0
+    for i, row in enumerate(good_settled):
+        row.update(official_evidence(i, start + timedelta(minutes=i), pillar="LEGACY_5M"))
+        row.update(mid_market_prob_side=0.5, model_brier=0.04)
     g_good = compute_online_brier_guard({"settled": good_settled})
     assert g_good["status"] == "OUTPERFORMING"
     assert g_good["kelly_scale_mult"] == 1.0

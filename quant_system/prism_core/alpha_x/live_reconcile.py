@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import math
 import threading
 import time
 from pathlib import Path
@@ -18,16 +20,22 @@ from quant_system.prism_core.realtime.binance_user_stream import BinanceUserData
 from quant_system.prism_core.realtime.reconciler import ExchangePositionReconciler
 
 # 每个交易所最近一次对账时间（进程内节流；进程重启后立即重新对账一次）。
-_LAST_RUN: dict[str, float] = {}
+_LAST_RUN: dict[str, tuple[bytes, float]] = {}
 
 # 实盘私有 User-Data 流缓存（默认不创建；仅在显式启用 private_ws 时懒加载）。
-_PRIVATE_STREAMS: dict[str, BinanceUserDataStream] = {}
+_PRIVATE_STREAMS: dict[tuple[str, bytes], BinanceUserDataStream] = {}
 _PRIVATE_LOCK = threading.Lock()
+
+
+def _stream_scope(api_key: str, api_secret: str) -> bytes:
+    """仅进程内区分连接，节流表不保存原凭据。"""
+    return hashlib.sha256(f"{api_key}\0{api_secret}".encode()).digest()
 
 
 def reset_reconcile_throttle() -> None:
     """清空节流状态（仅供测试/手工重置）。"""
-    _LAST_RUN.clear()
+    with _PRIVATE_LOCK:
+        _LAST_RUN.clear()
 
 
 def reset_private_streams() -> None:
@@ -48,23 +56,24 @@ def _get_private_stream(
     """按交易所懒加载并复用私有 User-Data 流；任何失败都降级为 None。"""
     if venue_key != "BINANCE" or not str(api_key or "").strip():
         return None
+    scope = (venue_key, _stream_scope(api_key, api_secret))
     with _PRIVATE_LOCK:
-        existing = _PRIVATE_STREAMS.get(venue_key)
-    if existing is not None:
-        return existing
-    try:
-        stream = BinanceUserDataStream(api_key=api_key, api_secret=api_secret)
-        stream.start()
-    except Exception:  # noqa: BLE001 - 流不可用时回退 REST
-        return None
-    with _PRIVATE_LOCK:
-        current = _PRIVATE_STREAMS.setdefault(venue_key, stream)
-    if current is not stream:
+        if scope in _PRIVATE_STREAMS:
+            return _PRIVATE_STREAMS[scope]
+        previous = list(_PRIVATE_STREAMS.values())
+        _PRIVATE_STREAMS.clear()
         try:
-            stream.stop(timeout=2.0)
+            stream = BinanceUserDataStream(api_key=api_key, api_secret=api_secret)
+            stream.start()
+            _PRIVATE_STREAMS[scope] = stream
+        except Exception:  # noqa: BLE001 - 流不可用时回退查询快照
+            stream = None
+    for old in previous:
+        try:
+            old.stop(timeout=2.0)
         except Exception:  # noqa: BLE001
             pass
-    return current
+    return stream
 
 
 def _normalize_snapshot(snapshot: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -110,28 +119,52 @@ def local_positions_map(fsm_state: Mapping[str, Any] | None) -> dict[str, dict[s
 
 def exchange_positions_map(account_summary: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
     """把交易所 account_summary 的 positions 列表规范化为 symbol -> {side, quantity}。"""
+    return _normalize_snapshot(_checked_positions(account_summary))
+
+
+def _checked_positions(
+    account_summary: Mapping[str, Any] | None, as_of_ms: int | None = None,
+) -> dict[str, dict[str, Any]] | None:
+    """不完整的单向持仓表不能当作已确认空仓。"""
     out: dict[str, dict[str, Any]] = {}
     account = account_summary or {}
     rows = account.get("positions") if isinstance(account, Mapping) else None
     if not isinstance(rows, (list, tuple)):
-        return out
+        return None
     for row in rows:
         if not isinstance(row, Mapping):
-            continue
+            return None
         sym = str(row.get("symbol") or "").strip().upper()
-        raw_qty: Any = None
-        for key in ("quantity", "qty", "size", "positionAmt"):
-            if row.get(key) is not None:
-                raw_qty = row.get(key)
-                break
-        qty = abs(_as_float(raw_qty))
-        if not sym or qty <= 1e-12:
-            continue
+        raw_qty = next((row[k] for k in ("quantity", "qty", "size", "positionAmt") if row.get(k) is not None), None)
+        stamp = row.get("updateTime", 0)
+        if isinstance(stamp, str) and stamp.isdecimal() and len(stamp) <= 16:
+            stamp = int(stamp)
+        if type(stamp) is not int or stamp < 0 or (as_of_ms is not None and stamp > as_of_ms):
+            return None
         side = str(row.get("side") or "").strip().upper()
-        amt = row.get("positionAmt")
-        if not side and amt is not None:
-            side = "LONG" if _as_float(amt) > 0 else "SHORT"
-        out[sym] = {"side": side, "quantity": qty}
+        try:
+            qty = abs(float(raw_qty))
+            for key in ("positionAmt", "signed_qty"):
+                if key not in row:
+                    continue
+                signed = float(row[key])
+                if isinstance(row[key], bool) or abs(signed) != qty:
+                    return None
+                if qty:
+                    implied = "LONG" if signed > 0 else "SHORT"
+                    if side and side != implied:
+                        return None
+                    side = implied
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not sym or isinstance(raw_qty, bool) or not math.isfinite(qty):
+            return None
+        if qty == 0:
+            continue
+        leg = str(row.get("position_side", row.get("positionSide", "BOTH"))).strip().upper()
+        if side not in {"LONG", "SHORT"} or leg not in {"BOTH", side} or sym in out:
+            return None
+        out[sym] = {"side": side, "quantity": qty, "position_side": leg, "updateTime": stamp}
     return out
 
 
@@ -159,21 +192,23 @@ def maybe_reconcile_live_positions(
         return None
     now_ts = float(now) if now is not None else time.time()
     venue_key = str(venue or "").strip().upper()
-    last = _LAST_RUN.get(venue_key)
+    scope = _stream_scope(api_key, api_secret)
     interval = max(5.0, float(interval_seconds or 30.0))
-    if last is not None and (now_ts - last) < interval:
-        return None
-    _LAST_RUN[venue_key] = now_ts
+    with _PRIVATE_LOCK:
+        last = _LAST_RUN.get(venue_key)
+        if last is not None and last[0] == scope and 0 <= now_ts - last[1] < interval:
+            return None
+        _LAST_RUN[venue_key] = (scope, now_ts)
 
     local = local_positions_map(local_positions)
     rest_status_ok = (
         isinstance(account_summary, Mapping)
-        and str(account_summary.get("status") or "ready").strip().lower() in {"ready", "ok"}
+        and str(account_summary.get("status", "ready")).strip().lower() in {"ready", "ok"}
     )
-    rest_positions_valid = rest_status_ok and isinstance(
-        account_summary.get("positions"), (list, tuple)
-    )
-    exchange = exchange_positions_map(account_summary) if rest_positions_valid else {}
+    now_ms = int(now_ts * 1000)
+    checked = _checked_positions(account_summary, now_ms) if rest_status_ok else None
+    rest_positions_valid = checked is not None
+    exchange = checked or {}
     exchange_source = "rest" if rest_positions_valid else "degraded"
     private_ws_fresh = False
     # 显式启用私有 WS 时：未同步基线则先用有效 REST 快照 seed_positions；
@@ -181,48 +216,31 @@ def maybe_reconcile_live_positions(
     if private_ws and _as_float(private_ws_stale_seconds) > 0:
         stream = _get_private_stream(venue_key, api_key, api_secret)
         if stream is not None:
-            synced_attr = getattr(stream, "positions_synced", None)
-            if synced_attr is False and rest_positions_valid and callable(getattr(stream, "seed_positions", None)):
-                try:
-                    stream.seed_positions(exchange)
-                    synced_attr = getattr(stream, "positions_synced", True)
-                except Exception:  # noqa: BLE001
-                    synced_attr = False
-            synced_ok = True if synced_attr is None else bool(synced_attr)
-            if synced_ok:
-                try:
-                    private_ws_fresh = bool(stream.is_fresh(float(private_ws_stale_seconds)))
-                except Exception:  # noqa: BLE001 - 快照不可读时回退 REST
-                    private_ws_fresh = False
-            if private_ws_fresh:
-                try:
-                    ws_positions = _normalize_snapshot(stream.positions_snapshot())
-                    dirty_fn = getattr(stream, "updated_position_symbols", None)
-                    if callable(dirty_fn):
-                        dirty_syms = {str(s).strip().upper() for s in (dirty_fn() or set()) if str(s).strip()}
-                        if rest_positions_valid:
-                            for sym in dirty_syms:
-                                if sym in ws_positions:
-                                    exchange[sym] = ws_positions[sym]
-                                else:
-                                    exchange.pop(sym, None)
-                        else:
-                            exchange = dict(ws_positions)
-                        if dirty_syms or not rest_positions_valid:
-                            exchange_source = "private_ws"
+            try:
+                max_age = float(private_ws_stale_seconds)
+                snapshot = None
+                if callable(getattr(stream, "positions_as_of", None)):
+                    snapshot = stream.positions_as_of(now_ms, max_age, baseline=checked)
+                elif rest_positions_valid and stream.is_fresh(max_age):
+                    # 旧接口无法证明仓位完整性，只允许补充有效查询中的已知增量。
+                    legacy = stream.positions_snapshot()
+                    snapshot = legacy, set(legacy)
+                if snapshot is not None:
+                    positions, dirty = snapshot
+                    ws_positions = _normalize_snapshot(positions)
+                    if not rest_positions_valid:
+                        exchange = ws_positions
                     else:
-                        # 兼容仅实现 is_fresh / positions_snapshot 的测试桩：按 symbol 增量合并，不整表清空 REST
-                        if ws_positions:
-                            for sym, pos in ws_positions.items():
-                                exchange[sym] = pos
-                            exchange_source = "private_ws"
-                        elif not rest_positions_valid:
-                            exchange = {}
-                            exchange_source = "private_ws"
-                        elif not exchange:
-                            exchange_source = "private_ws"
-                except Exception:  # noqa: BLE001
-                    private_ws_fresh = False
+                        for sym in dirty:
+                            if sym in ws_positions:
+                                exchange[sym] = ws_positions[sym]
+                            else:
+                                exchange.pop(sym, None)
+                    private_ws_fresh = True
+                    if dirty or not rest_positions_valid:
+                        exchange_source = "private_ws"
+            except Exception:  # noqa: BLE001 - 快照不可读时保留原始查询结果
+                private_ws_fresh = False
 
     # REST account_summary 异常降级（非 ready/ok 状态或缺失 "positions" 键）且无有效私有 WS 基线时，
     # 显式返回降级跳过结果，绝不误判空仓触发 KILL_SWITCH。
@@ -233,7 +251,7 @@ def maybe_reconcile_live_positions(
             else "rest_account_summary_missing_positions"
         )
         return {
-            "in_sync": True,
+            "in_sync": False,
             "critical_drifts": 0,
             "total_drifts": 0,
             "kill_switch_triggered": False,

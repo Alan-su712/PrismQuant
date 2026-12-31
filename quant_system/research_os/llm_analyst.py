@@ -909,6 +909,19 @@ def propose_llm_factor_blueprints(
     }
 
 
+def _blind_gate_decision(blind: Any) -> tuple[bool | None, bool]:
+    """返回正式裁决和是否仅作可选参考。兼容未标注范围的旧版布尔裁决。"""
+    if (not isinstance(blind, dict) or blind.get("ok") is not True
+            or blind.get("status", "evaluated") != "evaluated"):
+        return None, False
+    scope = blind.get("validation_scope")
+    hard = blind.get("is_hard_gate", True)
+    if hard is not True or scope in ("manual_diagnostic", "cross_asset_reference"):
+        return None, hard is False and scope == "cross_asset_reference" and blind.get("status") == "evaluated"
+    verdict = blind.get("cross_market_passed")
+    return verdict if type(verdict) is bool else None, False
+
+
 def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
     """构建冷酷的 5 维红队审讯清单与硬核一票否决标记（纯确定性真实数值驱动）。"""
     cta = snapshot.get("cta_summary") or {}
@@ -934,10 +947,13 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
 
     full_m = cta.get("stage_b_hifi_full") or {}
     oos_m = cta.get("stage_b_oos_20") or {}
-    dsr_prob = float(full_m.get("dsr_prob") or 0.0)
+    dsr_prob = full_m.get("dsr_prob")
+    if type(dsr_prob) not in (int, float) or not math.isfinite(dsr_prob):
+        dsr_prob = None
     oos_sr = float(oos_m.get("sharpe") or 0.0)
 
-    cross_blind = snapshot.get("cross_market_blind") or cta.get("cross_market_blind")
+    cross_blind = snapshot.get("cross_market_blind", cta.get("cross_market_blind"))
+    blind_verdict, optional = _blind_gate_decision(cross_blind)
     parity = snapshot.get("parity_audit") or cta.get("parity_audit")
     risk_layer = cta.get("portfolio_risk_layer") or {}
     carry_attr = cta.get("orthogonal_carry_attribution") or {}
@@ -950,7 +966,11 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
     # 1) 多重检验、统计窥探与四重科学硬门禁审讯
     eff_txt_cn = f"（有效试验 {effective_trials:.1f} 次）" if effective_trials is not None else ""
     eff_txt_en = f" (effective trials {effective_trials:.1f})" if effective_trials is not None else ""
-    if cumulative_trials >= 30 and dsr_prob < 0.50:
+    if dsr_prob is None:
+        s1 = "WARN"
+        d1_cn = "缺少全段 DSR 置信度，无法判定多重检验结果。"
+        d1_en = "DSR —"
+    elif cumulative_trials >= 30 and dsr_prob < 0.50:
         s1 = "WARN" if dsr_prob >= 0.30 else "KILL"
         d1_cn = f"累计回测试验已达 {cumulative_trials} 次{eff_txt_cn}，DSR 置信仅 {dsr_prob*100:.0f}%（< 50%），警惕“抛 1000 次硬币挑正面最多那次”的统计偷看。"
         d1_en = f"{cumulative_trials} cumulative trials{eff_txt_en} analyzed; DSR confidence only {dsr_prob*100:.0f}% (<50%) — high multiple-testing snooping risk."
@@ -982,8 +1002,7 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
     })
 
     # 2) LLM 先验记忆泄漏警戒审讯
-    has_blind_pass = bool(isinstance(cross_blind, dict) and cross_blind.get("cross_market_passed") is True)
-    if has_blind_pass:
+    if blind_verdict is True:
         s2 = "PASS"
         d2_cn = "虽使用 LLM 语料截止日前历史行情（2020–2024），但该策略已通过跨市场「一字不改」空间盲测，先验记忆泄漏风险显著降低。"
         d2_en = "Historical window falls inside LLM pretraining memory, mitigated by passing zero-retune cross-market spatial blind validation."
@@ -1001,22 +1020,29 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
     })
 
     # 3) 跨市场「一字不改」空间盲测审讯
-    if isinstance(cross_blind, dict) and cross_blind.get("ok"):
-        if bool(cross_blind.get("cross_market_passed")):
+    if blind_verdict is not None:
+        if blind_verdict:
             s3 = "PASS"
-            t_sr = float((cross_blind.get("target_metrics") or {}).get("full_sharpe") or 0.0)
-            d3_cn = f"跨市场零调参盲测通过（{cross_blind.get('source_market','').upper()} → {cross_blind.get('target_market','').upper()} 夏普 {t_sr:.2f} · 冻结指纹 #{cross_blind.get('frozen_params_sha256','')}）。"
-            d3_en = f"Passed zero-retune cross-market blind test ({cross_blind.get('source_market','').upper()} -> {cross_blind.get('target_market','').upper()} Sharpe {t_sr:.2f})."
+            t_sr = (cross_blind.get("target_metrics") or {}).get("full_sharpe")
+            sr_text = f"{t_sr:.2f}" if type(t_sr) in (int, float) and math.isfinite(t_sr) else "—"
+            d3_cn = f"跨市场零调参盲测通过（{cross_blind.get('source_market','').upper()} → {cross_blind.get('target_market','').upper()} 夏普 {sr_text} · 冻结指纹 #{cross_blind.get('frozen_params_sha256','')}）。"
+            d3_en = f"Passed zero-retune cross-market blind test ({cross_blind.get('source_market','').upper()} -> {cross_blind.get('target_market','').upper()} Sharpe {sr_text})."
         else:
             s3 = "KILL"
             d3_cn = str(cross_blind.get("verdict_cn") or "跨市场盲测崩盘，属于单市场噪音过拟合，直接枪毙！")
             d3_en = str(cross_blind.get("verdict_en") or "Collapsed on untouched cross-market blind test — rejected as single-market overfit.")
             kill_reasons_cn.append("跨市场盲测失效")
             kill_reasons_en.append("Collapsed on cross-market blind test")
+    elif isinstance(cross_blind, dict) and (
+        cross_blind.get("is_hard_gate") is False or cross_blind.get("validation_scope") == "manual_diagnostic"
+    ):
+        s3 = "WARN"
+        d3_cn = "该结果仅供参考，不参与正式空间盲测裁决。"
+        d3_en = "Reference only"
     else:
         s3 = "WARN"
-        d3_cn = "尚未执行跨市场「一字不改」空间盲测（如美股定参直投加密池），无法排除单市场局部过拟合。"
-        d3_en = "Zero-retune cross-market spatial blind test not yet executed; single-market overfit unverified."
+        d3_cn = "尚无可核实的正式空间盲测裁决，无法排除单市场局部过拟合。"
+        d3_en = "Cross-market blind test unverified."
     items.append({
         "id": "cross_market_spatial_blind",
         "title_cn": "3. 跨市场「一字不改」空间盲测",
@@ -1102,6 +1128,12 @@ def _build_red_team_interrogation(snapshot: dict[str, Any]) -> dict[str, Any]:
         "cumulative_trials": cumulative_trials,
         "effective_trials": effective_trials,
         "scientific_gates_blocked": sci_gates_blocked,
+        "review_complete": (
+            isinstance(sci_gates, dict) and sci_gates.get("all_passed") is True
+            and (blind_verdict is True or optional)
+            and type(oos_m.get("sharpe")) in (int, float) and math.isfinite(oos_sr)
+            and (cumulative_trials < 30 or dsr_prob is not None)
+        ),
         "scientific_gate_block_reasons": sci_block_reasons,
         "sample_bars": n_bars,
         "oos_sharpe": oos_sr,
@@ -1119,13 +1151,17 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
     n_bars = int(rich.get("bar_count") or cta.get("total_bars") or 0)
     is_naked = bool(rich.get("is_naked_k", level == "L1_NAKED_OHLCV"))
 
-    oos_sr = float((cta.get("stage_b_oos_20") or {}).get("sharpe") or cs.get("ls_sharpe_oos") or 0.0)
-    is_sr = float((cta.get("stage_b_in_sample_80") or {}).get("sharpe") or cs.get("ls_sharpe_is") or 0.0)
+    def _stage_sharpe(stage: str, fallback: str) -> float:
+        value = (cta.get(stage) or {}).get("sharpe")
+        return float(value if value is not None else cs.get(fallback) or 0.0)
+
+    oos_sr = _stage_sharpe("stage_b_oos_20", "ls_sharpe_oos")
+    is_sr = _stage_sharpe("stage_b_in_sample_80", "ls_sharpe_is")
     oos_mdd = float((cta.get("stage_b_oos_20") or {}).get("max_drawdown_pct") or 0.0)
     oos_ic = float(cs.get("oos_mean_ic") or 0.0)
     oos_icir = float(cs.get("oos_icir") or 0.0)
     retention = float((cta.get("oos_audit") or {}).get("sharpe_retention_pct") or 0.0)
-    passed = bool((cta.get("oos_audit") or {}).get("passed_oos_gate", False))
+    passed = (cta.get("oos_audit") or {}).get("passed_oos_gate") is True
 
     if red_team["force_reject"]:
         grade = "REJECT"
@@ -1137,7 +1173,7 @@ def _deterministic_rule_audit(snapshot: dict[str, Any]) -> dict[str, Any]:
         grade = "REJECT"
         headline = "数据级别或样本深度不足，当前结果不可用于实盘决策"
         headline_en = "Insufficient data richness or sample depth; not eligible for live execution"
-    elif passed and oos_sr >= 0.8:
+    elif passed and oos_sr >= 0.8 and red_team["review_complete"]:
         grade = "PASS"
         headline = f"样本外盲测表现稳健（OOS 夏普 {oos_sr:.2f}），可送入纸盘逐笔验毒"
         headline_en = f"Robust out-of-sample performance (OOS Sharpe {oos_sr:.2f}); cleared for paper parity verification"
@@ -1235,7 +1271,7 @@ def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
     rich = snapshot.get("data_richness") if isinstance(snapshot.get("data_richness"), dict) else {}
     cs = snapshot.get("cross_sectional_summary") if isinstance(snapshot.get("cross_sectional_summary"), dict) else {}
     fac = snapshot.get("factor_summary") if isinstance(snapshot.get("factor_summary"), dict) else {}
-    cross = snapshot.get("cross_market_blind") or cta.get("cross_market_blind")
+    cross = snapshot.get("cross_market_blind", cta.get("cross_market_blind"))
     parity = snapshot.get("parity_audit") or cta.get("parity_audit")
     sci_gates = snapshot.get("scientific_validation_gates")
     if not isinstance(sci_gates, dict):
@@ -1245,6 +1281,24 @@ def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(d, dict):
             return {}
         return {k: d[k] for k in keys if k in d and d[k] is not None}
+
+    blind_brief = None
+    if isinstance(cross, dict):
+        verdict, _ = _blind_gate_decision(cross)
+        blind_brief = _pick(cross, ("ok", "status", "validation_scope", "is_hard_gate", "source_market", "target_market"))
+        blind_brief["cross_market_passed"] = verdict
+        if verdict is not None:
+            blind_brief.update(_pick(cross, ("verdict_cn",)))
+
+    def _stage(name: str, *extra: str) -> dict[str, Any]:
+        # 兼容历史简报字段，以实际回测输出为准，零收益和零换手均有效。
+        metrics = cta.get(name)
+        result = _pick(metrics, ("cum_return_pct", "sharpe", "max_drawdown_pct", "turnover_x", *extra))
+        if isinstance(metrics, dict):
+            for key, alias in (("total_return_pct", "cum_return_pct"), ("turnover", "turnover_x")):
+                if metrics.get(key) is not None:
+                    result[alias] = metrics[key]
+        return result
 
     regime_brief = [
         {
@@ -1264,13 +1318,13 @@ def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
     ]
     sci_gates_brief = (
         {
-            "all_passed": bool(sci_gates.get("all_passed", False)),
+            "all_passed": sci_gates.get("all_passed"),
             "block_reasons": [str(r) for r in (sci_gates.get("block_reasons") or [])[:8]],
-            "anti_degeneracy_passed": bool((sci_gates.get("anti_degeneracy") or {}).get("passed", False)),
-            "purged_wf_passed": bool((sci_gates.get("purged_walk_forward") or {}).get("passed", False)),
-            "cpcv_pbo_passed": bool((sci_gates.get("cpcv_pbo") or {}).get("passed", False)),
+            "anti_degeneracy_passed": (sci_gates.get("anti_degeneracy") or {}).get("passed"),
+            "purged_wf_passed": (sci_gates.get("purged_walk_forward") or {}).get("passed"),
+            "cpcv_pbo_passed": (sci_gates.get("cpcv_pbo") or {}).get("passed"),
             "pbo": (sci_gates.get("cpcv_pbo") or {}).get("pbo"),
-            "multiple_testing_passed": bool((sci_gates.get("multiple_testing") or {}).get("passed", False)),
+            "multiple_testing_passed": (sci_gates.get("multiple_testing") or {}).get("passed"),
             "dsr_prob": (sci_gates.get("multiple_testing") or {}).get("dsr_prob"),
         }
         if isinstance(sci_gates, dict)
@@ -1287,9 +1341,9 @@ def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
         "factor": _pick(fac, ("oos_ic", "oos_icir", "neff_tstat", "score")),
         "cta": {
             "total_bars": cta.get("total_bars"),
-            "in_sample_80": _pick(cta.get("stage_b_in_sample_80"), ("cum_return_pct", "sharpe", "max_drawdown_pct", "win_rate_pct", "turnover_x")),
-            "oos_20": _pick(cta.get("stage_b_oos_20"), ("cum_return_pct", "sharpe", "max_drawdown_pct", "win_rate_pct", "dsr_prob")),
-            "full": _pick(cta.get("stage_b_hifi_full"), ("cum_return_pct", "sharpe", "max_drawdown_pct", "dsr_prob")),
+            "in_sample_80": _stage("stage_b_in_sample_80", "win_rate_pct"),
+            "oos_20": _stage("stage_b_oos_20", "win_rate_pct", "dsr_prob"),
+            "full": _stage("stage_b_hifi_full", "dsr_prob"),
             "oos_audit": _pick(cta.get("oos_audit"), ("passed_oos_gate", "sharpe_retention_pct")),
             "risk_layer": _pick(cta.get("portfolio_risk_layer"), ("avg_effective_n_bets", "avg_crowding_haircut_pct", "extreme_vol_cut_bars")),
             "carry": _pick(cta.get("orthogonal_carry_attribution"), ("enabled", "carry_source", "momentum_vs_carry_corr", "range_active_bars")),
@@ -1297,7 +1351,7 @@ def _compact_snapshot_for_llm(snapshot: dict[str, Any]) -> dict[str, Any]:
             "costs": cost_brief,
             "regimes": regime_brief,
         },
-        "cross_market_blind": _pick(cross, ("ok", "cross_market_passed", "source_market", "target_market", "verdict_cn")) if isinstance(cross, dict) else None,
+        "cross_market_blind": blind_brief,
         "parity_audit": _pick(parity, ("ok", "verdict", "signal_agreement_pct")) if isinstance(parity, dict) else None,
     }
 
@@ -1321,7 +1375,7 @@ def diagnose_research_snapshot(
         "cumulative_trials": snapshot.get("cumulative_trials"),
         "effective_trials": snapshot.get("effective_trials"),
         "scientific_validation_gates": snapshot.get("scientific_validation_gates"),
-        "cross_market_blind": snapshot.get("cross_market_blind"),
+        "cross_market_blind": snapshot.get("cross_market_blind", cta_raw.get("cross_market_blind")),
         "parity_audit": snapshot.get("parity_audit"),
         "data_richness": snapshot.get("data_richness"),
         "cross_sectional_summary": snapshot.get("cross_sectional_summary"),
@@ -1393,7 +1447,7 @@ def diagnose_research_snapshot(
                     "audit_governance": gov,
                     "report": {
                         "grade": final_grade,
-                        "headline": str(parsed.get("headline") or ""),
+                        "headline": rule_report["headline"] if gov["downgraded_by_rule"] else str(parsed["headline"]),
                         "data_audit": str(parsed.get("data_audit") or ""),
                         "edge_diagnosis": str(parsed.get("edge_diagnosis") or ""),
                         "overfit_and_cost": str(parsed.get("overfit_and_cost") or ""),

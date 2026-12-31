@@ -136,6 +136,8 @@ def test_alpha_x_cycle_integrates_pulse_kernel_and_widens_maker(tmp_path: Path) 
         return out
 
     class _MockAdapter:
+        observed_at = datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc)
+
         def __init__(self, *, spread_bps: float) -> None:
             self.spread_bps = float(spread_bps)
             self.profile = ExchangeProfile(

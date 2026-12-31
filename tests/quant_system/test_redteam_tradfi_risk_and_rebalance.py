@@ -131,6 +131,7 @@ def test_cap_and_normalize_weights_preserves_low_gross_defensive_exposure(monkey
     # 端到端校验 _pure_math_cta_target 不放大上游 CTA 引擎输出的低总敞口权重
     def _fake_cta_pipeline(panel, **kwargs):
         return {
+            "ok": True,
             "latest_live_allocation": [
                 {"symbol": "NVDA", "side": "LONG", "weight_pct": 12.0},
                 {"symbol": "MSFT", "side": "LONG", "weight_pct": 10.0},

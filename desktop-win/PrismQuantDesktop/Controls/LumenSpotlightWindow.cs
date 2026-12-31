@@ -22,8 +22,8 @@ public sealed class LumenSpotlightWindow : Window
     private readonly WorkstationHost _host;
     private readonly Action<string> _onAskCopilot;
     private readonly TextBox _input;
-    private readonly TextBlock _statusMeta = new() { Text = "Alt+Space 随时呼出 · 输入代码查行情 · buy/sell 极速预检 · ? 问 AI", FontSize = 11, Classes = { "caption" } };
-    private readonly StackPanel _resultArea = new() { Spacing = 8 };
+    private readonly TextBlock _statusMeta = new() { Text = "Alt+Space 随时呼出 · 输入代码查行情 · buy/sell 极速预检 · ? 问 AI", FontSize = UiScale.Caption, Classes = { "caption" } };
+    private readonly StackPanel _resultArea = new() { Spacing = UiScale.Gap };
     private readonly LineChartControl _miniChart = new() { Height = 108, EmptyText = "" };
     private readonly DispatcherTimer _debounce = new() { Interval = TimeSpan.FromMilliseconds(220) };
 
@@ -52,15 +52,8 @@ public sealed class LumenSpotlightWindow : Window
         SystemDecorations = SystemDecorations.None;
         Background = Brushes.Transparent;
 
-        _input = new TextBox
-        {
-            Watermark = "输入代码 (NVDA / BTC)、指令 (buy nvda 500 / kill) 或 ? 提问 AI…",
-            FontSize = 15,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Classes = { "search-bare" },
-        };
+        _input = UiFactory.MakeSearch("搜索代码、指令或输入 ? 提问", height: UiScale.Field, shortcut: "Alt+Space");
+        _input.FontSize = UiScale.Label;
         _input.TextChanged += (_, _) =>
         {
             _debounce.Stop();
@@ -72,12 +65,12 @@ public sealed class LumenSpotlightWindow : Window
             _ = EvaluateQueryAsync(_input.Text ?? "");
         };
 
-        var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Margin = new Thickness(16, 12, 14, 10) };
-        var ico = UiFactory.MakePrismLogo(24);
-        ico.Margin = new Thickness(0, 0, 12, 0);
-        var kbdPill = UiFactory.Badge("Alt+Space", out _, "#38BDF8", "#2438BDF8");
-        Grid.SetColumn(ico, 0); Grid.SetColumn(_input, 1); Grid.SetColumn(kbdPill, 2);
-        searchRow.Children.Add(ico); searchRow.Children.Add(_input); searchRow.Children.Add(kbdPill);
+        var searchRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Margin = UiScale.PanelPadding };
+        var ico = UiFactory.MakePrismLogo(UiScale.Large);
+        ico.Margin = new Thickness(0, 0, UiScale.Inset, 0);
+        Grid.SetColumn(_input, 1);
+        searchRow.Children.Add(ico);
+        searchRow.Children.Add(_input);
 
         var sep = new Border { Height = 1 };
         sep.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
@@ -99,7 +92,7 @@ public sealed class LumenSpotlightWindow : Window
 
         var shell = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(0),
             Child = stack,
         };
@@ -107,7 +100,7 @@ public sealed class LumenSpotlightWindow : Window
 
         Content = shell;
 
-        Opened += (_, _) => NativeWindowChrome.ApplyWin11Acrylic(this);
+        Opened += (_, _) => NativeWindowChrome.ApplyWin11Chrome(this, NativeWindowChrome.IsCurrentThemeDark, WorkstationTheme.Backdrop);
         KeyDown += async (_, e) =>
         {
             if (e.Key == Key.Escape) { e.Handled = true; Hide(); }
@@ -261,10 +254,10 @@ public sealed class LumenSpotlightWindow : Window
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*") };
         Border MiniKpi(string t, string v, string hex)
         {
-            var sp = new StackPanel { Spacing = 2 };
-            sp.Children.Add(new TextBlock { Text = t, FontSize = 10.5, Classes = { "muted" } });
-            sp.Children.Add(new TextBlock { Text = v, FontSize = 16, FontWeight = FontWeight.Bold, Classes = { "mono" }, Foreground = new SolidColorBrush(Color.Parse(hex)) });
-            var b = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(10, 7), Child = sp };
+            var sp = new StackPanel { Spacing = UiScale.Fine };
+            sp.Children.Add(new TextBlock { Text = t, FontSize = UiScale.Micro, Classes = { "muted" } });
+            sp.Children.Add(new TextBlock { Text = v, FontSize = UiScale.Heading, FontWeight = FontWeight.Bold, Classes = { "mono" }, Foreground = new SolidColorBrush(Color.Parse(hex)) });
+            var b = new Border { CornerRadius = UiScale.Medium, BorderThickness = new Thickness(1), Padding = new Thickness(10, 7), Child = sp };
             b.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
             b.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
             return b;
@@ -279,7 +272,7 @@ public sealed class LumenSpotlightWindow : Window
         var quickRow = new WrapPanel { Orientation = Orientation.Horizontal };
         void AddQuick(string label, Action act)
         {
-            var btn = new Button { Content = label, Classes = { "ghost" }, Padding = new Thickness(9, 4), FontSize = 11.5, Margin = new Thickness(0, 0, 6, 4) };
+            var btn = new Button { Content = label, Classes = { "ghost" }, Padding = new Thickness(9, 4), FontSize = UiScale.Caption, Margin = new Thickness(0, 0, 6, 4) };
             btn.Click += (_, _) => { Hide(); act(); };
             quickRow.Children.Add(btn);
         }
@@ -305,11 +298,11 @@ public sealed class LumenSpotlightWindow : Window
         double spread = bk.GetDouble("spread_bps") ?? 0;
 
         var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var hl = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var hl = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Gap, VerticalAlignment = VerticalAlignment.Center };
         hl.Children.Add(UiFactory.Badge(mkt == "crypto" ? "加密永续" : "美股", out _, mkt == "crypto" ? "#F59E0B" : "#60A5FA", mkt == "crypto" ? "#24F59E0B" : "#2460A5FA"));
-        hl.Children.Add(new TextBlock { Text = sym, FontSize = 16, FontWeight = FontWeight.Bold });
-        hl.Children.Add(new TextBlock { Text = px > 0 ? $"${JsonExt.FmtPx(px)}" : "--", FontSize = 16, FontWeight = FontWeight.Bold, Classes = { "mono" } });
-        var hr = new TextBlock { Text = $"买一 {JsonExt.FmtPx(bid > 0 ? bid : null)} · 卖一 {JsonExt.FmtPx(ask > 0 ? ask : null)} · 点差 {spread:F1}bp", FontSize = 11, Classes = { "muted", "mono" }, VerticalAlignment = VerticalAlignment.Center };
+        hl.Children.Add(new TextBlock { Text = sym, FontSize = UiScale.Heading, FontWeight = FontWeight.Bold });
+        hl.Children.Add(new TextBlock { Text = px > 0 ? $"${JsonExt.FmtPx(px)}" : "--", FontSize = UiScale.Heading, FontWeight = FontWeight.Bold, Classes = { "mono" } });
+        var hr = new TextBlock { Text = $"买一 {JsonExt.FmtPx(bid > 0 ? bid : null)} · 卖一 {JsonExt.FmtPx(ask > 0 ? ask : null)} · 点差 {spread:F1}bp", FontSize = UiScale.Caption, Classes = { "muted", "mono" }, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(hl, 0); Grid.SetColumn(hr, 1);
         hdr.Children.Add(hl); hdr.Children.Add(hr);
         _resultArea.Children.Add(hdr);
@@ -326,12 +319,12 @@ public sealed class LumenSpotlightWindow : Window
             }
         }
 
-        var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var bOpen = new Button { Content = $"打开 {sym} 图表 (Enter)", Classes = { "primary" }, Padding = new Thickness(10, 4), FontSize = 11.5 };
+        var acts = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Gap };
+        var bOpen = new Button { Content = $"打开 {sym} 图表 (Enter)", Classes = { "primary" }, Padding = new Thickness(10, 4), FontSize = UiScale.Caption };
         bOpen.Click += (_, _) => { Hide(); RestoreMain(); _host.OpenTrade(mkt, sym); };
-        var bStar = new Button { Content = WatchlistService.Contains(mkt, sym) ? "★ 已在自选" : "☆ 加入自选", Classes = { "ghost" }, Padding = new Thickness(10, 4), FontSize = 11.5 };
+        var bStar = new Button { Content = WatchlistService.Contains(mkt, sym) ? "★ 已在自选" : "☆ 加入自选", Classes = { "ghost" }, Padding = new Thickness(10, 4), FontSize = UiScale.Caption };
         bStar.Click += (_, _) => { WatchlistService.AddOrPin(mkt, sym); _host.Toast($"已将 {sym} 加入自选栏", "ok"); bStar.Content = "★ 已在自选"; };
-        var bBuy = new Button { Content = $"模拟买入 $500", Classes = { "success" }, Padding = new Thickness(10, 4), FontSize = 11.5 };
+        var bBuy = new Button { Content = $"模拟买入 $500", Classes = { "success" }, Padding = new Thickness(10, 4), FontSize = UiScale.Caption };
         bBuy.Click += (_, _) => { _input.Text = $"buy {sym} 500"; };
         acts.Children.Add(bOpen); acts.Children.Add(bStar); acts.Children.Add(bBuy);
         _resultArea.Children.Add(acts);
@@ -380,13 +373,13 @@ public sealed class LumenSpotlightWindow : Window
     private static Border MakeSpotlightActionCard(string title, string sub, string badge, string hex, Action onClick)
     {
         var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var l = new StackPanel { Spacing = 3 };
-        l.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeight.SemiBold });
-        l.Children.Add(new TextBlock { Text = sub, FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap });
+        var l = new StackPanel { Spacing = UiScale.Unit };
+        l.Children.Add(new TextBlock { Text = title, FontSize = UiScale.Label, FontWeight = FontWeight.SemiBold });
+        l.Children.Add(new TextBlock { Text = sub, FontSize = UiScale.Caption, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap });
         var bd = UiFactory.Badge(badge, out _, hex, $"#24{hex.TrimStart('#')}");
         Grid.SetColumn(l, 0); Grid.SetColumn(bd, 1);
         g.Children.Add(l); g.Children.Add(bd);
-        var card = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), Padding = new Thickness(12, 9), Cursor = new Cursor(StandardCursorType.Hand), Child = g };
+        var card = new Border { CornerRadius = UiScale.Medium, BorderThickness = new Thickness(1), Padding = new Thickness(12, 9), Cursor = new Cursor(StandardCursorType.Hand), Child = g };
         card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
         card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderHoverBrush"));
         card.PointerPressed += (_, _) => onClick();

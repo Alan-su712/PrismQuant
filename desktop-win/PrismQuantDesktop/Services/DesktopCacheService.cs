@@ -3,13 +3,11 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using PrismQuantDesktop.Controls;
 
 namespace PrismQuantDesktop.Services;
 
-/// <summary>
-/// 桌面端两级持久化 SWR 缓存（内存 ConcurrentDictionary + %LocalAppData%\PrismQuant\cache 磁盘快照）。
-/// 重启应用后依然能在 &lt;30ms 内秒开上一轮研究台分析结果与热门股票/加密 K 线，后台静默更新。
-/// </summary>
+/// <summary>账户、设置、账本和通用接口响应只保留在本次会话。允许跨启动复用的行情与研究结果单独列出。</summary>
 public static class DesktopCacheService
 {
     public sealed record CacheSnapshot(JsonElement Data, DateTime SavedUtc);
@@ -17,63 +15,73 @@ public static class DesktopCacheService
     private sealed class MemEntry
     {
         public JsonElement Data;
+        public List<CandleBar>? Bars;
         public DateTime SavedUtc;
         public long LastAccessTicks;
     }
 
     private const int MaxMemEntries = 120;
     private static readonly object EvictLock = new();
+    private static readonly HashSet<string> ResidentKeys = new();
+
+    internal static void ReserveHistories(IEnumerable<string> keys)
+    {
+        lock (EvictLock)
+        {
+            ResidentKeys.Clear();
+            ResidentKeys.UnionWith(keys);
+        }
+    }
     private static readonly ConcurrentDictionary<string, MemEntry> Mem = new(StringComparer.Ordinal);
     private static readonly ConcurrentDictionary<string, byte> DiskLoading = new(StringComparer.Ordinal);
     private static string CacheDir => DesktopPaths.CacheDir;
     private static int _preloaded;
 
-    private static readonly string[] HotBootKeys =
-    [
-        "home_status_v1",
-        "home_status_tradfi_v1",
-        "home_status_crypto_v1",
-        "home_autopilot_v1",
-        "mkt_mtm_tradfi_v1",
-        "mkt_mtm_crypto_v1",
-        "mkt_status_v1",
-        "mkt_curve_SPY",
-        "mkt_curve_QQQ",
-        "mkt_curve_DIA",
-        "mkt_curve_BTCUSDT",
-        "mkt_curve_ETHUSDT",
-        "mkt_curve_SOLUSDT",
-        "cr_omni_binance_all",
-        "cr_attr_v1",
-        "cr_carry_v1",
-        "pred_overview_v1",
-        "pred_route_a_v1",
-        "rv_overview_v1",
-        "rv_sec_v1",
-        "rv_surv_v1",
-        "rv_pa_v1",
-        "rv_rec_v1",
-        "jnl_ledger_v1",
-        "settings_v1",
-        "inst_altdata_v2",
-        "inst_multipod_blueprint_v2",
-        "inst_hypotheses_v2",
-        "inst_tca_v2",
-        "inst_drift_v2",
-        "res_ai_dispatcher_status",
-        "res_ai_shadow_status",
-        "res_ai_shadow_cands",
-        "opt_chain_SPY_30",
-        "opt_chain_QQQ_30",
-        "opt_chain_NVDA_30",
-        "kline_tradfi_NVDA_1h",
-        "kline_tradfi_SPY_1h",
-        "kline_tradfi_QQQ_1h",
-        "kline_crypto_BTCUSDT_1h",
-        "kline_crypto_ETHUSDT_1h",
-        "term_snap_tradfi_NVDA_1h_paper",
-        "term_snap_crypto_BTCUSDT_1h_paper",
-    ];
+    private static bool CanPersist(string key) =>
+        key.StartsWith("bars_v3_", StringComparison.Ordinal) ||
+        key.StartsWith("opt_chain_", StringComparison.Ordinal) || key == "opt_recent_syms_v1" ||
+        key.StartsWith("res_cs_", StringComparison.Ordinal) || key.StartsWith("res_fac_", StringComparison.Ordinal) ||
+        key.StartsWith("res_sim_", StringComparison.Ordinal) || key.StartsWith("res_reg_", StringComparison.Ordinal) ||
+        key.StartsWith("res_feat_", StringComparison.Ordinal) || key.StartsWith("res_cta_", StringComparison.Ordinal) ||
+        key is "inst_altdata_v2" or "inst_multipod_blueprint_v2";
+
+    private static long _sessionVersion;
+    internal static long SessionVersion => Interlocked.Read(ref _sessionVersion);
+
+    internal static void ClearSession()
+    {
+        lock (EvictLock)
+        {
+            ResidentKeys.Clear();
+            Interlocked.Increment(ref _sessionVersion);
+            foreach (string key in Mem.Keys)
+                if (!CanPersist(key)) Mem.TryRemove(key, out _);
+        }
+    }
+
+    internal static void SetForSession(string key, JsonElement data, long version)
+    {
+        if (key.StartsWith("bars_v3_", StringComparison.Ordinal))
+        {
+            lock (HistoryLocks[key.GetHashCode() & 31])
+                if (version == SessionVersion) Store(key, data);
+            return;
+        }
+        lock (EvictLock)
+            if (version == _sessionVersion) Store(key, data);
+    }
+
+    private static IEnumerable<string> HotBootKeys()
+    {
+        foreach (var (market, symbol, iv) in BackgroundWarmupService.HotKlines)
+            yield return MarketChannel.Select(market, market == "crypto" ? "binance" : "schwab", "auto").CandleKey(symbol, iv);
+        yield return BackgroundWarmupService.ResearchCsKey("tradfi_50", "1d", 3000, "csmom_vol_adj", 8);
+        yield return BackgroundWarmupService.ResearchRegKey("tradfi_50", "NVDA", "1d", 3000);
+        yield return BackgroundWarmupService.ResearchFeatKey("tradfi_50", "NVDA", "1d", 3000);
+        yield return "opt_chain_SPY_30";
+        yield return "opt_chain_QQQ_30";
+        yield return "opt_chain_NVDA_30";
+    }
 
     /// <summary>冷启动时在后台线程池并行将高频磁盘缓存预热至内存，杜绝 UI 线程同步读盘卡顿。</summary>
     public static void PreloadHotDiskKeysAsync()
@@ -81,7 +89,7 @@ public static class DesktopCacheService
         if (Interlocked.Exchange(ref _preloaded, 1) != 0) return;
         _ = Task.Run(() =>
         {
-            Parallel.ForEach(HotBootKeys, new ParallelOptions { MaxDegreeOfParallelism = 4 }, key =>
+            Parallel.ForEach(HotBootKeys(), new ParallelOptions { MaxDegreeOfParallelism = 2 }, key =>
             {
                 TryLoadFromDiskIntoMem(key);
             });
@@ -91,21 +99,21 @@ public static class DesktopCacheService
     private static bool TryLoadFromDiskIntoMem(string key, out MemEntry? loaded)
     {
         loaded = null;
+        if (!CanPersist(key)) return false;
         try
         {
             string path = KeyToPath(key);
             if (!File.Exists(path)) return false;
             DateTime mtime = File.GetLastWriteTimeUtc(path);
-            string raw = File.ReadAllText(path, Encoding.UTF8);
-            if (string.IsNullOrWhiteSpace(raw)) return false;
-            using var doc = JsonDocument.Parse(raw);
+            using var input = File.OpenRead(path);
+            using var doc = JsonDocument.Parse(input);
             var entry = new MemEntry
             {
                 Data = doc.RootElement.Clone(),
                 SavedUtc = mtime,
                 LastAccessTicks = DateTime.UtcNow.Ticks,
             };
-            Mem[key] = entry;
+            entry = Mem.AddOrUpdate(key, entry, (_, current) => current.SavedUtc >= mtime ? current : entry);
             EnforceMemoryCap(key);
             loaded = entry;
             return true;
@@ -119,7 +127,13 @@ public static class DesktopCacheService
     private static void TryLoadFromDiskIntoMem(string key)
     {
         if (Mem.ContainsKey(key)) return;
-        TryLoadFromDiskIntoMem(key, out _);
+        if (TryLoadFromDiskIntoMem(key, out var entry) && entry != null &&
+            key.StartsWith("bars_v3_", StringComparison.Ordinal))
+        {
+            var history = entry.Data.GetObj("klines");
+            if (history.ValueKind != JsonValueKind.Object) history = entry.Data;
+            entry.Bars ??= ParseChart(history);
+        }
     }
 
     /// <summary>纯内存微秒级非阻塞读取（绝不在 UI 线程同步读盘）；若内存未命中则后台静默拉取磁盘副本。</summary>
@@ -135,7 +149,7 @@ public static class DesktopCacheService
                 return true;
             }
         }
-        else if (DiskLoading.TryAdd(key, 1))
+        else if (CanPersist(key) && DiskLoading.TryAdd(key, 1))
         {
             _ = Task.Run(() =>
             {
@@ -147,6 +161,44 @@ public static class DesktopCacheService
         data = default;
         savedUtc = default;
         return false;
+    }
+
+    // 图表会替换最后一根，缓存只保留未修改的列表。新响应替换整个条目。
+    internal static List<CandleBar> ChartBars(string key, JsonElement root, JsonElement history)
+    {
+        if (!Mem.TryGetValue(key, out var entry) || !entry.Data.Equals(root))
+            return ParseChart(history);
+        var rows = entry.Bars ??= ParseChart(history);
+        return new List<CandleBar>(rows);
+    }
+
+    internal static List<CandleBar> ParseChart(JsonElement history)
+    {
+        var bars = ParseCandles(history, "candles");
+        if (bars.Count < 2 || history.GetStr("feed_source", "source") != "schwab_broker_live" ||
+            !MarketChannel.HasSupplement(history)) return bars;
+        var known = bars.Select(b => b.Ts).ToHashSet();
+        long first = bars[0].Ts, last = bars[^1].Ts;
+        foreach (var bar in ParseCandles(history, "robinhood_24_5"))
+            if (bar.Ts > first && bar.Ts < last && known.Add(bar.Ts))
+                bars.Add(bar with { Supplement = true });
+        bars.Sort((a, b) => a.Ts.CompareTo(b.Ts));
+        return bars;
+    }
+
+    private static List<CandleBar> ParseCandles(JsonElement history, string name)
+    {
+        if (!history.TryProp(name, out var raw) || raw.ValueKind != JsonValueKind.Array) return [];
+        var bars = new List<CandleBar>(raw.GetArrayLength());
+        foreach (var c in raw.EnumerateArray())
+            bars.Add(new CandleBar(
+                (long)(c.GetDouble("t", "ts", "time") ?? 0),
+                c.GetDouble("o", "open") ?? 0,
+                c.GetDouble("h", "high") ?? 0,
+                c.GetDouble("l", "low") ?? 0,
+                c.GetDouble("c", "close") ?? 0,
+                c.GetDouble("v", "volume") ?? 0));
+        return bars;
     }
 
     public static bool IsFresh(string key, TimeSpan maxAge)
@@ -190,24 +242,65 @@ public static class DesktopCacheService
         return false;
     }
 
+    // 同一历史的短窗口和全量请求可能并发返回。按键串行完成时间检查与替换。
+    private static readonly object[] HistoryLocks = Enumerable.Range(0, 32).Select(_ => new object()).ToArray();
+
     public static void Set(string key, JsonElement data)
     {
+        if (key.StartsWith("bars_v3_", StringComparison.Ordinal)) SetForSession(key, data, SessionVersion);
+        else Store(key, data);
+    }
+
+    private static void Store(string key, JsonElement data)
+    {
         if (data.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null) return;
+        if (key.StartsWith("bars_v3_", StringComparison.Ordinal) &&
+            (Mem.TryGetValue(key, out var old) || TryLoadFromDiskIntoMem(key, out old)) && old != null)
+        {
+            var previous = old.Data.GetObj("klines");
+            if (previous.ValueKind != JsonValueKind.Object) previous = old.Data;
+            var next = data.GetObj("klines");
+            bool wrapped = next.ValueKind == JsonValueKind.Object;
+            if (!wrapped) next = data;
+            if (previous.GetStr("feed_source", "source") == next.GetStr("feed_source", "source") &&
+                previous.TryProp("candles", out var before) && before.ValueKind == JsonValueKind.Array && before.GetArrayLength() > 0 &&
+                next.TryProp("candles", out var after) && after.ValueKind == JsonValueKind.Array && after.GetArrayLength() > 0)
+            {
+                static double Stamp(JsonElement c) => c.GetDouble("t", "ts", "time") ?? 0;
+                if (Stamp(after[after.GetArrayLength() - 1]) < Stamp(before[before.GetArrayLength() - 1])) return;
+                int capacity = next.GetStr("interval") == "1d" || before.GetArrayLength() > 1000 ? 4096 : 1000;
+                if (Stamp(before[0]) < Stamp(after[0]) && after.GetArrayLength() < capacity)
+                {
+                    double first = Stamp(after[0]);
+                    var rows = before.EnumerateArray().TakeWhile(c => Stamp(c) < first)
+                        .Concat(after.EnumerateArray()).TakeLast(capacity).ToArray();
+                    var fields = next.EnumerateObject().ToDictionary(x => x.Name, x => x.Value);
+                    fields["candles"] = JsonSerializer.SerializeToElement(rows);
+                    fields["count"] = JsonSerializer.SerializeToElement(rows.Length);
+                    if (wrapped)
+                    {
+                        var root = data.EnumerateObject().ToDictionary(x => x.Name, x => x.Value);
+                        root["klines"] = JsonSerializer.SerializeToElement(fields);
+                        data = JsonSerializer.SerializeToElement(root);
+                    }
+                    else data = JsonSerializer.SerializeToElement(fields);
+                }
+            }
+        }
         var cloned = data.Clone();
         var now = DateTime.UtcNow;
-        if (Mem.Count >= MaxMemEntries && !Mem.ContainsKey(key))
-            EnforceMemoryCap(key);
-        Mem[key] = new MemEntry
+        var entry = new MemEntry
         {
             Data = cloned,
             SavedUtc = now,
             LastAccessTicks = now.Ticks,
         };
+        Mem[key] = entry;
         EnforceMemoryCap(key);
-
-        string raw;
-        try { raw = cloned.GetRawText(); }
-        catch { return; }
+        if (!CanPersist(key)) return;
+        if (cloned.ValueKind == JsonValueKind.Object &&
+            (cloned.TryGetProperty("account", out _) || cloned.TryGetProperty("paper_ledger", out _) ||
+             cloned.TryGetProperty("live_ledger", out _) || cloned.TryGetProperty("book", out _))) return;
 
         _ = Task.Run(() =>
         {
@@ -216,8 +309,15 @@ public static class DesktopCacheService
                 Directory.CreateDirectory(CacheDir);
                 string path = KeyToPath(key);
                 string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
-                File.WriteAllText(tmp, raw, Encoding.UTF8);
-                File.Move(tmp, path, overwrite: true);
+                if (!Mem.TryGetValue(key, out var active) || active != entry) return;
+                using (var stream = File.Create(tmp))
+                using (var writer = new Utf8JsonWriter(stream)) cloned.WriteTo(writer);
+                lock (EvictLock)
+                {
+                    if (Mem.TryGetValue(key, out var latest) && latest == entry)
+                        File.Move(tmp, path, overwrite: true);
+                    else File.Delete(tmp);
+                }
             }
             catch { }
         });
@@ -233,7 +333,7 @@ public static class DesktopCacheService
             // 一次多腾出少量槽位（最多 16），避免稳态频繁排序扫描
             int removeCount = Math.Min(Mem.Count - 1, overflow + Math.Min(16, MaxMemEntries / 8));
             foreach (var oldKey in Mem
-                .Where(kv => !string.Equals(kv.Key, keepKey, StringComparison.Ordinal))
+                .Where(kv => kv.Key != keepKey && !ResidentKeys.Contains(kv.Key))
                 .OrderBy(kv => kv.Value.LastAccessTicks)
                 .Take(removeCount)
                 .Select(kv => kv.Key)
@@ -285,7 +385,7 @@ public static class DesktopCacheService
 
     public static string FormatAgeBadge(DateTime savedUtc)
     {
-        var local = savedUtc.ToLocalTime();
+        var local = savedUtc.AtDisplayZone();
         var span = DateTime.UtcNow - savedUtc;
         if (span.TotalMinutes < 1) return LocaleService.T($"缓存 {local:HH:mm:ss}", $"Cached {local:HH:mm:ss}");
         if (span.TotalHours < 24) return LocaleService.T($"缓存 {local:HH:mm}", $"Cached {local:HH:mm}");

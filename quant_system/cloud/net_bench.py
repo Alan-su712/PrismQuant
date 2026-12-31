@@ -19,9 +19,22 @@ ALL_BENCH_VENUES: tuple[str, ...] = ("binance", "bybit", "okx", "schwab", "polym
 
 
 def measure_tcp_tls_rtt_ms(host: str, port: int, *, timeout_s: float = 5.0) -> dict[str, Any]:
-    """分别测量纯 TCP RTT（最接近常驻 WS 单程/往返基线）与完整 TLS 握手耗时。"""
+    from http.client import HTTPConnection
+    from quant_system.net.market_proxy import market_proxy
+
+    pin = market_proxy()
     t0 = time.perf_counter()
-    raw_sock = socket.create_connection((host, int(port)), timeout=timeout_s)
+    if pin:
+        tunnel = HTTPConnection("127.0.0.1", int(pin.rsplit(":", 1)[1]), timeout=timeout_s)
+        tunnel.set_tunnel(host, int(port))
+        try:
+            tunnel.connect()
+            raw_sock = tunnel.sock
+        except Exception:
+            tunnel.close()
+            raise
+    else:
+        raw_sock = socket.create_connection((host, int(port)), timeout=timeout_s)
     tcp_ms = (time.perf_counter() - t0) * 1000.0
     try:
         ctx = ssl.create_default_context()
@@ -29,7 +42,7 @@ def measure_tcp_tls_rtt_ms(host: str, port: int, *, timeout_s: float = 5.0) -> d
         with ctx.wrap_socket(raw_sock, server_hostname=host) as tls_sock:
             tls_ms = (time.perf_counter() - t_tls) * 1000.0
             proto = tls_sock.version() or ""
-        return {"ok": True, "tcp_rtt_ms": round(tcp_ms, 2), "tls_handshake_ms": round(tls_ms, 2), "tls_version": proto}
+        return {"ok": True, "via_proxy": bool(pin), "tcp_rtt_ms": round(tcp_ms, 2), "tls_handshake_ms": round(tls_ms, 2), "tls_version": proto}
     finally:
         try:
             raw_sock.close()
@@ -70,6 +83,8 @@ def benchmark_venue_latency(
                 "ok": True,
                 "host": f"{host}:{port}",
                 "samples": len(tcp_runs),
+                "via_proxy": m.get("via_proxy", False),
+                "proxy_connect_p50_ms": round(p50, 2) if m.get("via_proxy") else None,
                 "tcp_rtt_min_ms": round(tcp_sorted[0], 2),
                 "tcp_rtt_p50_ms": round(p50, 2),
                 "tcp_rtt_max_ms": round(tcp_sorted[-1], 2),

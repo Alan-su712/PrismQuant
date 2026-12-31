@@ -160,14 +160,16 @@ def test_dashboard_radar_h19_options_and_refresh_csrf(tmp_path: Path):
     radar_path = tmp_path / "risk_radar.json"
     h19_path = tmp_path / "h19_watchlist.json"
     opt_dir = tmp_path / "options_snapshots"
-    radar_path.write_text(json.dumps({"read_only": True, "account": {"liquidation_value_usd": 10000.0}}), encoding="utf-8")
+    radar_path.write_text(json.dumps({"read_only": True, "venue": "schwab", "market_track": "us_equity",
+                                     "account": {"liquidation_value_usd": 10000.0}}), encoding="utf-8")
     h19_path.write_text(json.dumps({"source": "live_schwab_sec", "holdings": [{"rank": 1, "symbol": "AAPL"}]}), encoding="utf-8")
 
     called = {"n": 0}
 
     def _fake_refresh():
         called["n"] += 1
-        data = {"read_only": True, "account": {"liquidation_value_usd": 10123.45}}
+        data = {"read_only": True, "venue": "schwab", "market_track": "us_equity",
+                "account": {"liquidation_value_usd": 10123.45}}
         radar_path.write_text(json.dumps(data), encoding="utf-8")
         return data
 
@@ -240,19 +242,25 @@ def test_dashboard_radar_h19_options_and_refresh_csrf(tmp_path: Path):
         srv.server_close()
 
 
-def test_validate_paper_and_live_gate(tmp_path: Path):
+def test_validate_paper_and_live_gate(tmp_path: Path, monkeypatch):
+    from quant_system.engine.paper_validation import paper_scope
+
     logs_dir = tmp_path / "logs"
     ledger_path = tmp_path / "paper.json"
     val_path = tmp_path / "paper_validation.json"
     journal = Journal(logs_dir)
 
-    # 写入 2026-11-11 到 2026-11-19 共 9 个日历日（含 >=5 个交易日）的无崩溃心跳
+    monkeypatch.setattr("quant_system.engine.paper_validation.LOGS_DIR", logs_dir)
+    monkeypatch.setattr("quant_system.engine.paper_validation.PAPER_LEDGER_PATH", ledger_path)
+    # 使用已过去的合成日期，避免验收依赖运行当天。
+    start = datetime(2024, 1, 2, 10, 0, tzinfo=ET)
+    pb = PaperBroker(ledger_path, initial_capital=100.0, paper_scope=paper_scope("schwab", "core_index"))
     for offset in range(9):
-        dt = datetime(2026, 11, 11, 10, 0, tzinfo=ET) + timedelta(days=offset)
-        journal.record("loop", {"mode": "paper"}, now=dt)
+        dt = start + timedelta(days=offset)
+        journal.record("loop", {"mode": "paper", **pb.paper_scope()}, now=dt)
 
-    pb = PaperBroker(ledger_path, initial_capital=100.0)
-    pb._ledger["fills"] = [{"symbol": "SPY", "side": "BUY", "quantity": 0.1, "price": 500.0, "notional": 50.0}]  # noqa: SLF001
+    pb._ledger["fills"] = [{"symbol": "SPY", "side": "BUY", "quantity": 0.1, "price": 500.0,
+                            "notional": 50.0, "timestamp": start.isoformat()}]  # noqa: SLF001
     pb._ledger["cash"] = 50.0  # noqa: SLF001
     pb._ledger["positions"] = {"SPY": {"quantity": 0.1, "avg_price": 500.0}}  # noqa: SLF001
     pb._save()  # noqa: SLF001
@@ -263,8 +271,8 @@ def test_validate_paper_and_live_gate(tmp_path: Path):
 
     # 补足至 95 个日历日（含 >=60 个交易日）后满足默认 3 个月验收门槛
     for offset in range(9, 95):
-        dt = datetime(2026, 11, 11, 10, 0, tzinfo=ET) + timedelta(days=offset)
-        journal.record("loop", {"mode": "paper"}, now=dt)
+        dt = start + timedelta(days=offset)
+        journal.record("loop", {"mode": "paper", **pb.paper_scope()}, now=dt)
 
     res = validate_paper(logs_dir=logs_dir, ledger_path=ledger_path, output_path=val_path)
     assert res["pass"] is True and res["calendar_days"] == 95 and res["trading_days"] >= 60

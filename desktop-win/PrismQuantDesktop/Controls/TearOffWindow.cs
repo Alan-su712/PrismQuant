@@ -65,9 +65,9 @@ public sealed class TearOffWindow : Window
             ("🟢 绿组联动", "green"),
             ("⚪ 独立窗口", "none"),
         ], 108, _linkGroup switch { "blue" => 1, "green" => 2, "none" => 3, _ => 0 });
-        _cmbLink.Height = 24;
-        _cmbLink.MinHeight = 24;
-        _cmbLink.FontSize = 11;
+        _cmbLink.Height = UiScale.CompactControl;
+        _cmbLink.MinHeight = UiScale.CompactControl;
+        _cmbLink.FontSize = UiScale.Caption;
         _cmbLink.SelectionChanged += (_, _) =>
         {
             _linkGroup = UiFactory.GetComboTag(_cmbLink, "red");
@@ -76,19 +76,19 @@ public sealed class TearOffWindow : Window
 
         var topBar = new Border
         {
-            Height = 36,
+            Height = UiScale.Tab,
             BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(12, 0, 6, 0),
         };
         topBar.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSidebarBrush"));
         topBar.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
-        var titleSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var titleSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Gap, VerticalAlignment = VerticalAlignment.Center };
         titleSp.Children.Add(UiFactory.MakePrismLogo(17));
-        titleSp.Children.Add(new TextBlock { Text = title, FontSize = 12.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        titleSp.Children.Add(new TextBlock { Text = title, FontSize = UiScale.Body, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
         titleSp.Children.Add(UiFactory.Badge("Tear-Off", out _, "#38BDF8", "#2238BDF8"));
 
-        var rightSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        var rightSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit, VerticalAlignment = VerticalAlignment.Center };
         var btnClose = new Button { Content = UiFactory.MakeIcon("IconClose", 11), Classes = { "win-cap", "win-close" }, Height = 30 };
         btnClose.Click += (_, _) => Close();
         rightSp.Children.Add(_cmbLink);

@@ -169,7 +169,8 @@ class _Resp:
 
 
 class _FakeRaw:
-    def __init__(self):
+    def __init__(self, clock):
+        self.clock = clock
         self.positions = []
         self.orders = []
         self.order_status = ("WORKING", 0.0)
@@ -185,10 +186,11 @@ class _FakeRaw:
         return _Resp(200, list(self.orders))
 
     def place_order(self, h, spec):
+        self.detail = dict(spec, orderId="555", accountHash=h, enteredTime=self.clock().isoformat())
         return _Resp(201, headers={"Location": f"/trader/v1/accounts/{h}/orders/555"})
 
     def get_order(self, oid, h):
-        return _Resp(200, {"status": self.order_status[0], "filledQuantity": self.order_status[1]})
+        return _Resp(200, dict(self.detail, status=self.order_status[0], filledQuantity=self.order_status[1]))
 
 
 class _Fast(RateLimiter):
@@ -197,8 +199,8 @@ class _Fast(RateLimiter):
 
 
 def test_bug6_eventual_consistency_grace(tmp_path: Path):
-    raw = _FakeRaw()
     t = {"now": datetime(2026, 11, 19, 15, 0, tzinfo=timezone.utc)}
+    raw = _FakeRaw(lambda: t["now"])
     client = SchwabClient(client_factory=lambda: raw, rate_limiter=_Fast(), clock=lambda: t["now"])
     lb = LiveBroker(client, ledger_path=tmp_path / "l.json", clock=lambda: t["now"])
     lb.sync()

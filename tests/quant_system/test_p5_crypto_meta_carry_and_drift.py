@@ -62,8 +62,9 @@ class _FakeMetaCarry4hAdapter:
         base_time: datetime | None = None,
         shift_bars: int = 0,
     ) -> None:
-        self.base_time = base_time or datetime(2026, 10, 1, 0, 0, tzinfo=timezone.utc)
+        self.base_time = base_time or datetime(2026, 11, 17, 8, 0, tzinfo=timezone.utc)
         self.shift_bars = int(shift_bars)
+        self.observed_at = self.base_time + timedelta(hours=4 * (180 + self.shift_bars))
         self.profile = ExchangeProfile(
             venue_id="binance",
             display_name="Binance Fake 4h",
@@ -165,7 +166,8 @@ class _FakeMetaCarry4hAdapter:
     ) -> list[Bar]:
         assert interval == "4h"
         assert closed_only is True
-        bars = self._build_bars(symbol, limit=limit)
+        # 查询上限只截断已有历史，不能把未来样本变成本轮最新价。
+        bars = self._build_bars(symbol, limit=180)[-limit:]
         self._last_prices[symbol.upper()] = bars[-1].close
         return bars
 
@@ -239,6 +241,8 @@ def test_meta_carry_4h_runner_uses_live_weights_guard_and_rebalance_cadence(
             venue="binance",
             execution_mode="paper",
             crypto_strategy_mode="meta_carry_4h",
+            # 这里核验立即成交时的风控和反向换仓。挂单等后续成交的行为单独验证。
+            crypto_maker_only_entry=False,
             crypto_paper_capital_usd=10_000.0,
         ),
         cfg_path,
@@ -329,6 +333,7 @@ def test_meta_carry_4h_runner_uses_live_weights_guard_and_rebalance_cadence(
 
     # 同一 4h 闭盘窗口内再次触发周期：不重复折腾开平仓
     guard_count_before = len(guard_checks)
+    adapter.observed_at = ref_now + timedelta(minutes=10)
     res2 = run_alpha_x_cycle(
         venue_id="binance",
         symbols=syms,
@@ -372,7 +377,7 @@ def test_meta_carry_4h_runner_uses_live_weights_guard_and_rebalance_cadence(
             "meta_active": True,
             "bars_used": 180,
             "symbols_evaluated": len(bars_map),
-            "as_of_ts": last_ts + 14_400,
+            "as_of_ts": last_ts,
             "preset": "lopez_meta_crypto_carry_trend",
             "error": None,
         }
@@ -382,6 +387,9 @@ def test_meta_carry_4h_runner_uses_live_weights_guard_and_rebalance_cadence(
         _mock_flipped_weights,
     )
 
+    # 让行情和目标一起推进一根，不能用凭空提前的目标时间强制调仓。
+    adapter.shift_bars += 1
+    adapter.observed_at = ref_now + timedelta(hours=4)
     res3 = run_alpha_x_cycle(
         venue_id="binance",
         symbols=syms,
@@ -736,6 +744,18 @@ def test_dual_paper_drift_crypto_fee_drift_alert_and_no_heavy_arrays(tmp_path: P
         }),
         encoding="utf-8",
     )
+    # 原样例只有手续费。缺失资金费必须待核，明确为零时才可报告费用一致。
+    pending = compute_dual_domain_paper_drift(
+        runtime_dir=rt_dir, venue="binance", lookback_days=7, persist=False, now=ref_now,
+    )
+    assert pending["crypto"]["status"] == "WATCH"
+    assert pending["crypto"]["actual_funding_usd"] is None
+    assert not pending["crypto"]["live_gate_passed"]
+    book = c_dir / "alpha_x_state.json"
+    state = json.loads(book.read_text(encoding="utf-8"))
+    for row in state["closed_trades"]:
+        row.update(funding_complete=True, funding_net_usd=0.0)
+    book.write_text(json.dumps(state), encoding="utf-8")
     res_ok = compute_dual_domain_paper_drift(
         runtime_dir=rt_dir,
         venue="binance",
@@ -847,7 +867,7 @@ def test_meta_carry_4h_excludes_tradfi_perps_for_cross_market_orthogonality(tmp_
         adapter=adapter,
         state_path=tmp_path / "state_ortho.json",
         attribution_path=tmp_path / "attr_ortho.json",
-        now=datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc),
+        now=adapter.observed_at,
     )
     assert res["ok"] is True
     assert res["strategy_mode"] == "meta_carry_4h"

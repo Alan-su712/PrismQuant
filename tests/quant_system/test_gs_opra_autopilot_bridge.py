@@ -435,7 +435,7 @@ def test_opra_sync_enqueues_edfs_data_ingested_event_on_success(
 
     mock_edfs = _MockEDFSScheduler()
     orch = _make_orchestrator(tmp_path, edfs_scheduler=mock_edfs)
-    rth_utc = datetime(2026, 6, 15, 17, 0, tzinfo=timezone.utc)  # 周一 13:00 EDT
+    rth_utc = datetime(2026, 6, 15, 19, 50, tzinfo=timezone.utc)
     monkeypatch.setattr(orch, "_current_utc_now", lambda: rth_utc)
     monkeypatch.setattr(
         schwab_chain,
@@ -449,13 +449,20 @@ def test_opra_sync_enqueues_edfs_data_ingested_event_on_success(
         },
     )
 
-    # 场景 1：返回 2 条有效标的 + 1 条 error 记录 -> 推送 1 条 DATA_INGESTED，symbols_count=2
+    # 两条合格快照和一条失败请求。盘中摘要不能触发研究。
+    ms = int(rth_utc.timestamp()) * 1000 - 500
+    verified = dict(quality="verified", spot=100, captured_utc=rth_utc.isoformat(),
+                    iv_30d=0.24, iv_90d=0.2, term_ratio_30_90=1.2, skew_25d=0.04,
+                    total_net_gex_m=-2, left_tail_prob=0.08, daily_bars=120)
+    proof = dict(version=1, realtime=True, min_quote_ms=ms, max_quote_ms=ms, spot_quote_ms=ms)
     monkeypatch.setattr(
         schwab_chain,
         "collect_live_option_snapshots",
         lambda **_kw: [
-            {"symbol": "SPY", "as_of_date": "2026-06-15", "data_source": "schwab_opra_live", "n_contracts": 80},
-            {"symbol": "QQQ", "as_of_date": "2026-06-15", "data_source": "schwab_opra_live", "n_contracts": 65},
+            {**verified, "symbol": "SPY", "as_of_date": "2026-06-15", "data_source": "schwab_opra_live",
+             "n_contracts": 80, "opra_proof": dict(proof, contracts=80)},
+            {**verified, "symbol": "QQQ", "as_of_date": "2026-06-15", "data_source": "schwab_opra_live",
+             "n_contracts": 65, "opra_proof": dict(proof, contracts=65)},
             {"symbol": "IWM", "error": "HTTP 503"},
         ],
     )

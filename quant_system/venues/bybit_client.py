@@ -20,6 +20,8 @@ from quant_system.io_utils import (
 )
 from quant_system.paths import spot_cost_basis_path
 from quant_system.venues.base import (
+    confirmed_fill,
+    SpotPosition,
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
@@ -30,9 +32,15 @@ from quant_system.venues.base import (
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
+    spot_limit_terms,
+    spot_available,
+    verified_spot_order,
+    verified_spot_submission,
+    verify_order_terms,
     unpack_place_limit_args,
 )
 from quant_system.venues.crypto_protocol import (
+    guarded_spot_submission,
     BYBIT_FALLBACK_BASES,
     DEFAULT_BYBIT_BASE_URL,
     IDEMPOTENT_HTTP_METHODS,
@@ -40,7 +48,6 @@ from quant_system.venues.crypto_protocol import (
     execute_bybit_v5_signed_request,
     execute_public_request,
     filter_query_items,
-    format_decimal as _fmt_decimal,
     sync_bybit_server_time,
     unwrap_bybit_v5_payload,
 )
@@ -100,13 +107,21 @@ def _normalize_bybit_status(raw_status: Any) -> str:
         return "FILLED"
     if s == "PARTIALLYFILLED":
         return "PARTIALLY_FILLED"
-    if s == "PARTIALLYFILLED_CANCELED":
+    if s in {"PARTIALLYFILLED_CANCELED", "PARTIALLYFILLEDCANCELED"}:
         return "CANCELED"
     if s == "REJECTED":
         return "REJECTED"
     if s in {"NEW", "CREATED", "UNTRIGGERED"}:
         return "NEW"
     return s or "UNKNOWN"
+
+
+def _order_fill(item: dict[str, Any]) -> tuple[str, float]:
+    raw = str(item.get("orderStatus") or "").strip().upper()
+    if raw in {"PARTIALLYFILLED_CANCELED", "PARTIALLYFILLEDCANCELED"} and to_float(item.get("cumExecQty")) <= 0:
+        return "PARTIALLY_FILLED", -1.0
+    status = _normalize_bybit_status(raw)
+    return status, confirmed_fill(item.get("cumExecQty"), status)
 
 
 class BybitSpotClient:
@@ -371,7 +386,7 @@ class BybitSpotClient:
             cmap[sym] = {"avg_price": round(new_avg, 8), "quantity": round(new_qty, 8), "updated_at": ts}
         elif norm_side == "SELL":
             rem_qty = max(0.0, old_qty - qty)
-            if rem_qty <= 1e-8:
+            if rem_qty < 1e-8:
                 cmap.pop(sym, None)
             elif old_avg > 0.0:
                 cmap[sym] = {"avg_price": round(old_avg, 8), "quantity": round(rem_qty, 8), "updated_at": ts}
@@ -425,41 +440,47 @@ class BybitSpotClient:
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
         acct = str(account_id or "bybit-spot").strip() or "bybit-spot"
         res = self._signed_request("GET", "/v5/account/wallet-balance", params=[("accountType", "UNIFIED")])
-        acct_list = res.get("list") or []
-        if not isinstance(acct_list, list) or not acct_list or not isinstance(acct_list[0], dict):
+        acct_list = res.get("list") if isinstance(res, dict) else None
+        if (not isinstance(acct_list, list) or len(acct_list) != 1 or not isinstance(acct_list[0], dict)
+                or acct_list[0].get("accountType", "UNIFIED") != "UNIFIED"):
             raise BrokerError("other", "Bybit 钱包余额返回结构无效")
-        coins = acct_list[0].get("coin") or []
+        coins = acct_list[0].get("coin")
         if not isinstance(coins, list):
-            coins = []
+            raise BrokerError("blocked", "Bybit 缺少统一账户资产明细")
 
         cmap = self._load_cost_basis_map()
         cmap_dirty = False
         cash = 0.0
         positions: dict[str, Position] = {}
+        seen: set[str] = set()
         for row in coins:
-            if not isinstance(row, dict):
-                continue
-            coin = str(row.get("coin") or "").strip().upper()
-            if not coin:
-                continue
-            borrow = to_float(row.get("borrowAmount"))
-            if borrow > 1e-6:
-                raise BrokerError("blocked", f"检测到 Bybit {coin} 借币负债 ({borrow})，系统仅支持无杠杆纯现货")
-            wallet_bal = to_float(row.get("walletBalance", row.get("equity")))
-            locked = to_float(row.get("locked"))
-            if wallet_bal < -1e-6:
-                raise BrokerError("blocked", f"检测到 Bybit {coin} 负资产 ({wallet_bal})，已阻断")
+            if not isinstance(row, dict) or not isinstance(row.get("coin"), str):
+                raise BrokerError("blocked", "Bybit 资产明细无效")
+            coin = row["coin"].strip().upper()
+            if not coin or coin in seen:
+                raise BrokerError("blocked", "Bybit 资产币种缺失或重复")
+            seen.add(coin)
+            if any(to_float(row.get(key, 0), -1.0) != 0 for key in ("borrowAmount", "spotBorrow")):
+                raise BrokerError("blocked", "Bybit 借币负债未知或非零，仅支持无杠杆现货")
+            wallet_bal = to_float(row.get("walletBalance"), -1.0)
+            locked = to_float(row.get("locked", 0), -1.0)
+            if not 0 <= locked <= wallet_bal:
+                raise BrokerError("blocked", "Bybit 余额或冻结数量无效")
+            spendable = spot_available(row["walletBalance"], row.get("locked", 0))
+            if "free" in row:
+                spendable = min(spendable, spot_available(row["free"]))
+            if "locked" not in row and "free" not in row:
+                if coin == "USDT":
+                    raise BrokerError("blocked", "Bybit 可用余额无法核实")
+                spendable = 0.0
             if coin == "USDT":
-                avail = row.get("free") if row.get("free") not in (None, "") else row.get("availableToWithdraw")
-                cash = round(
-                    to_float(avail, default=max(0.0, wallet_bal - locked)),
-                    6,
-                )
+                # 统一账户权益包含衍生品盈亏，已弃用的可提现字段也不能代替现货余额。
+                cash = spendable
                 continue
             if coin in _CASH_COINS:
                 continue
             sym = f"{coin}USDT"
-            if wallet_bal <= 1e-8:
+            if wallet_bal == 0:
                 if sym in cmap:
                     cmap.pop(sym, None)
                     cmap_dirty = True
@@ -492,7 +513,7 @@ class BybitSpotClient:
             last_px = self._last_prices.get(sym, 0.0)
             val_px = last_px if last_px > 0.0 else avg_px
             mkt_val = to_float(row.get("usdValue"), default=round(wallet_bal * val_px, 4))
-            positions[sym] = Position(symbol=sym, quantity=wallet_bal, avg_price=avg_px, market_value=mkt_val)
+            positions[sym] = SpotPosition(symbol=sym, quantity=wallet_bal, available_quantity=spendable, avg_price=avg_px, market_value=mkt_val)
         if cmap_dirty:
             self._save_cost_basis_map(cmap)
         return acct, cash, positions
@@ -510,17 +531,18 @@ class BybitSpotClient:
         if symbol:
             params.append(("symbol", to_venue_symbol(symbol, self.venue_id)))
         res = self._signed_request("GET", "/v5/order/realtime", params=params)
-        rows = res.get("list") or []
-        if not isinstance(rows, list):
-            return []
+        # 未读完的挂单页不能证明当前没有挂单。
+        rows = res.get("list") if isinstance(res, dict) else None
+        if not isinstance(rows, list) or res.get("category") != "spot" or res.get("nextPageCursor") != "":
+            raise BrokerError("blocked", "Bybit 现货挂单快照不完整或渠道不符")
         orders: list[OpenOrder] = []
         for row in rows:
-            if not isinstance(row, dict):
-                continue
+            if not isinstance(row, dict) or row.get("category", "spot") != "spot":
+                raise BrokerError("blocked", "Bybit 现货挂单记录异常")
             oid = str(row.get("orderId") or "").strip()
             sym = from_venue_symbol(str(row.get("symbol") or ""), self.venue_id)
-            if not oid or not sym:
-                continue
+            if not oid or not sym or str(row.get("side")).strip().upper() not in {"BUY", "SELL"} or to_float(row.get("qty")) <= 0:
+                raise BrokerError("blocked", "Bybit 现货挂单缺少有效的编号、标的、方向或数量")
             status = _normalize_bybit_status(row.get("orderStatus"))
             if status in {"FILLED", "CANCELED", "REJECTED"}:
                 continue
@@ -555,7 +577,7 @@ class BybitSpotClient:
             return to_venue_symbol(cached, self.venue_id), raw
         raise BrokerError("rejected", f"Bybit Spot 订单 {raw} 缺少对应交易对 symbol")
 
-    def place_limit(self, *args: Any, **kwargs: Any) -> str:
+    def place_limit(self, *args: Any, report_submission: Any = None, pre_submit_check: Callable[[], bool] | None = None, **kwargs: Any) -> str:
         kw = dict(kwargs)
         explicit_cid = kw.pop("client_order_id", None) or kw.pop("orderLinkId", None)
         _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kw)
@@ -566,12 +588,8 @@ class BybitSpotClient:
             raise BrokerError("rejected", f"Bybit 不支持的委托方向：{side}")
         if not (math.isfinite(float(qty)) and math.isfinite(float(limit_price))) or qty <= 0 or limit_price <= 0:
             raise BrokerError("rejected", "Bybit 下单数量与限价必须为有限正数 (> 0)")
-        qty_str = _fmt_decimal(qty, 8 if float(qty) < 0.001 else 6)
-        px_str = _fmt_decimal(limit_price, 8 if float(limit_price) < 0.01 else 6)
-        qty_val = to_float(qty_str, 0.0)
-        px_val = to_float(px_str, 0.0)
-        if qty_val <= 0.0 or px_val <= 0.0:
-            raise BrokerError("rejected", "Bybit 下单数量或限价经精度规整后为 0")
+        qty_str, px_str = spot_limit_terms(self, venue_sym, norm_side, qty, limit_price, report_submission)
+        qty_val, px_val = float(qty_str), float(px_str)
 
         order_link_id = str(explicit_cid or generate_client_order_id("PQBYS"))
         # 硬锁纯现货与零杠杆：category="spot", isLeverage=0
@@ -586,10 +604,12 @@ class BybitSpotClient:
             "isLeverage": 0,
             "orderLinkId": order_link_id,
         }
-        res = self._signed_request("POST", "/v5/order/create", json_body=body)
-        oid = str(res.get("orderId") or "").strip()
-        if not oid:
-            raise BrokerError("other", "Bybit 下单未返回有效 orderId")
+        with guarded_spot_submission(pre_submit_check):
+            res = self._signed_request("POST", "/v5/order/create", json_body=body)
+        oid = verified_spot_submission(
+            res, venue_sym, norm_side, qty_val, order_link_id, quantity_key="qty", price=px_val,
+            client_key="orderLinkId", fill_key="cumExecQty", status_key="orderStatus", report=report_submission,
+        )
         self._order_symbols[oid] = internal_sym
         self._order_meta[oid] = {
             "symbol": internal_sym,
@@ -635,38 +655,36 @@ class BybitSpotClient:
             raise
         if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
             return None
-        item = rows[0]
-        oid = str(item.get("orderId") or "").strip()
-        sym = from_venue_symbol(str(item.get("symbol") or symbol or ""), self.venue_id)
+        item = verified_spot_order(rows, to_venue_symbol(symbol or "", self.venue_id), client_ref=("orderLinkId", cid))
+        status, filled = _order_fill(item)
+        oid = str(item["orderId"]).strip()
+        sym = from_venue_symbol(item["symbol"], self.venue_id)
         if oid:
             self._order_symbols[oid] = sym
         return {
             "order_id": oid,
-            "client_order_id": str(item.get("orderLinkId") or cid),
+            "client_order_id": item["orderLinkId"],
             "symbol": sym,
             "side": str(item.get("side") or "").strip().upper(),
             "quantity": to_float(item.get("qty")),
-            "filled_quantity": to_float(item.get("cumExecQty")),
+            "filled_quantity": filled,
             "limit_price": to_float(item.get("price")),
-            "status": _normalize_bybit_status(item.get("orderStatus")),
+            "status": status,
         }
 
-    def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
+    def get_order_status(self, *args: Any, expected_order: dict | None = None, **kwargs: Any) -> tuple[str, float]:
         _acct_id, order_id, explicit_sym = unpack_order_ref_args(*args, **kwargs)
-        raw = str(order_id or "").strip()
-        raw_oid = raw.split(":", 1)[1].strip() if ":" in raw else raw
-        params: list[tuple[str, Any]] = [("category", "spot"), ("orderId", raw_oid)]
-        if explicit_sym:
-            params.append(("symbol", to_venue_symbol(explicit_sym, self.venue_id)))
+        venue_sym, raw_oid = self._resolve_order_symbol_and_id(order_id, explicit_sym)
+        params: list[tuple[str, Any]] = [("category", "spot"), ("orderId", raw_oid), ("symbol", venue_sym)]
         res = self._signed_request("GET", "/v5/order/realtime", params=params)
         rows = res.get("list") or []
         if not rows:
             res = self._signed_request("GET", "/v5/order/history", params=params)
             rows = res.get("list") or []
         if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-            item = rows[0]
-            status = _normalize_bybit_status(item.get("orderStatus"))
-            filled = to_float(item.get("cumExecQty"))
+            item = verified_spot_order(rows, venue_sym, raw_oid)
+            verify_order_terms(item, expected_order, "qty", "orderLinkId")
+            status, filled = _order_fill(item)
             meta = self._order_meta.get(raw_oid)
             if meta and filled > float(meta.get("recorded_qty") or 0.0) + 1e-12:
                 delta = filled - float(meta.get("recorded_qty") or 0.0)

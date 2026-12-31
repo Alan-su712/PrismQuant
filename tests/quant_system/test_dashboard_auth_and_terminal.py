@@ -105,6 +105,58 @@ def test_dashboard_auth_manager_lifecycle_and_lockout(tmp_path: Path) -> None:
     assert mgr.is_tamper_locked() is False
 
 
+def test_password_login_and_vault_reset_are_separate(tmp_path):
+    from secrets import token_urlsafe
+    from quant_system.security import sovereign_vault as module
+    from quant_system.security.totp_qr import compute_totp, generate_totp_secret
+    import time
+
+    srv = create_server("127.0.0.1", 0, status_path=tmp_path / "status.json",
+                        paper_ledger_path=tmp_path / "paper.json", live_ledger_path=tmp_path / "live.json",
+                        validation_path=tmp_path / "val.json", kill_switch_path=tmp_path / "KILL",
+                        logs_dir=tmp_path / "logs", runtime_config_path=tmp_path / "runtime_config.json",
+                        secrets_path=tmp_path / "secrets.json", vault_path=tmp_path / "vault.json",
+                        security_audit_path=tmp_path / "audit.jsonl", enable_background_feeds=False)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_port}"
+
+    def send(path, **fields):
+        req = urllib.request.Request(base + "/api/auth/" + path,
+            data=json.dumps(dict(username="offline", **fields)).encode(),
+            headers={"Content-Type": "application/json", "Origin": base, "X-PrismQuant-Token": srv.pre_auth_token})
+        try:
+            with urllib.request.urlopen(req, timeout=6) as r:
+                return r.status, json.loads(r.read()).get("authenticated"), r.headers.get("Set-Cookie", "").split(";")[0]
+        except urllib.error.HTTPError as exc:
+            return exc.code, False, ""
+
+    try:
+        old, new = token_urlsafe(20), token_urlsafe(20)
+        srv.auth_manager.setup_account(enabled=True, username="offline", password=old)
+        seed = generate_totp_secret()
+        earlier = time.time() - 120
+        srv.security_vault.enroll(master_password=token_urlsafe(24) + "Aa1!",
+            security_qa=[("a1", "sample"), ("b2", "other")], totp_secret_b32=seed,
+            totp_code=compute_totp(seed, timestamp=earlier), recovery_key=module.generate_recovery_key(), now=earlier)
+        with urllib.request.urlopen(base + "/api/auth/status", timeout=6) as r:
+            flags = json.loads(r.read())
+            assert flags["totp_enrolled"] and not flags["login_mfa_required"]
+        status, authenticated, prior = send("login", password=old)
+        assert status == 200 and authenticated and bool(prior)
+        assert send("reset-totp", new_password=new, totp_code="")[0] in (400, 403)
+        code = compute_totp(seed)
+        status, authenticated, current = send("reset-totp", new_password=new, totp_code=code)
+        assert status == 200 and authenticated and bool(current) and prior != current
+        with urllib.request.urlopen(urllib.request.Request(base + "/api/auth/status", headers={"Cookie": prior}), timeout=6) as r:
+            assert not json.loads(r.read())["authenticated"]
+        assert send("reset-totp", new_password=old, totp_code=code)[0] == 403
+        assert send("login", password=old)[0] == 401
+        assert send("login", password=new)[0] == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_dashboard_http_optional_admin_auth_guard(tmp_path: Path) -> None:
     srv = create_server(
         "127.0.0.1",
@@ -239,7 +291,8 @@ def test_tradfi_terminal_merges_newer_schwab_extended_quote(tmp_path: Path, monk
     )
 
     book = svc._fetch_tradfi_book_and_trades("NVDA")
-    assert book["feed_source"] == "schwab_l1_live"
+    assert book["feed_source"] == "schwab_l1_reference"
+    assert not book["realtime"] and not book["quote_executable"]
     assert book["bid"] == 133.16
     assert book["ask"] == 133.19
     assert book["last_price"] == 133.18
@@ -269,3 +322,56 @@ def test_cta_strategy_guide_overrides_persist_and_sanitize(tmp_path: Path) -> No
     assert loaded.strategy_overrides["cta_rebalance_bars"] == 12
     assert loaded.strategy_overrides["cta_turnover_buffer"] == 0.4
     assert loaded.strategy_overrides["cta_corr_cluster_damping"] == 0.85
+
+
+def test_enrolled_vault_required_before_login_session(tmp_path):
+    from quant_system.dashboard.auth import DashboardAuthManager
+    from secrets import token_urlsafe
+
+    class Vault:
+        attempts = 0
+        def is_enrolled(self):
+            return True
+
+        def verify_totp_for_login(self, value):
+            self.attempts += 1
+            return self.attempts == 1
+
+    auth = DashboardAuthManager(tmp_path / "auth.json")
+    vault = Vault()
+    user, password = "offline", token_urlsafe(16)
+    _, _, session = auth.setup_account(enabled=True, username=user, password=password)
+    auth.logout(session)
+    def login(pwd, factor):
+        return auth.login(username=user, password=pwd, vault=vault, totp_code=factor)
+    assert login(password, "")[1]["code"] == "MFA_REQUIRED"
+    assert login(password + "x", "000000")[2] is None and not vault.attempts
+    status, _, cookie = login(password, "000000")
+    assert status == 200 and auth.is_authenticated(cookie)
+    assert login(password, "000000")[2] is None
+    from quant_system.dashboard.auth import MAX_FAILED_ATTEMPTS
+    for _ in range(MAX_FAILED_ATTEMPTS - 1):
+        status, _, cookie = login(password, "000000")
+    assert status == 429 and cookie is None
+
+
+def test_login_factor_does_not_change_vault_failure_state(tmp_path):
+    from secrets import token_urlsafe
+    from quant_system.security.sovereign_vault import SovereignVault
+    from quant_system.security import sovereign_vault as module
+    from quant_system.security.totp_qr import compute_totp, generate_totp_secret
+
+    vault = SovereignVault(vault_path=tmp_path / "isolated.json")
+    now = 1800000000.
+    seed = generate_totp_secret()
+    vault.enroll(master_password=token_urlsafe(24) + "Aa1!", security_qa=[("a1", "sample"), ("b2", "other")],
+                 totp_secret_b32=seed, totp_code=compute_totp(seed, timestamp=now),
+                 recovery_key=module.generate_recovery_key(), now=now)
+    state = vault._read_vault_unlocked()
+    state["failed_attempts"] = 2
+    vault._write_vault_unlocked(state)
+    code = compute_totp(seed, timestamp=now + 90)
+    assert vault.verify_totp_for_login(code, now=now + 90)
+    for _ in range(6):
+        assert not vault.verify_totp_for_login(code, now=now + 90)
+    assert vault._read_vault_unlocked()["failed_attempts"] == 2

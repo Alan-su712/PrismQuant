@@ -1,5 +1,10 @@
 # PrismQuant v0.41.0 — Quick Start Guide
 
+## One research report, three views
+
+Open the lab in the desktop or web research workspace. In the console, run `lab` to list available reports or `lab us 1 1` for the first comparison. Replace `us` with `crypto` or `prediction` to switch markets. Local reports are optional. The public ledger and backtesting tools work without them.
+
+
 > [<- Back to README](../README.md) | **English** · [简体中文](QUICK_START_ZH.md)  
 > Related Docs: [Asset & Module Inventory](ASSET_INVENTORY.md) · [Quant Beginner Handbook](QUANT_BEGINNER_GUIDE.md) · [Agent & MCP Integration](AGENT_INTEGRATION.md) · [Data Specification & PIT Boundaries](DATA_SPECIFICATION.md) · [Go-Live Runbook](GO_LIVE_RUNBOOK.md) · [Claims & Evidence Ledger](CLAIMS.md)
 

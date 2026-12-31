@@ -11,7 +11,7 @@ using PrismQuantDesktop.Services;
 namespace PrismQuantDesktop.Controls;
 
 /// <summary>
-/// 原生 Avalonia Markdown 富文本阅读器（H1~H3 标题层级、靛蓝高亮引用块、自适应边框表格、带一键复制按钮的深色代码块、列表与行内加粗/代码高亮）。
+/// 原生富文本阅读器，支持标题、引用、表格、列表、代码块和复制。
 /// 彻底替代裸露原始 Markdown 字符串的纯文本 TextBox。
 /// </summary>
 public sealed class MarkdownViewerControl : UserControl
@@ -25,7 +25,7 @@ public sealed class MarkdownViewerControl : UserControl
     public MarkdownViewerControl(Action<string>? onCopied = null)
     {
         _onCopied = onCopied;
-        _root = new StackPanel { Spacing = 8, Margin = new Thickness(4, 2, 12, 16) };
+        _root = new StackPanel { Spacing = UiScale.Gap, Margin = new Thickness(4, 2, 12, 16) };
         _scroll = new ScrollViewer
         {
             Content = _root,
@@ -69,28 +69,28 @@ public sealed class MarkdownViewerControl : UserControl
             foreach (var (cmd, desc) in matched)
             {
                 shown++;
-                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
-                var leftSp = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = UiScale.Inset };
+                var leftSp = new StackPanel { Spacing = UiScale.Unit, VerticalAlignment = VerticalAlignment.Center };
                 leftSp.Children.Add(new TextBlock
                 {
                     Text = desc,
-                    FontSize = 12.5,
+                    FontSize = UiScale.Body,
                     FontWeight = FontWeight.Medium,
                     TextWrapping = TextWrapping.Wrap,
                 });
                 var cmdPill = new Border
                 {
-                    CornerRadius = new CornerRadius(6),
+                    CornerRadius = UiScale.Small,
                     Padding = new Thickness(9, 5),
-                    Background = new SolidColorBrush(Color.Parse("#141923")),
-                    BorderBrush = new SolidColorBrush(Color.Parse("#2B3548")),
+                    [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceSubtleBrush"),
+                    [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderSubtleBrush"),
                     BorderThickness = new Thickness(1),
                     Child = new SelectableTextBlock
                     {
                         Text = cmd,
-                        FontSize = 11.5,
+                        FontSize = UiScale.Caption,
                         Classes = { "mono" },
-                        Foreground = new SolidColorBrush(Color.Parse("#93C5FD")),
+                        [!TextBlock.ForegroundProperty] = UiFactory.DynRes("AccentBlueTextBrush"),
                         TextWrapping = TextWrapping.Wrap,
                         Tag = "keep_locale",
                     },
@@ -103,7 +103,7 @@ public sealed class MarkdownViewerControl : UserControl
                     Content = LocaleService.T("复制命令", "Copy"),
                     Classes = { "ghost" },
                     Padding = new Thickness(11, 5),
-                    FontSize = 11.5,
+                    FontSize = UiScale.Caption,
                     VerticalAlignment = VerticalAlignment.Center,
                     Cursor = new Cursor(StandardCursorType.Hand),
                 };
@@ -116,7 +116,7 @@ public sealed class MarkdownViewerControl : UserControl
 
                 var card = new Border
                 {
-                    CornerRadius = new CornerRadius(10),
+                    CornerRadius = UiScale.Medium,
                     BorderThickness = new Thickness(1),
                     Padding = new Thickness(14, 10),
                     Child = row,
@@ -132,7 +132,7 @@ public sealed class MarkdownViewerControl : UserControl
             _root.Children.Add(new TextBlock
             {
                 Text = LocaleService.T("未匹配到相关命令条目，请清空搜索词重试。", "No matching CLI commands found."),
-                FontSize = 12.5,
+                FontSize = UiScale.Body,
                 Classes = { "muted" },
                 Margin = new Thickness(4, 16),
             });
@@ -148,7 +148,7 @@ public sealed class MarkdownViewerControl : UserControl
             _root.Children.Add(new TextBlock
             {
                 Text = LocaleService.T("正在加载使用手册…", "Loading manual..."),
-                FontSize = 12.5,
+                FontSize = UiScale.Body,
                 Classes = { "muted" },
                 Margin = new Thickness(4, 16),
             });
@@ -234,6 +234,12 @@ public sealed class MarkdownViewerControl : UserControl
                     qLines.Add(ql.Length > 1 && ql[1] == ' ' ? ql[2..] : ql[1..]);
                     i++;
                 }
+                if (qLines.Count > 1)
+                    qLines[0] = qLines[0] switch
+                    {
+                        "[!NOTE]" => "提示", "[!TIP]" => "技巧", "[!IMPORTANT]" => "重要",
+                        "[!WARNING]" => "警告", "[!CAUTION]" => "注意", _ => qLines[0],
+                    };
                 string qText = string.Join("\n", qLines);
                 if (!hasFilter || qText.Contains(_filterKeyword, StringComparison.OrdinalIgnoreCase))
                 {
@@ -268,7 +274,7 @@ public sealed class MarkdownViewerControl : UserControl
             // 6. 列表项 (- / * / 1.)
             if (Regex.IsMatch(trimmed, @"^([-*•]|\d+\.)\s+"))
             {
-                var listSp = new StackPanel { Spacing = 4, Margin = new Thickness(4, 2, 0, 2) };
+                var listSp = new StackPanel { Spacing = UiScale.Unit, Margin = new Thickness(4, 2, 0, 2) };
                 int listMatches = 0;
                 while (i < lines.Length && Regex.IsMatch(lines[i].Trim(), @"^([-*•]|\d+\.)\s+"))
                 {
@@ -278,17 +284,17 @@ public sealed class MarkdownViewerControl : UserControl
                     string body = m.Groups[2].Value;
                     if (!hasFilter || body.Contains(_filterKeyword, StringComparison.OrdinalIgnoreCase))
                     {
-                        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 8 };
+                        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = UiScale.Gap };
                         var dot = new TextBlock
                         {
                             Text = marker is "-" or "*" ? "•" : marker,
-                            FontSize = 12.5,
+                            FontSize = UiScale.Body,
                             FontWeight = FontWeight.Bold,
-                            Foreground = new SolidColorBrush(Color.Parse("#60A5FA")),
+                            [!TextBlock.ForegroundProperty] = UiFactory.DynRes("AccentBlueTextBrush"),
                             VerticalAlignment = VerticalAlignment.Top,
                             Margin = new Thickness(0, 1, 0, 0),
                         };
-                        var tb = BuildInlineTextBlock(body, 12.5);
+                        var tb = BuildInlineTextBlock(body, UiScale.Body);
                         Grid.SetColumn(dot, 0);
                         Grid.SetColumn(tb, 1);
                         row.Children.Add(dot);
@@ -311,13 +317,13 @@ public sealed class MarkdownViewerControl : UserControl
             while (i < lines.Length)
             {
                 string cur = lines[i].Trim();
-                if (string.IsNullOrEmpty(cur)
+                if (pSb.Length > 0 && (string.IsNullOrEmpty(cur)
                     || cur.StartsWith('#')
                     || cur.StartsWith('>')
                     || cur.StartsWith("```", StringComparison.Ordinal)
                     || cur.StartsWith('|')
                     || cur is "---" or "***" or "___"
-                    || Regex.IsMatch(cur, @"^([-*•]|\d+\.)\s+"))
+                    || Regex.IsMatch(cur, @"^([-*•]|\d+\.)\s+")))
                     break;
                 if (pSb.Length > 0) pSb.Append(' ');
                 pSb.Append(cur);
@@ -326,7 +332,7 @@ public sealed class MarkdownViewerControl : UserControl
             string para = pSb.ToString();
             if (!string.IsNullOrWhiteSpace(para) && (!hasFilter || para.Contains(_filterKeyword, StringComparison.OrdinalIgnoreCase)))
             {
-                _root.Children.Add(BuildInlineTextBlock(para, 12.5));
+                _root.Children.Add(BuildInlineTextBlock(para, UiScale.Body));
                 addedBlocks++;
             }
         }
@@ -336,7 +342,7 @@ public sealed class MarkdownViewerControl : UserControl
             _root.Children.Add(new TextBlock
             {
                 Text = LocaleService.T($"未找到包含「{_filterKeyword}」的段落，请清空检索关键词。", $"No sections matching '{_filterKeyword}'."),
-                FontSize = 12.5,
+                FontSize = UiScale.Body,
                 Classes = { "muted" },
                 Margin = new Thickness(4, 16),
             });
@@ -349,28 +355,20 @@ public sealed class MarkdownViewerControl : UserControl
     {
         string clean = StripInlineMarkers(text);
         if (level == 1)
-        {
-            var sp = new StackPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 4) };
-            sp.Children.Add(new TextBlock
+            return new TextBlock
             {
-                Text = clean,
-                FontSize = 18.5,
-                FontWeight = FontWeight.Bold,
-                TextWrapping = TextWrapping.Wrap,
-            });
-            var line = new Border { Height = 2, Width = 56, HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(1), Background = new SolidColorBrush(Color.Parse("#3B82F6")) };
-            sp.Children.Add(line);
-            return sp;
-        }
+                Text = clean, FontSize = UiScale.Value, FontWeight = FontWeight.SemiBold,
+                TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, UiScale.Unit),
+            };
         if (level == 2)
         {
-            var sp = new StackPanel { Spacing = 4, Margin = new Thickness(0, 10, 0, 2) };
+            var sp = new StackPanel { Spacing = UiScale.Unit, Margin = new Thickness(0, 10, 0, 2) };
             sp.Children.Add(new TextBlock
             {
                 Text = clean,
-                FontSize = 15,
+                FontSize = UiScale.Heading,
                 FontWeight = FontWeight.SemiBold,
-                Foreground = new SolidColorBrush(Color.Parse("#93C5FD")),
+                [!TextBlock.ForegroundProperty] = UiFactory.DynRes("AccentBlueTextBrush"),
                 TextWrapping = TextWrapping.Wrap,
             });
             var line = new Border { Height = 1 };
@@ -381,7 +379,7 @@ public sealed class MarkdownViewerControl : UserControl
         return new TextBlock
         {
             Text = clean,
-            FontSize = 13.5,
+            FontSize = UiScale.Label,
             FontWeight = FontWeight.SemiBold,
             Margin = new Thickness(0, 6, 0, 0),
             TextWrapping = TextWrapping.Wrap,
@@ -390,19 +388,19 @@ public sealed class MarkdownViewerControl : UserControl
 
     private static Border MakeQuoteBlock(string text)
     {
-        var sp = new StackPanel { Spacing = 4 };
+        var sp = new StackPanel { Spacing = UiScale.Unit };
         foreach (var ln in text.Split('\n'))
         {
             if (string.IsNullOrWhiteSpace(ln)) continue;
-            sp.Children.Add(BuildInlineTextBlock(ln.Trim(), 12));
+            sp.Children.Add(BuildInlineTextBlock(ln.Trim(), UiScale.Body));
         }
         return new Border
         {
             CornerRadius = new CornerRadius(0, 8, 8, 0),
-            BorderBrush = new SolidColorBrush(Color.Parse("#3B82F6")),
+            [!Border.BorderBrushProperty] = UiFactory.DynRes("AccentBlueBrush"),
             BorderThickness = new Thickness(3, 0, 0, 0),
-            Background = new SolidColorBrush(Color.Parse("#183B82F6")),
-            Padding = new Thickness(12, 8),
+            [!Border.BackgroundProperty] = UiFactory.DynRes("AccentBlueBgBrush"),
+            Padding = UiScale.TabPadding,
             Margin = new Thickness(0, 2),
             Child = sp,
         };
@@ -414,7 +412,7 @@ public sealed class MarkdownViewerControl : UserControl
         var langLbl = new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(lang) ? "CODE" : lang.ToUpperInvariant(),
-            FontSize = 10,
+            FontSize = UiScale.Micro,
             FontWeight = FontWeight.SemiBold,
             Classes = { "caption", "mono" },
             VerticalAlignment = VerticalAlignment.Center,
@@ -425,7 +423,7 @@ public sealed class MarkdownViewerControl : UserControl
             Content = LocaleService.T("复制", "Copy"),
             Classes = { "ghost" },
             Padding = new Thickness(8, 2),
-            FontSize = 10.5,
+            FontSize = UiScale.Micro,
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         copyBtn.Click += async (_, _) => await CopyTextAsync(code);
@@ -437,9 +435,9 @@ public sealed class MarkdownViewerControl : UserControl
         var body = new SelectableTextBlock
         {
             Text = code,
-            FontSize = 11.5,
+            FontSize = UiScale.Caption,
             Classes = { "mono" },
-            Foreground = new SolidColorBrush(Color.Parse("#E2E8F0")),
+            [!TextBlock.ForegroundProperty] = UiFactory.DynRes("TextPrimaryBrush"),
             TextWrapping = TextWrapping.Wrap,
             Tag = "keep_locale",
         };
@@ -449,11 +447,11 @@ public sealed class MarkdownViewerControl : UserControl
         sp.Children.Add(body);
         return new Border
         {
-            CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(Color.Parse("#0F172A")),
-            BorderBrush = new SolidColorBrush(Color.Parse("#273449")),
+            CornerRadius = UiScale.Medium,
+            [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceSubtleBrush"),
+            [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderStrongBrush"),
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(12, 8),
+            Padding = UiScale.TabPadding,
             Margin = new Thickness(0, 2),
             Child = sp,
         };
@@ -484,14 +482,14 @@ public sealed class MarkdownViewerControl : UserControl
         {
             var hdrCell = new Border
             {
-                Padding = new Thickness(10, 7),
-                Background = new SolidColorBrush(Color.Parse("#1F3B82F6")),
-                BorderBrush = new SolidColorBrush(Color.Parse("#2B3548")),
+                Padding = UiScale.TabPadding,
+                [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceElevatedBrush"),
+                [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderSubtleBrush"),
                 BorderThickness = new Thickness(0, 0, c < headers.Length - 1 ? 1 : 0, 1),
                 Child = new TextBlock
                 {
                     Text = StripInlineMarkers(headers[c]),
-                    FontSize = 11.5,
+                    FontSize = UiScale.Caption,
                     FontWeight = FontWeight.SemiBold,
                     TextWrapping = TextWrapping.Wrap,
                 },
@@ -511,11 +509,11 @@ public sealed class MarkdownViewerControl : UserControl
                 string val = c < cols.Length ? cols[c] : "";
                 var cell = new Border
                 {
-                    Padding = new Thickness(10, 6),
-                    Background = zebra ? new SolidColorBrush(Color.Parse("#0CFFFFFF")) : Brushes.Transparent,
-                    BorderBrush = new SolidColorBrush(Color.Parse("#22FFFFFF")),
+                    Padding = UiScale.TabPadding,
+                    [!Border.BackgroundProperty] = UiFactory.DynRes(zebra ? "SurfaceSubtleBrush" : "SurfaceCardBrush"),
+                    [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderSubtleBrush"),
                     BorderThickness = new Thickness(0, 0, c < headers.Length - 1 ? 1 : 0, r < dataRows.Count - 1 ? 1 : 0),
-                    Child = BuildInlineTextBlock(val, 11.5),
+                    Child = BuildInlineTextBlock(val, UiScale.Caption),
                 };
                 Grid.SetRow(cell, r + 1);
                 Grid.SetColumn(cell, c);
@@ -525,7 +523,7 @@ public sealed class MarkdownViewerControl : UserControl
 
         var wrap = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
             Margin = new Thickness(0, 2),
@@ -547,9 +545,8 @@ public sealed class MarkdownViewerControl : UserControl
         tb.Inlines ??= new InlineCollection();
 
         // 依次匹配 `code` 与 **bold**
-        var regex = new Regex(@"(`[^`]+`|\*\*[^*]+\*\*)", RegexOptions.Compiled);
         int pos = 0;
-        foreach (Match m in regex.Matches(text))
+        foreach (Match m in Regex.Matches(text, @"(`[^`]+`|\*\*[^*]+\*\*)"))
         {
             if (m.Index > pos)
                 tb.Inlines.Add(new Run(text[pos..m.Index]));
@@ -558,14 +555,14 @@ public sealed class MarkdownViewerControl : UserControl
             {
                 tb.Inlines.Add(new Run(" " + tok[1..^1] + " ")
                 {
-                    Foreground = new SolidColorBrush(Color.Parse("#93C5FD")),
+                    [!Run.ForegroundProperty] = UiFactory.DynRes("AccentBlueTextBrush"),
                     FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-                    FontSize = fontSize - 0.5,
+                    FontSize = fontSize,
                 });
             }
             else if (tok.StartsWith("**") && tok.EndsWith("**") && tok.Length >= 4)
             {
-                tb.Inlines.Add(new Run(tok[2..^2])
+                tb.Inlines.Add(new Run(Regex.Replace(tok[2..^2], @"`([^`]+)`", "$1"))
                 {
                     FontWeight = FontWeight.SemiBold,
                 });

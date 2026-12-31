@@ -2,7 +2,7 @@
 
 覆盖范围：
 1. 官方 Gamma 结算优先（不再将 Gamma outcomePrices=["0","1"] 错判成币安单点赢单）；
-2. PrismMake 因果做市回测改用真实 CLOB 终盘收敛结算（消除虚假币安单点正收益幻觉）；
+2. 盘口仅作持仓估值，不从现货单点或终盘报价推断官方结算。
 3. 完备集套利全腿核验（拦截 3/13 漏腿假套利，放行完整核验事件，并过滤 >14 天资金黑洞）；
 4. Deribit 期权曲面定价（Breeden-Litzenberger 数字价差含微笑斜率、美式单触及反射原理、因果 VRP 校准、相关性去重入账）；
 5. 慢速高流动性事件盘官方 LP 双边做市（排除 5m/体育滚球盘、严格 lag>=1 滞后被动撮合、零当帧自成交、LP 奖励透明分项核算）；
@@ -38,7 +38,7 @@ from quant_system.prediction.slow_lp_maker import (
 from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
 
 
-def test_official_gamma_resolution_overrides_binance_spot_mismatch(tmp_path: Path) -> None:
+def test_official_gamma_resolution_overrides_binance_spot_mismatch(tmp_path: Path, monkeypatch) -> None:
     """官方 Gamma 明确裁决 DOWN 赢 (["0","1"]) 时，绝不能被币安单点假结算翻盘为赢。"""
     ledger_p = tmp_path / "ledger.json"
     lg = PredictionPaperLedger(ledger_path=ledger_p, initial_capital=1000.0)
@@ -55,6 +55,7 @@ def test_official_gamma_resolution_overrides_binance_spot_mismatch(tmp_path: Pat
             "event_start_utc": "2026-12-02T03:05:00+00:00",
             "end_date": "2026-12-02T03:10:00+00:00",
             "underlying_symbol": "XRPUSDT",
+            "event_id": "parent", "condition_id": "cond", "outcome_yes": "Up", "outcome_no": "Down",
             "venue": "polymarket",
         },
         now=t_open,
@@ -64,7 +65,10 @@ def test_official_gamma_resolution_overrides_binance_spot_mismatch(tmp_path: Pat
         if "/markets/7493197" in url:
             return {
                 "id": "7493197",
+                "eventId": "parent", "conditionId": "cond",
                 "closed": True,
+                "outcomes": ["Up", "Down"],
+                "umaResolutionStatus": "resolved",
                 "outcomePrices": '["0", "1"]',
                 "resolutionSource": "https://data.chain.link/streams/xrp-usd-twap-60s-streams",
             }
@@ -78,7 +82,8 @@ def test_official_gamma_resolution_overrides_binance_spot_mismatch(tmp_path: Pat
             [s_ms + 240000, "1.005", "1.020", "1.001", "1.015", "100", s_ms + 299999],
         ]
 
-    cli = PolymarketClient(transport=_gamma_transport, timeout=3.0)
+    monkeypatch.setattr("quant_system.prediction.polymarket_client.make_json_transport", lambda **kw: _gamma_transport)
+    cli = PolymarketClient(timeout=3.0)
     settled = auto_settle_expired_crypto_bets(
         lg,
         now=datetime(2026, 12, 2, 3, 10, 30, tzinfo=timezone.utc),
@@ -92,31 +97,23 @@ def test_official_gamma_resolution_overrides_binance_spot_mismatch(tmp_path: Pat
     assert lg.state["settled"][0]["pnl_usd"] == -40.0
 
 
-def test_prism_make_backtest_uses_true_clob_convergence_not_fake_binance_spot() -> None:
-    """PrismMake 因果回测必须按真实 CLOB 收敛价结算，绝不因币安单点高于开盘而虚构盈利。"""
-    # 构造市场：模型偏多买进 YES 后，真实 CLOB 崩盘至 0.02（官方 TWAP 判输），但最后一帧币安 spot 虚高于 open！
-    frames: list[dict[str, Any]] = []
-    for i in range(15):
-        mb = 0.49 if i < 3 else 0.01
-        ma = 0.51 if i < 3 else 0.03
-        frames.append({
-            "_ts_utc": f"2026-12-02T03:00:{i*2:02d}+00:00",
-            "market_id": "m_toxic",
-            "underlying_symbol": "ETHUSDT",
-            "seconds_to_expiry": 240 - i * 16,
-            "short_interval_sec": 300,
-            "spot_price": 1700.0 if i < 14 else 1705.0,  # 币安单点高于开盘 1700
-            "window_open_price": 1700.0,
-            "calibrated_prob_yes": 0.80 if i < 3 else 0.45,
-            "market_prob_yes": 0.5 * (mb + ma),
-            "clob_best_bid_yes": mb,
-            "clob_best_ask_yes": ma,
-            "sigma_1m_pct": 0.15,
-        })
+def test_prism_make_backtest_marks_inventory_but_never_infers_an_official_outcome() -> None:
+    """预热后买入，下跌至一至三分。外部现货上升也不能虚构盈利或官方裁决。"""
+    from tests.quant_system.prediction_evidence import maker_frame
+
+    frames = [maker_frame(60+i*2, mid="m_toxic", symbol="ETHUSDT") for i in range(10)]
+    frames.extend(maker_frame(80+i*2, mid="m_toxic", symbol="ETHUSDT", bid=.01, ask=.03, prob=.45)
+                  for i in range(5))
+    frames[-1]["spot_price"] = 1705.
+    conflict = run_causal_maker_backtest(frames_by_market={"m_toxic": frames}, min_frames_per_market=10)
+    assert not conflict["zero_lookahead_verified"] and conflict["rejected_frames"]
+    # 同一分钟收盘回执不能提供两个现货价。下一分钟的新报价仅用于盯市。
+    frames[-1] = maker_frame(120, mid="m_toxic", symbol="ETHUSDT", bid=.01, ask=.03, prob=.45)
+    frames[-1]["spot_price"] = 1705.
     res = run_causal_maker_backtest(frames_by_market={"m_toxic": frames}, min_frames_per_market=10)
-    assert res["settlement_source"] == "TRUE_CLOB_CONVERGENCE"
+    assert res["zero_lookahead_verified"] and res["settlement_source"] == "CLOB_MARK_TO_MARKET"
+    assert not res["resolution_verified"] and res["research_only"]
     assert res["total_fills"] >= 1
-    # 买入 YES 后真实 CLOB 收敛到 0.00，必须如实记亏而非借币安 spot=1705 假结 $1.00！
     assert res["pure_spread_pnl_usd"] < 0.0
 
 
@@ -213,12 +210,17 @@ def test_deribit_options_pricer_smile_reflection_vrp_and_execution(tmp_path: Pat
             "feesEnabled": False,
         },
     ]
+    for mk in mkts:
+        mk.update(events=[{"id": "parent"}], conditionId="c" + mk["id"], outcomes=["Yes", "No"])
     books = {
         "tok_58_y": {"best_bid": 0.49, "best_ask": 0.50, "asks": [{"price": 0.50, "size": 500.0}], "bids": [{"price": 0.49, "size": 500.0}]},
         "tok_58_n": {"best_bid": 0.50, "best_ask": 0.51, "asks": [{"price": 0.51, "size": 500.0}], "bids": [{"price": 0.50, "size": 500.0}]},
         "tok_55_y": {"best_bid": 0.64, "best_ask": 0.65, "asks": [{"price": 0.65, "size": 500.0}], "bids": [{"price": 0.64, "size": 500.0}]},
         "tok_55_n": {"best_bid": 0.35, "best_ask": 0.36, "asks": [{"price": 0.36, "size": 500.0}], "bids": [{"price": 0.35, "size": 500.0}]},
     }
+    for token, book in books.items():
+        condition = "cpm_btc_58k" if "58" in token else "cpm_btc_55k"
+        book.update(token_id=token, market=condition, book_ts=now.timestamp() - 2, book_received_ts=now.timestamp() - 1)
     scan = scan_deribit_crypto_strike_opportunities(
         surfaces_override={"BTC": surf},
         raw_markets_override=mkts,
@@ -231,6 +233,10 @@ def test_deribit_options_pricer_smile_reflection_vrp_and_execution(tmp_path: Pat
     assert scan["actionable_count"] >= 2
 
     lg = PredictionPaperLedger(ledger_path=tmp_path / "deribit_ledger.json", initial_capital=1000.0)
+    assert not execute_deribit_surface_paper_entries(scan, lg, brier_kelly_mult=0.0, now=now)
+    assert not lg.state["positions"]
+    for row in scan["rows"]:
+        assert row["event_id"] == "parent" and row["condition_id"] == "c" + row["market_id"]
     placed = execute_deribit_surface_paper_entries(scan, lg, now=now)
     # 两个都是 BTC YES 方向，相关性聚类护栏必须只开 1 笔最强的！
     assert len(placed) == 1
@@ -239,6 +245,8 @@ def test_deribit_options_pricer_smile_reflection_vrp_and_execution(tmp_path: Pat
 
 def test_slow_lp_maker_filters_toxic_markets_and_enforces_causal_lag1_fills(tmp_path: Path) -> None:
     """慢盘 LP 做市须过滤 5m/体育滚球盘、严格滞后 lag>=1 撮合（绝不当帧自成交）并分项核算 LP 奖励。"""
+    from tests.quant_system.test_slow_lp_evidence import lp_books
+
     now = datetime(2026, 12, 2, 4, 0, 0, tzinfo=timezone.utc)
     raw_mkts = [
         {
@@ -254,6 +262,8 @@ def test_slow_lp_maker_filters_toxic_markets_and_enforces_causal_lag1_fills(tmp_
         },
         {
             "id": "m_fed",
+            "conditionId": "condition",
+            "outcomes": ["Yes", "No"],
             "question": "Will the Fed hold interest rates in December?",
             "endDate": "2026-12-15T23:59:00Z",
             "outcomePrices": '["0.50","0.50"]',
@@ -278,7 +288,7 @@ def test_slow_lp_maker_filters_toxic_markets_and_enforces_causal_lag1_fills(tmp_
     # 第 1 轮挂单：严禁当帧自成交 (fills == 0)
     r1 = step_slow_lp_paper_engine(
         raw_markets_override=raw_mkts,
-        clob_books_override={"tf_y": {"best_bid": 0.49, "best_ask": 0.51}},
+        clob_books_override=lp_books("tf_y", now, .49, .51),
         state_path=sp,
         now=now,
     )
@@ -286,10 +296,10 @@ def test_slow_lp_maker_filters_toxic_markets_and_enforces_causal_lag1_fills(tmp_
     assert r1["active_markets_count"] == 1
     posted_bid = r1["active_quotes"][0]["bid_price"]
 
-    # 第 2 轮（60s 后）：盘口卖一向下穿透上轮挂单买价 -> 触发 1 笔被动买单成交 + 累计官方 LP 奖励
+    # 第二轮卖一严格穿透上轮挂单买价，触发一笔被动买单并估算奖励。
     r2 = step_slow_lp_paper_engine(
         raw_markets_override=raw_mkts,
-        clob_books_override={"tf_y": {"best_bid": round(posted_bid - 0.01, 4), "best_ask": posted_bid}},
+        clob_books_override=lp_books("tf_y", now + timedelta(seconds=60), round(posted_bid - .02, 4), round(posted_bid - .01, 4)),
         state_path=sp,
         now=now + timedelta(seconds=60),
     )

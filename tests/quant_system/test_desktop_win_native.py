@@ -162,7 +162,8 @@ def test_native_avalonia_skia_acrylic_dpi_and_institutional_contracts() -> None:
 
     # 机构级 RMS + 欧拉风险分解 + 实时对账中心
     risk_cs = (DESKTOP_WIN / "Views" / "RiskVaultView.cs").read_text(encoding="utf-8")
-    assert 'rootV.GetObj("vault")' in risk_cs
+    vault_cs = (DESKTOP_WIN / "Controls" / "VaultPane.cs").read_text(encoding="utf-8")
+    assert "new VaultPane(_host)" in risk_cs and 'data.GetObj("vault")' in vault_cs
     assert '"/api/risk/portfolio-analytics"' in risk_cs
     assert '"/api/reconcile/status"' in risk_cs
     assert '"/api/reconcile/run"' in risk_cs
@@ -171,8 +172,12 @@ def test_native_avalonia_skia_acrylic_dpi_and_institutional_contracts() -> None:
     # 机构级 EMS + 期权链 + 滑点预检
     trade_cs = (DESKTOP_WIN / "Views" / "TradeView.cs").read_text(encoding="utf-8")
     assert '"/api/terminal/order-preview"' in trade_cs
-    assert "POST_ONLY" in trade_cs
-    assert "TWAP" in trade_cs
+    # 终端提交只开放已实现的单型。只挂单和分时单可以预演，不能在桌面当作可成交委托。
+    assert 'string type = _limitSelected ? "LIMIT" : "MARKET";' in trade_cs
+    assert 'type is not ("MARKET" or "LIMIT")' in trade_cs
+    assert 'tif = "GTC", post_only = false, reduce_only = false' in trade_cs
+    assert 'if (_market == "crypto" && _mode == "live" && type != "LIMIT")' in trade_cs
+    assert '"POST_ONLY"' not in trade_cs and '"TWAP"' not in trade_cs
     assert "OptionsChainPanel" in trade_cs
 
     # 机构级加密 Carry + 多所代理透传 WS
@@ -180,7 +185,13 @@ def test_native_avalonia_skia_acrylic_dpi_and_institutional_contracts() -> None:
     assert '"/api/crypto/carry-overview"' in crypto_cs
     ws_cs = (DESKTOP_WIN / "Services" / "CryptoLiveStreamService.cs").read_text(encoding="utf-8")
     assert "fstream.binance.com" in ws_cs
-    assert "BackendEndpointService.ProxyUrl" in ws_cs
+    # 行情流只认已核准的本机代理。代理变更后，旧连接必须失效。
+    proxy_cs = (DESKTOP_WIN / "Services" / "MarketProxy.cs").read_text(encoding="utf-8")
+    assert "string pin = MarketProxy.Read();" in ws_cs
+    assert "socket.Options.Proxy = new WebProxy(pin, false);" in ws_cs
+    assert "WatchProxyAsync(pin, timeout)" in ws_cs and "MarketProxy.Read() != pin" in ws_cs
+    assert "connection.Cancel();" in ws_cs and "BackendEndpointService.ProxyUrl" not in ws_cs
+    assert 'value != $"http://127.0.0.1:{uri.Port}"' in proxy_cs and "throw new IOException" in proxy_cs
 
     # 机构级研究治理（Multi-Pod / 假说注册表 / Execution Alpha / 双轨漂移 & AltData）
     inst_cs = (DESKTOP_WIN / "Views" / "Research" / "InstitutionalResearchPanel.cs").read_text(encoding="utf-8")

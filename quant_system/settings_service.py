@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import platform
 import socket
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import quant_system.runtime_config as _rt_cfg
@@ -26,10 +27,12 @@ from quant_system.runtime_config import (
     is_crypto_venue,
     resolve_param_group,
 )
-from quant_system.secrets_store import delete_secret, get_secret_masked, set_secret
+from quant_system.secrets_store import (
+    check_legacy_live_writes, delete_secret, get_secret_masked, set_secret, update_secrets_atomic,
+)
 from quant_system.strategy.registry import STRATEGY_REGISTRY, strategy_choices
 
-VERSION_DISPLAY = "v0.41.0"
+VERSION_DISPLAY = "v0.42.0"
 
 OFFICIAL_LLM_HOSTS: dict[str, frozenset[str]] = {
     "deepseek": frozenset({"api.deepseek.com"}),
@@ -404,11 +407,154 @@ def _validate_endpoint_exfiltration_guard(
             )
 
 
+_AUTHORIZATION = {
+    "execution_mode", "live_auto_trade_enabled", "live_unlock_all_strategies",
+    "prediction_live_enabled", "prediction_auto_enabled", "live_manual_acknowledged_at",
+}
+
+
+def _settings_time(text: str) -> datetime:
+    value = text.removesuffix("Z") + "+00:00" if text.endswith("Z") else text
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError("设置版本时间格式无效") from None
+    if stamp.utcoffset() is None or stamp.isoformat() != value or stamp > datetime.now(timezone.utc):
+        raise ValueError("设置版本时间格式无效")
+    return stamp
+
+
+def _same_setting(raw: Any, saved: Any) -> bool:
+    # 布尔值与数字、被截断的数值、未知枚举和被过滤的子项均不能等价。
+    if isinstance(raw, dict):
+        return isinstance(saved, dict) and raw.keys() == saved.keys() and all(
+            _same_setting(v, saved[k]) for k, v in raw.items()
+        )
+    return isinstance(raw, bool) == isinstance(saved, bool) and raw == saved
+
+
+def _settings_source(path: Path, *, conditional: bool = True) -> tuple[UserRuntimeConfig, dict | None]:
+    """只允许真正的初装使用默认值。损坏文件不得备份后重建。"""
+    try:
+        raw = _rt_cfg.read_strict_settings_json(path)
+        cfg = UserRuntimeConfig.from_dict(raw)
+        saved = cfg.to_dict()
+        # 旧网页即使只改主题也会整体写回。不能顺便补齐一份不完整的执行授权。
+        if (not isinstance(raw, dict) or "prediction_auto_enabled" not in raw
+                or not _rt_cfg.verified_execution_fields(raw, cfg)
+                or any(k not in saved or not _same_setting(v, saved[k]) for k, v in raw.items())):
+            raise _rt_cfg.RuntimeConfigConflict()
+        if conditional and (cfg.execution_mode != "paper" or cfg.live_auto_trade_enabled or cfg.prediction_live_enabled):
+            raise _rt_cfg.RuntimeConfigConflict()
+        return cfg, raw
+    except FileNotFoundError:
+        if not path.is_symlink():
+            return UserRuntimeConfig(), None
+    except (OSError, TypeError, KeyError, ValueError, AttributeError, OverflowError, RecursionError):
+        pass
+    raise _rt_cfg.RuntimeConfigConflict()
+
+
+def _check_gateway_owner(venue: str, address: str) -> None:
+    if not address:
+        return
+    uri = urlparse(address)
+    host = (uri.hostname or "").rstrip(".")
+    local = host in {"127.0.0.1", "localhost", "::1"}
+    if (not host or uri.username is not None or uri.port == 0 or uri.query or uri.fragment
+            or uri.scheme != "https" and not (local and uri.scheme == "http")
+            or host not in OFFICIAL_VENUE_HOSTS.get(venue, ()) and any(
+                host in hosts for hosts in OFFICIAL_VENUE_HOSTS.values()
+            )):
+        raise ValueError("地址无效或属于其他交易渠道")
+
+
+def _conditional_settings(
+    payload: dict, path: Path, secrets_path: Path | None, allowed: set[str],
+    build: Callable[[UserRuntimeConfig], UserRuntimeConfig], guard: Callable[[], None] | None,
+) -> None:
+    expected = payload.get("expected_settings")
+    if (not isinstance(expected, dict) or set(expected) != {"venue", "execution_mode", "updated_at"}
+            or any(type(v) is not str or v != v.strip() for v in expected.values())
+            or expected["execution_mode"] != "paper" or expected["venue"] not in VENUE_PRESETS
+            or guard is None):
+        raise ValueError("需提供原渠道、模拟模式和原设置版本")
+    version = _settings_time(expected["updated_at"]) if expected["updated_at"] else None
+    fields = set(payload) - {"expected_settings"}
+    changes = {}
+    patch = payload.get("config")
+    if fields in ({"config"}, {"config", "replace_overrides"}):
+        prohibited = _AUTHORIZATION | {"venue", "market_track", "strategy_mode", "crypto_strategy_mode"}
+        if (not isinstance(patch, dict) or not patch or set(patch) - (allowed - prohibited)
+                or type(payload.get("replace_overrides", False)) is not bool):
+            raise ValueError("仅允许提交普通配置，渠道、策略和授权请独立切换")
+    elif fields in ({"secrets"}, {"clear_secrets"}):
+        if "clear_secrets" in fields:
+            names = payload["clear_secrets"]
+            if (not isinstance(names, list) or not all(isinstance(k, str) for k in names)
+                    or len(set(names)) != len(names)):
+                raise ValueError("待清除的凭据名称无效或重复")
+            changes = dict.fromkeys(names)
+        else:
+            changes = payload["secrets"]
+            if not isinstance(changes, dict) or any(
+                not isinstance(v, str) or not v.strip() or v != v.strip() for v in changes.values()
+            ):
+                raise ValueError("凭据内容无效")
+        if (not changes or set(changes) - _allowed_secret_keys()
+                or len({k.split("_", 1)[0] for k in changes}) != 1):
+            raise ValueError("每次只允许更改一组已知凭据")
+    else:
+        raise ValueError("配置、凭据更新和清除必须分开提交")
+
+    with _rt_cfg.FileLock(_rt_cfg._runtime_config_lock_path(path)):
+        current, raw = _settings_source(path)
+        if any(getattr(current, k) != v for k, v in expected.items()):
+            raise _rt_cfg.RuntimeConfigConflict()
+        guard()
+        if changes:
+            if any(changes.get(field["key"]) for field in VENUE_PRESETS[current.venue].get("secret_fields", ())):
+                _check_gateway_owner(current.venue, current.venue_base_url)
+            if changes.get("ibkr_account_id"):
+                _check_gateway_owner("ibkr", current.ibkr_gateway_url)
+            saved = dict(raw) if raw is not None else current.to_dict()
+        else:
+            saved = build(current).to_dict()
+            for key, value in patch.items():
+                if (key.endswith("_overrides") and isinstance(value, dict) and not payload.get("replace_overrides")):
+                    value = {**current.to_dict().get(key, {}), **value}
+                if not _same_setting(value, saved[key]):
+                    raise ValueError("设置值无效或超出范围")
+
+        def check_source() -> None:
+            if _settings_source(path)[1] != raw:
+                raise _rt_cfg.RuntimeConfigConflict()
+            guard()
+
+        def commit() -> None:
+            now = datetime.now(timezone.utc)
+            if version and now <= version:
+                now = version + timedelta(microseconds=1)
+            saved["updated_at"] = now.isoformat()
+            _rt_cfg.atomic_write_json(path, saved, indent=2, before_replace=check_source)
+            if changes:
+                # 先占用版本，再一次替换同一份密文。存储故障时不回滚或重放旧授权。
+                if _settings_source(path)[1] != saved:
+                    raise _rt_cfg.RuntimeConfigConflict()
+                guard()
+
+        if changes:
+            update_secrets_atomic(changes, path=secrets_path, before_write=commit)
+        else:
+            commit()
+
+
 def apply_settings_update(
     payload: dict[str, Any],
     *,
     config_path: Path | None = None,
     secrets_path: Path | None = None,
+    strategy_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """安全应用来自 Web 设置抽屉或 CLI 操作台的配置与密钥更新（空字符串密钥自动跳过不覆盖）。"""
     cfg_patch = payload.get("config") if isinstance(payload.get("config"), dict) else payload
@@ -528,6 +674,9 @@ def apply_settings_update(
 
     def _build_candidate_config(prev_cfg_obj: UserRuntimeConfig) -> UserRuntimeConfig:
         current = prev_cfg_obj.to_dict()
+        for source in (payload, cfg_patch):
+            if any(not _same_setting(source[k], current[k]) for k in source.keys() & _AUTHORIZATION):
+                raise ValueError("普通设置不能更改授权，请使用独立切换入口")
         if payload.get("reset_overrides"):
             current["strategy_overrides"] = {}
             current["risk_overrides"] = {}
@@ -644,6 +793,30 @@ def apply_settings_update(
                     raise ValueError(err_u)
 
         cand = UserRuntimeConfig.from_dict(merged)
+        if "venue_base_url" in cfg_patch or any(
+            (secrets_in or {}).get(field["key"]) for field in VENUE_PRESETS[cand.venue].get("secret_fields", ())
+        ):
+            _check_gateway_owner(cand.venue, cand.venue_base_url)
+        if "ibkr_gateway_url" in cfg_patch or (secrets_in or {}).get("ibkr_account_id"):
+            _check_gateway_owner("ibkr", cand.ibkr_gateway_url)
+        if (prev_cfg_obj.execution_mode != "paper" or prev_cfg_obj.live_auto_trade_enabled
+                or prev_cfg_obj.prediction_live_enabled):
+            # 旧版网页仍可改界面偏好，单独切换渠道时保留原有强制降级。
+            switching_off = (set(cfg_patch) == {"venue"} and cand.venue != prev_cfg_obj.venue
+                             and cand.execution_mode == "paper" and not cand.live_auto_trade_enabled)
+            clearing_only = (set(payload) == {"clear_secrets"} and clear_list
+                             and all(isinstance(k, str) for k in clear_list)
+                             and len(set(clear_list)) == len(clear_list)
+                             and set(clear_list) <= _allowed_secret_keys())
+            display = {"ui_mode", "language", "cli_language", "theme_pref", "chart_engine",
+                       "dashboard_poll_seconds", "display_timezone", "compact_tables"}
+            if (secrets_in or (clear_list and not clearing_only)
+                    or payload.get("reset_overrides") or payload.get("reset_param_group")
+                    or not switching_off and any(
+                        k not in display and not _same_setting(cfg_patch[k], current[k])
+                        for k in cfg_patch.keys() & allowed_cfg_keys
+                    )):
+                raise _rt_cfg.RuntimeConfigConflict()
         _validate_endpoint_exfiltration_guard(
             prev_cfg_obj,
             cand,
@@ -651,39 +824,92 @@ def apply_settings_update(
             secrets_in=secrets_in,
             clear_list=clear_list,
         )
+        if strategy_guard is not None and ("expected" in payload or cand.strategy_mode != prev_cfg_obj.strategy_mode):
+            if prev_cfg_obj.execution_mode != "paper" or prev_cfg_obj.prediction_live_enabled:
+                raise _rt_cfg.RuntimeConfigConflict()
+            strategy_guard()
+            if cand.strategy_mode not in STRATEGY_REGISTRY:
+                raise _rt_cfg.RuntimeConfigConflict()
         return cand
 
-    # 1. 先预校验配置与防两步外带不变量（若抛 ValueError 则拒绝任何密钥或配置变更）
-    _build_candidate_config(_rt_cfg.load_runtime_config(config_path))
+    if "expected_settings" in payload or "expected_settings" in cfg_patch:
+        _conditional_settings(
+            payload, Path(config_path or _rt_cfg.DEFAULT_RUNTIME_CONFIG_PATH), secrets_path,
+            allowed_cfg_keys, _build_candidate_config, strategy_guard,
+        )
+        return build_settings_snapshot(config_path=config_path, secrets_path=secrets_path)
 
-    # 2. 先提交密钥写入/清除（若金库封存抛 SecretStoreError，不会半途污染 user_config.json 自定义域名）
-    allowed_secret_keys = _allowed_secret_keys()
-    if secrets_in is not None:
-        for skey, sval in secrets_in.items():
-            if skey not in allowed_secret_keys:
-                continue
-            txt = str(sval or "").strip()
-            if txt:
-                set_secret(skey, txt, path=secrets_path)
-                if skey in {"schwab_client_id", "schwab_client_secret"}:
-                    try:
-                        from quant_system.broker import schwab_oauth
-                        from quant_system.secrets_store import get_secret
+    if "expected" in payload or "expected" in cfg_patch:
+        # 条件写入一次只允许切换一项，禁止混入其他配置或凭据操作。
+        expected = payload.get("expected")
+        switching_venue = set(cfg_patch) == {"venue"}
+        field = "venue" if switching_venue else "strategy_mode"
+        required = {"venue", "execution_mode", field}
+        if (
+            set(payload) != {"config", "expected"}
+            or set(cfg_patch) != {field}
+            or not isinstance(expected, dict)
+            or set(expected) != required
+            or expected["execution_mode"] != "paper"
+            or any(not isinstance(v, str) or not v or v.strip() != v for v in (*expected.values(), cfg_patch[field]))
+            or len(cfg_patch[field]) > 64
+            or (switching_venue and cfg_patch[field] not in VENUE_PRESETS)
+            or strategy_guard is None
+        ):
+            raise ValueError("仅接受模拟盘单项条件切换，请核实原渠道、执行模式和待切换项")
 
-                        cid = get_secret("schwab_client_id", env_var="SCHWAB_CLIENT_ID", path=secrets_path)
-                        csec = get_secret("schwab_client_secret", env_var="SCHWAB_CLIENT_SECRET", path=secrets_path)
-                        if cid and csec:
-                            schwab_oauth.save_app_credentials(cid, csec)
-                    except Exception:  # noqa: BLE001
-                        pass
+        def _switch(current: UserRuntimeConfig) -> UserRuntimeConfig:
+            # 策略切换仅限美股注册策略，渠道沿用原有的市场与分区映射。
+            if not switching_venue and (current.market_track != "us_equity" or cfg_patch[field] not in STRATEGY_REGISTRY):
+                raise _rt_cfg.RuntimeConfigConflict()
+            return _build_candidate_config(current)
 
-    if clear_list is not None:
-        for skey in clear_list:
-            if str(skey) in allowed_secret_keys:
-                delete_secret(str(skey), path=secrets_path)
+        _rt_cfg.update_runtime_config_atomic(_switch, config_path, expected=expected)
+        return build_settings_snapshot(config_path=config_path, secrets_path=secrets_path)
 
-    # 3. 在文件锁下原子重算并持久化配置
-    _rt_cfg.update_runtime_config_atomic(_build_candidate_config, config_path)
+    # 旧网页仍可整体保存。先在配置锁内复验来源，再开始任何凭据操作。
+    path = Path(config_path or _rt_cfg.DEFAULT_RUNTIME_CONFIG_PATH)
+    with _rt_cfg.FileLock(_rt_cfg._runtime_config_lock_path(path)):
+        prior, raw = _settings_source(path, conditional=False)
+        preview = _build_candidate_config(prior)
+
+        def unchanged() -> None:
+            if _settings_source(path, conditional=False)[1] != raw:
+                raise _rt_cfg.RuntimeConfigConflict()
+            if strategy_guard is not None and preview.strategy_mode != prior.strategy_mode:
+                strategy_guard()
+
+        if secrets_in or clear_list:
+            unchanged()
+        allowed_secret_keys = _allowed_secret_keys()
+        if secrets_in is not None:
+            check_legacy_live_writes(secrets_in, path=secrets_path)
+            for skey, sval in secrets_in.items():
+                if skey not in allowed_secret_keys:
+                    continue
+                txt = str(sval or "").strip()
+                if txt:
+                    set_secret(skey, txt, path=secrets_path)
+                    if skey in {"schwab_client_id", "schwab_client_secret"}:
+                        try:
+                            from quant_system.broker import schwab_oauth
+                            from quant_system.secrets_store import get_secret
+
+                            cid = get_secret("schwab_client_id", env_var="SCHWAB_CLIENT_ID", path=secrets_path)
+                            csec = get_secret("schwab_client_secret", env_var="SCHWAB_CLIENT_SECRET", path=secrets_path)
+                            if cid and csec:
+                                schwab_oauth.save_app_credentials(cid, csec)
+                        except Exception:  # noqa: BLE001
+                            pass
+
+        if clear_list is not None:
+            for skey in clear_list:
+                if str(skey) in allowed_secret_keys:
+                    delete_secret(str(skey), path=secrets_path)
+
+        _rt_cfg._save_runtime_config_unlocked(
+            preview, path, prev_strategy_mode=prior.strategy_mode, commit_guard=unchanged,
+        )
 
     return build_settings_snapshot(config_path=config_path, secrets_path=secrets_path)
 

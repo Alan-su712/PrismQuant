@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
 
+from quant_system.net.market_proxy import market_proxy
+
 DEFAULT_TIMEOUT_S = 3.0
 
 
@@ -134,7 +136,9 @@ def _http_get(url: str, *, timeout: float, proxy_url: str | None) -> ProbeResult
         headers={"User-Agent": "PrismQuant-ChannelDoctor/1.0", "Accept": "*/*"},
     )
     try:
-        with opener.open(req, timeout=timeout) as resp:
+        from quant_system.venues.base import open_url_live
+        fetch = open_url_live if market_proxy() else opener.open
+        with fetch(req, timeout=timeout) as resp:
             status = int(getattr(resp, "status", 0) or 0)
             resp.read(256)  # 只读少量响应即关闭，避免大文件
             return ProbeResult(ok=True, latency_ms=_elapsed_ms(start), status=status)
@@ -220,6 +224,8 @@ def _tcp_tls_via_proxy(host: str, port: int, proxy_url: str, *, timeout: float) 
 
 
 def probe_direct(target: ProbeTarget, *, timeout: float = DEFAULT_TIMEOUT_S) -> ProbeResult:
+    if market_proxy():
+        return ProbeResult(False, 0, error="已禁止直连")
     if target.kind == "tcp":
         return _tls_probe(target.host, target.port, timeout=timeout)
     scheme = "https"
@@ -233,6 +239,8 @@ def probe_via_proxy(
     *,
     timeout: float = DEFAULT_TIMEOUT_S,
 ) -> ProbeResult:
+    if (pin := market_proxy()) and pin != proxy_url:
+        return ProbeResult(False, 0, error="行情代理不匹配")
     if target.kind == "tcp":
         return _tcp_tls_via_proxy(target.host, target.port, proxy_url, timeout=timeout)
     url = f"https://{target.host}:{target.port}{target.path or '/'}"
@@ -264,6 +272,7 @@ _VERDICT_ZH: dict[str, str] = {
     "proxy_geo_blocked": "代理受限",
     "blocked_both": "两路不通",
     "direct_blocked": "直连不通",
+    "not_probed": "未探测",
 }
 
 
@@ -328,19 +337,27 @@ def run_channel_doctor(
     chosen = list(targets or DEFAULT_TARGETS)
     direct_probe = probe_direct_fn or (lambda t, to: probe_direct(t, timeout=to))
     proxy_probe = probe_proxy_fn or (lambda t, p, to: probe_via_proxy(t, p, timeout=to))
-    eff_proxy = str(proxy_url if proxy_url is not None else _system_proxy_info()["effective_proxy"] or "").strip()
-    sys_info = _system_proxy_info()
-    if proxy_url is not None:
+    pin = market_proxy()
+    sys_info = {"effective_proxy": mask_proxy_url(pin)} if pin else _system_proxy_info()
+    eff_proxy = pin or str(proxy_url if proxy_url is not None else sys_info["effective_proxy"] or "").strip()
+    if proxy_url is not None and not pin:
         sys_info["explicit_proxy"] = mask_proxy_url(eff_proxy)
-        eff_proxy = str(proxy_url).strip()
-
     rows: list[dict[str, Any]] = []
     for target in chosen:
-        direct = direct_probe(target, float(timeout))
+        direct = ProbeResult(False, 0, error="已禁止直连") if pin else direct_probe(target, float(timeout))
         proxied = None
         if include_proxy and eff_proxy:
             proxied = proxy_probe(target, eff_proxy, float(timeout))
-        code, advice = _verdict(target, direct, proxied)
+        if pin and proxied is None:
+            code, advice = "not_probed", "已禁止直连，代理探测未启用"
+        elif pin and proxied.status == 451:
+            code, advice = "proxy_geo_blocked", "指定代理收到 451，当前节点受限"
+        elif pin and proxied.ok:
+            code, advice = "proxy_required", "需走代理，指定代理可用"
+        else:
+            code, advice = _verdict(target, direct, proxied)
+            if pin:
+                advice = "指定代理不可达，已禁止直连"
         rows.append(
             {
                 "target": target.name,
@@ -361,11 +378,12 @@ def run_channel_doctor(
     return {
         "generated_utc": _now_utc(),
         "timeout_s": float(timeout),
-        "proxy_used": mask_proxy_url(eff_proxy) if eff_proxy else "",
+        "proxy_used": mask_proxy_url(eff_proxy) if eff_proxy and include_proxy else "",
         "system_proxy": sys_info,
         "rows": rows,
         "counts": counts,
-        "recommendations_zh": _aggregate_recommendations(rows),
+        "recommendations_zh": (["仅允许指定代理，渠道不可用时请检查该入口。"]
+                               if pin else _aggregate_recommendations(rows)),
     }
 
 

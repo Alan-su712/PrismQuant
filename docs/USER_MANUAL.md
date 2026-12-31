@@ -56,7 +56,8 @@ prismquant health
 | **检验模拟盘 90 天验收进度** | `prismquant validate-paper` | 检查是否达到 90 日历天 / 60 交易日模拟盘标准 |
 | **离线只读历史回测** | `prismquant backtest --mode h35` | 纯离线点时回测，绝不碰实盘账户与 `holdout/` |
 | **EDFS 事件驱动漏斗证伪调度器** | `prismquant scheduler status` | 查看/步进/重置 EDFS 证伪漏斗调度器（支持 `status` / `tick` / `reset`，追加记录至 `edfs_trials.csv`） |
-| **加密衍生品 Alpha-X 工具集** | `prismquant perp scan` | 支持 `scan` / `alpha-x` / `drift` / `carry` / `pit` / `audit` 加密永续只读分析与巡检 |
+| **查看合约模拟盘** | `prismquant perp status` | 只读本地模拟账本。查看净值、上次计算、空仓原因、已核笔数和最近一笔平仓。加 `--json` 可读取结构化结果。 |
+| **加密衍生品工具** | `prismquant perp scan` | 支持 `scan` / `drift` / `carry` / `pit` / `audit`。`perp alpha-x` 会运行一轮策略。 |
 | **预测市场三支柱工具集** | `prismquant predict scan` | 支持 `scan` / `arb` / `deribit` / `gates` / `ledger` 预测市场净优势与账本查询 |
 | **生存纪律与容错边际评分** | `prismquant survival status` | 管理 0–100 生存容错评分与前向静默观察期门禁 |
 | **本地数据仓初始化与同步** | `prismquant data init --demo --market all` | 初始化零密钥演示仓或执行 `data sync` / `data status` 管理本地 DuckDB 富数据仓 |
@@ -102,6 +103,7 @@ prismquant health
 - `schwab auth`（或 `connect`）：在操作台内交互式重新授权嘉信 OAuth2
 - `status` / `doctor` / `watch`：查看实时状态、执行 `$0` 体检或打开全屏 Live TUI 仪表盘
 - `partition [us_equity|crypto_omni|prediction]`：在美股、加密永续、预测市场三大域之间切换
+- 在操作台输入 `perp status` 只查看合约模拟盘。普通 `status` 也会单列合约数据。四小时策略只统计资金费完整的平仓。计算超过五分钟没更新时显示滞后。`perp paper` 会运行一轮模拟。
 - `perp scan|paper|audit` & `predict scan|bet`：直接操作加密永续引擎与预测市场
 - `strategy template|import|list`：导出标准 `.py` 策略模板、执行 6 门禁 AST 沙箱导入安检并查看策略目录
 - `live arm` / `live disarm`：开启（须先确认已读实盘交易手册 + MFA）或关闭实盘模式

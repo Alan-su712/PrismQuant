@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import email.utils
 import fnmatch
 import hashlib
@@ -299,18 +298,6 @@ def _is_plaintext_secret_filename(name: str) -> bool:
     return False
 
 
-def _resolve_proxy_for_host(host: str, port: int, explicit_proxy: str | None) -> str:
-    if explicit_proxy is not None:
-        return str(explicit_proxy).strip()
-    try:
-        from quant_system.venues.base import _resolve_live_proxies
-
-        proxies = _resolve_live_proxies(f"https://{host}:{port}")
-        return str(proxies.get("https") or proxies.get("http") or "").strip()
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 def _open_tcp_via_proxy_or_direct(
     host: str,
     port: int,
@@ -321,50 +308,16 @@ def _open_tcp_via_proxy_or_direct(
     clean_host = str(host or "").strip()
     if any(ch in clean_host for ch in ("\r", "\n", " ", "\t")):
         raise ValueError(f"非法主机名控制字符: {host!r}")
-    if proxy_url:
-        parsed = urllib.parse.urlparse(proxy_url)
-        p_host = parsed.hostname or ""
-        p_port = parsed.port or (8080 if parsed.scheme == "http" else 443)
-        if p_host:
-            sock: socket.socket | None = None
-            try:
-                sock = socket.create_connection((p_host, p_port), timeout=timeout)
-                req_lines = [
-                    f"CONNECT {clean_host}:{port} HTTP/1.1",
-                    f"Host: {clean_host}:{port}",
-                    "Proxy-Connection: Keep-Alive",
-                ]
-                if parsed.username is not None:
-                    creds = f"{urllib.parse.unquote(parsed.username)}:{urllib.parse.unquote(parsed.password or '')}"
-                    token = base64.b64encode(creds.encode("utf-8")).decode("ascii")
-                    req_lines.append(f"Proxy-Authorization: Basic {token}")
-                req_bytes = ("\r\n".join(req_lines) + "\r\n\r\n").encode("ascii")
-                sock.sendall(req_bytes)
-                buf = b""
-                while b"\r\n\r\n" not in buf and len(buf) < 8192:
-                    chunk = sock.recv(1024)
-                    if not chunk:
-                        break
-                    buf += chunk
-                status_line = buf.split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
-                if " 200 " in status_line or status_line.startswith("HTTP/1.1 200") or status_line.startswith("HTTP/1.0 200"):
-                    return sock, True
-                sock.close()
-                sock = None
-            except OSError:
-                if sock is not None:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
-            except BaseException:
-                if sock is not None:
-                    try:
-                        sock.close()
-                    except OSError:
-                        pass
-                raise
-    return socket.create_connection((clean_host, port), timeout=timeout), False
+    if clean_host.lower() in {"127.0.0.1", "localhost", "::1"}:
+        return socket.create_connection((clean_host, port), timeout=timeout), False
+
+    from quant_system.net.channel_doctor import _connect_via_proxy
+    from quant_system.net.market_proxy import market_proxy
+
+    pin = market_proxy()
+    if proxy_url and proxy_url != pin:
+        raise ConnectionError("行情代理不匹配")
+    return _connect_via_proxy(pin, clean_host, port, timeout=timeout), True
 
 
 class HostSecuritySentinel:
@@ -475,7 +428,6 @@ class HostSecuritySentinel:
         store_path = Path(pin_store_path) if pin_store_path is not None else self.pin_store_path
         lock_path = store_path.with_name(f"{store_path.name}.lock")
         endpoint_key = f"{clean_host.lower()}:{clean_port}"
-        resolved_proxy = _resolve_proxy_for_host(clean_host, clean_port, proxy_url)
 
         try:
             if cert_fetcher is not None:
@@ -485,7 +437,7 @@ class HostSecuritySentinel:
                     clean_host,
                     clean_port,
                     timeout=float(timeout),
-                    proxy_url=resolved_proxy,
+                    proxy_url=proxy_url or "",
                 )
         except Exception as err:  # noqa: BLE001
             return {
@@ -855,9 +807,11 @@ class HostSecuritySentinel:
                 if network_time_fetcher is not None:
                     net_ts = float(network_time_fetcher())
                 else:
+                    from quant_system.venues.base import open_url_live
+
                     req = urllib.request.Request("https://api.binance.com/api/v3/time", method="GET")
                     ctx = self.create_hardened_ssl_context(verify_cert=True)
-                    with urllib.request.urlopen(req, timeout=3.0, context=ctx) as resp:
+                    with open_url_live(req, timeout=3.0, ssl_context=ctx) as resp:
                         raw_body = resp.read(4096)
                         data = json.loads(raw_body.decode("utf-8")) if raw_body else {}
                         if isinstance(data, dict) and data.get("serverTime"):

@@ -23,11 +23,12 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 import numpy as np
 
+from quant_system.research_os.availability import filing_availability, filing_day
 from quant_system.research_os.hmm_regime import _bars_per_year
 from quant_system.research_os.institutional_math import compute_cscv_pbo_and_cpcv
 from quant_system.research_os.institutional_portfolio_engine import (
@@ -90,57 +91,10 @@ def _opt_finite_float(val: Any) -> float | None:
     return v if math.isfinite(v) else None
 
 
-def _iso_date_to_utc_ts(raw: Any) -> int | None:
-    if raw is None:
-        return None
-    txt = str(raw).strip()
-    if len(txt) < 10:
-        return None
-    try:
-        d = date.fromisoformat(txt[:10])
-    except ValueError:
-        return None
-    return int(datetime(d.year, d.month, d.day, tzinfo=UTC).timestamp())
-
-
 def _resolve_event_available_ts(ev: Mapping[str, Any]) -> int | None:
-    """严格 PIT 解析事件生效 UTC 整秒时间戳（严禁使用 transactionDate，且强制 >= filed_ts + 86400）。"""
-    raw_filed = ev.get("filed_date") or ev.get("filing_date")
-    filed_ts = _iso_date_to_utc_ts(raw_filed)
-    min_legal_avail_ts = (filed_ts + 86400) if (filed_ts is not None and filed_ts > 0) else None
-
-    resolved_ts: int | None = None
-    raw_ts = ev.get("available_ts")
-    if raw_ts is not None and not isinstance(raw_ts, bool):
-        try:
-            ts_int = int(float(raw_ts))
-            if ts_int > 0:
-                resolved_ts = ts_int
-        except (TypeError, ValueError):
-            pass
-
-    if resolved_ts is None:
-        avail_ts = _iso_date_to_utc_ts(ev.get("available_date"))
-        if avail_ts is not None and avail_ts > 0:
-            resolved_ts = avail_ts
-
-    if resolved_ts is None:
-        if min_legal_avail_ts is not None:
-            return min_legal_avail_ts
-        if raw_filed is not None:
-            txt = str(raw_filed).strip()
-            if len(txt) >= 10:
-                try:
-                    d = date.fromisoformat(txt[:10]) + timedelta(days=1)
-                    return int(datetime(d.year, d.month, d.day, tzinfo=UTC).timestamp())
-                except ValueError:
-                    return None
-        return None
-
-    # 消费端强 PIT 防线：同时含 filed_date 时强制 effective_avail_ts = max(avail_ts, filed_ts + 86400)
-    if min_legal_avail_ts is not None:
-        return max(resolved_ts, min_legal_avail_ts)
-    return resolved_ts
+    """按申报次日、发布和接收中最晚的时点生效，不使用交易日期。"""
+    times = filing_availability(ev)
+    return times[0] if times else None
 
 
 def _extract_owner_identity(ev: Mapping[str, Any]) -> str:
@@ -203,7 +157,7 @@ def _normalize_structured_events(
         pol = _opt_finite_float(ev.get("polarity"))
         conf = _opt_finite_float(ev.get("confidence"))
         form_type = str(ev.get("form_type") or "").strip().upper()
-        raw_filed = str(ev.get("filed_date") or ev.get("filing_date") or "").strip()[:10]
+        raw_filed = filing_day(ev) or ""
         if len(raw_filed) < 10:
             raw_filed = datetime.fromtimestamp(max(0, int(avail_ts) - 86400), tz=UTC).strftime("%Y-%m-%d")
         owner_id = _extract_owner_identity(ev)

@@ -8,22 +8,26 @@
    - 严格 Post-Only Maker（买单 < 卖一，卖单 > 买一，0% Taker 费）；
    - 按 Polymarket 官方二次方公式 S = ((v - s) / v)^2 贴近中位价双边挂单，并在库存累积时在 Logit 空间平滑偏斜去库存；
 3. 严格零未来函数滞后撮合账本 (`slow_lp_state.json`)：
-   - 仅当下一轮周期 (lag >= 1) 真实 CLOB 卖一 <= 上轮挂单买价（或真实买一 >= 上轮挂单卖价）时才判被动成交，绝不当帧自成交；
+   - 仅当同场新盘口严格穿透上轮挂价且穿透档位足量时才模拟被动成交，不把触价当成交；
    - 透明分项核算「纯双边点差盈亏（含盯市库存）」与「保守折算官方 LP 流动性奖励」，绝不混淆或虚增收益。
 """
 
 from __future__ import annotations
 
+import math
 import re
 import urllib.parse
+from collections import Counter
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, ContextManager
 
+from quant_system.engine.paper_validation import evidence_time
 from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import PREDICTION_SLOW_LP_STATE_PATH
 from quant_system.prediction.logit_market_maker import _logit, _round_to_tick, _sigmoid
-from quant_system.prediction.polymarket_client import PolymarketClient, _parse_json_list
+from quant_system.prediction.polymarket_client import PolymarketClient, _parse_json_list, snapshot_book, visible_book
 from quant_system.venues.base import decode_transport_result, to_float
 
 # re-exports restored after lint autofix
@@ -36,41 +40,34 @@ _SPORTS_LIVE_RE = re.compile(
 
 
 def _parse_iso_utc(raw: str | None) -> datetime | None:
-    s = str(raw or "").strip()
-    if not s:
-        return None
     try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone(timezone.utc)
-    except ValueError:
+        return evidence_time(raw).astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
-def _extract_daily_lp_reward_usd(mk: dict[str, Any]) -> float:
-    """从 Gamma 市场对象提取官方每日 LP 奖励池总额（USDC/day）。"""
-    raw_rewards = mk.get("clobRewards")
-    if isinstance(raw_rewards, str):
-        raw_rewards = _parse_json_list(raw_rewards)
+def _extract_daily_lp_reward_usd(mk: dict[str, Any], now: datetime) -> float:
+    """仅按有效分配的日费率估计，奖励总额不能替代日费率。"""
+    rewards = _parse_json_list(mk["clobRewards"]) if "clobRewards" in mk else [mk]
     total = 0.0
-    if isinstance(raw_rewards, list):
-        for item in raw_rewards:
-            if isinstance(item, dict):
-                rate = to_float(
-                    item.get("rewardsDailyRate", item.get("rewards_daily_rate", item.get("rewardsAmount"))),
-                    0.0,
-                )
-                if rate > 0.0:
-                    total += rate
-    if total <= 0.0:
-        top_rate = to_float(
-            mk.get("rewardsDailyRate", mk.get("rewards_daily_rate", mk.get("rewardsAmount"))),
-            0.0,
-        )
-        if top_rate > 0.0:
-            total = top_rate
-    return round(total, 2)
+    for item in rewards:
+        if not isinstance(item, dict):
+            continue
+        for key in ("startDate", "endDate"):
+            raw = item.get(key)
+            if raw is None:
+                continue
+            # 奖励可仅声明日历日期，按协调世界时零点取保守截止。
+            if isinstance(raw, str) and len(raw) == 10:
+                raw += "T00:00:00Z"
+            boundary = _parse_iso_utc(raw)
+            if boundary is None or (key == "startDate" and boundary > now) or (key == "endDate" and boundary <= now):
+                break
+        else:
+            rate = item.get("rewardsDailyRate", item.get("rewards_daily_rate"))
+            if type(rate) in (str, int, float) and 0 < (daily := to_float(rate, 0.0)) < math.inf:
+                total += daily
+    return round(total, 2) if math.isfinite(total) else 0.0
 
 
 def _extract_tick_size(mk: dict[str, Any] | None, bk: dict[str, Any] | None = None) -> float:
@@ -88,44 +85,34 @@ def _extract_tick_size(mk: dict[str, Any] | None, bk: dict[str, Any] | None = No
     return 0.01
 
 
-def _extract_best_bid_ask(
-    bk: Any,
-    *,
-    fallback_bid: float = 0.0,
-    fallback_ask: float = 0.0,
-) -> tuple[float, float]:
-    """统一提取 CLOB 盘口最优买/卖一价（兼容 best_bid/best_ask 顶层字段及 L2 bids/asks 档位列表）。"""
-    if not isinstance(bk, dict):
-        return float(fallback_bid), float(fallback_ask)
+def _visible_lp_book(
+    raw: dict | None, token: str, condition: str, now: datetime, *, offline: bool,
+) -> dict | None:
+    """实盘来源须通过客户端核验。离线原始样本须同时提供标的、原始时间和接收时间。"""
+    seen = visible_book(raw, token, condition, now)
+    if not seen or seen.get("market", condition) != condition:
+        return None
+    if "timestamp" in seen:
+        stamp = str(seen["timestamp"])
+        if (not stamp.isascii() or not stamp.isdecimal() or len(stamp) not in (10, 13)
+                or int(stamp) / (1000 if len(stamp) == 13 else 1) != seen.get("book_ts")):
+            return None
+    if not seen["book_verified"] and not (
+        offline and "book_verified" not in raw and seen.get("asset_id") == token
+        and "timestamp" in seen and seen.get("book_received_ts") is not None
+        and (not condition or seen.get("market") == condition)
+    ):
+        return None
+    book = snapshot_book(seen)
+    if not book or not (0.01 <= book["best_bid"] < book["best_ask"] <= 0.99):
+        return None
+    return book
 
-    cur_bid = to_float(bk.get("best_bid"), 0.0)
-    cur_ask = to_float(bk.get("best_ask"), 0.0)
-    if cur_bid <= 0.0:
-        bids = bk.get("bids") or []
-        valid_bids = []
-        for lv in bids:
-            px = to_float(lv.get("price") if isinstance(lv, dict) else (lv[0] if isinstance(lv, (list, tuple)) and lv else 0.0), 0.0)
-            sz = to_float(lv.get("size") if isinstance(lv, dict) else (lv[1] if isinstance(lv, (list, tuple)) and len(lv) > 1 else 1.0), 1.0)
-            if 0.005 <= px <= 0.995 and sz > 0.0:
-                valid_bids.append(px)
-        if valid_bids:
-            cur_bid = max(valid_bids)
-    if cur_ask <= 0.0:
-        asks = bk.get("asks") or []
-        valid_asks = []
-        for lv in asks:
-            px = to_float(lv.get("price") if isinstance(lv, dict) else (lv[0] if isinstance(lv, (list, tuple)) and lv else 0.0), 0.0)
-            sz = to_float(lv.get("size") if isinstance(lv, dict) else (lv[1] if isinstance(lv, (list, tuple)) and len(lv) > 1 else 1.0), 1.0)
-            if 0.005 <= px <= 0.995 and sz > 0.0:
-                valid_asks.append(px)
-        if valid_asks:
-            cur_ask = min(valid_asks)
 
-    if cur_bid <= 0.0:
-        cur_bid = float(fallback_bid)
-    if cur_ask <= 0.0:
-        cur_ask = float(fallback_ask)
-    return cur_bid, cur_ask
+def _crossed_depth(levels: list[dict], limit: float, *, buy: bool) -> Decimal:
+    """同价档的排队次序未知，只累计严格穿透限价的可见份额。"""
+    return sum((Decimal(str(row["size"])) for row in levels
+                if (row["price"] < limit if buy else row["price"] > limit)), Decimal(0))
 
 
 def is_slow_low_toxicity_market(
@@ -137,8 +124,14 @@ def is_slow_low_toxicity_market(
     min_liquidity_usd: float = 20_000.0,
 ) -> tuple[bool, float, float]:
     """判定市场是否为低毒流慢盘，返回 (qualified, rem_days, daily_reward_usd)。"""
-    if not isinstance(mk, dict) or mk.get("closed") or mk.get("archived"):
+    if (not isinstance(mk, dict) or mk.get("closed") or mk.get("archived")
+            or any(mk.get(k, True) is not True for k in ("active", "enableOrderBook", "acceptingOrders"))):
         return False, 0.0, 0.0
+    for key in ("startDate", "createdAt", "updatedAt", "acceptingOrdersTimestamp"):
+        if key in mk:
+            stamp = _parse_iso_utc(mk[key])
+            if stamp is None or stamp > now:
+                return False, 0.0, 0.0
     q = str(mk.get("question") or "").strip()
     ql = q.lower()
     if not q or "up or down" in ql or _SPORTS_LIVE_RE.search(q):
@@ -161,12 +154,9 @@ def is_slow_low_toxicity_market(
 
     max_sp_cents = to_float(mk.get("rewardsMaxSpread"), 0.0)
     min_sz = to_float(mk.get("rewardsMinSize"), 0.0)
-    daily_rew = _extract_daily_lp_reward_usd(mk)
-    if max_sp_cents <= 0.5 or min_sz <= 0.0:
+    if not 0.5 < max_sp_cents < math.inf or not 0 < min_sz < math.inf:
         return False, rem_days, 0.0
-    # 若 clobRewards 未返回具体日池数值但明确配置了官方奖励价差与最小单量，给保守基准估算 $25/day 仅用于排序
-    eff_rew = daily_rew if daily_rew > 0.0 else 0.0
-    return True, rem_days, eff_rew
+    return True, rem_days, _extract_daily_lp_reward_usd(mk, now)
 
 
 def compute_slow_lp_quote(
@@ -245,6 +235,8 @@ def compute_slow_lp_quote(
 def _default_slow_lp_state(now_iso: str = "") -> dict[str, Any]:
     return {
         "schema_version": 1,
+        "venue": "polymarket",
+        "execution_mode": "paper",
         "shadow_estimate_only": True,
         "updated_utc": now_iso,
         "cycles": 0,
@@ -279,6 +271,32 @@ def reset_slow_lp_state(state_path: Path | None = None, *, now: datetime | None 
     return fresh
 
 
+def _lp_summary(state: dict, fills: int, *, ok: bool = True) -> dict:
+    active_quotes = state["active_quotes"]
+    return {
+        "ok": ok,
+        "venue": state["venue"],
+        "execution_mode": state["execution_mode"],
+        "offline": state.get("offline"),
+        "shadow_estimate_only": True,
+        "updated_utc": state["updated_utc"],
+        "cycles": state["cycles"],
+        "active_markets_count": len(active_quotes),
+        "two_sided_count": sum(1 for q in active_quotes if q.get("bid_active") and q.get("ask_active")),
+        "fills_this_cycle": fills,
+        "inventory_count": sum(bool(float(p.get("shares") or 0)) for p in state["positions"].values()),
+        "inventory_notional_usd": state.get("inventory_notional_usd", 0.0),
+        "total_fills": state["total_fills"],
+        "total_volume_usd": state["total_volume_usd"],
+        "pure_spread_pnl_usd": state["pure_spread_pnl_usd"],
+        "lp_rewards_accrued_usd": state["lp_rewards_accrued_usd"],
+        "total_pnl_usd": state["total_pnl_usd"],
+        "markout_summary": state.get("markout_summary") or {},
+        "active_quotes": active_quotes,
+        "recent_fills": state.get("recent_fills") or [],
+    }
+
+
 def step_slow_lp_paper_engine(
     *,
     max_markets: int = 6,
@@ -289,11 +307,17 @@ def step_slow_lp_paper_engine(
     clob_books_override: dict[str, dict[str, Any]] | None = None,
     state_path: Path | None = None,
     persist: bool = True,
+    write_guard: Callable[[], ContextManager[Callable[[], None] | None]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """执行一轮慢速事件盘 LP 双边做市模拟闭环（严格 lag>=1 因果被动撮合 + 官方 LP 奖励分项核算）。"""
+    if now is not None and now.utcoffset() is None:
+        raise ValueError("决策时间缺少时区")
+    if (any(type(v) not in (int, float) or not math.isfinite(v) for v in (quote_notional_usd, max_inventory_usd))
+            or quote_notional_usd <= 0 or max_inventory_usd < 0):
+        raise ValueError("模拟报价与库存额度无效")
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    ts_iso = ref_now.isoformat(timespec="seconds")
+    offline = raw_markets_override is not None and clob_books_override is not None
     pclient = client or PolymarketClient(timeout=10.0)
     sp = state_path or PREDICTION_SLOW_LP_STATE_PATH
 
@@ -323,8 +347,17 @@ def step_slow_lp_paper_engine(
         if not ok:
             continue
         mid_id = str(mk.get("id") or mk.get("conditionId") or "").strip()
-        toks = [str(x) for x in _parse_json_list(mk.get("clobTokenIds"))]
-        if not mid_id or not toks or not toks[0]:
+        condition = mk.get("conditionId", "")
+        tokens = _parse_json_list(mk.get("clobTokenIds"))
+        outcomes = _parse_json_list(mk.get("outcomes"))
+        if (not mid_id or not isinstance(condition, str) or condition != condition.strip()
+                or not (condition or offline) or len(tokens) != 2
+                or any(type(t) not in (str, int) or not str(t).strip() for t in tokens)
+                or not offline and (mk.get("active") is not True or mk.get("acceptingOrders") is not True)
+                or ((not offline or "outcomes" in mk) and outcomes != ["Yes", "No"])):
+            continue
+        toks = [str(t).strip() for t in tokens]
+        if toks[0] == toks[1]:
             continue
         liq = to_float(mk.get("liquidityNum", mk.get("liquidity")), 20_000.0)
         max_sp_c = to_float(mk.get("rewardsMaxSpread"), 3.5)
@@ -334,7 +367,7 @@ def step_slow_lp_paper_engine(
         candidates.append({
             "market_id": mid_id,
             "question": str(mk.get("question") or "").strip(),
-            "end_date": str(mk.get("endDate") or "")[:19],
+            "end_date": mk["endDate"],
             "expiry_days": round(rem_days, 1),
             "liquidity_usd": round(liq, 2),
             "volume24hr": round(to_float(mk.get("volume24hr"), 0.0), 2),
@@ -343,12 +376,18 @@ def step_slow_lp_paper_engine(
             "rewards_min_size": round(min_sz, 1),
             "tick_size": mk_tick,
             "raw_market": mk,
+            "condition_id": condition,
             "clob_token_yes": toks[0],
+            "clob_token_no": toks[1],
             "yield_density": yield_density,
-            "fallback_bid": to_float(mk.get("bestBid"), 0.0),
-            "fallback_ask": to_float(mk.get("bestAsk"), 0.0),
         })
 
+    # 同一场或同一份深度不得被重复计入。
+    ids = Counter(c["market_id"] for c in candidates)
+    conditions = Counter(c["condition_id"] for c in candidates if c["condition_id"])
+    assets = Counter(t for c in candidates for t in (c["clob_token_yes"], c["clob_token_no"]))
+    candidates = [c for c in candidates if ids[c["market_id"]] == 1 and conditions[c["condition_id"]] <= 1
+                  and assets[c["clob_token_yes"]] == assets[c["clob_token_no"]] == 1]
     candidates.sort(key=lambda x: (-float(x["yield_density"]), -float(x["liquidity_usd"])))
 
     sp.parent.mkdir(parents=True, exist_ok=True)
@@ -357,6 +396,13 @@ def step_slow_lp_paper_engine(
         lock_ctx.__enter__()
     try:
         state = load_slow_lp_state(sp)
+        prev_ts = _parse_iso_utc(state.get("updated_utc"))
+        if (state.get("cycles") and (prev_ts is None or state.get("offline") is not offline)
+                or state.get("venue") != "polymarket" or state.get("execution_mode") != "paper"
+                or state.get("shadow_estimate_only") is not True
+                or prev_ts is not None and now is not None and ref_now <= prev_ts):
+            return _lp_summary(_default_slow_lp_state(), 0, ok=False)
+        state["offline"] = offline
         positions: dict[str, dict[str, Any]] = dict(state.get("positions") or {})
         cap_n = max(1, int(max_markets))
         healthy_cands = [
@@ -369,22 +415,45 @@ def step_slow_lp_paper_engine(
         ]
         selected = healthy_cands[:cap_n]
 
-        # 把已有持仓/挂单及高优候选纳入 CLOB 盘口拉取，确保库存实时盯市与撮合
-        tok_map: dict[str, str] = {c["market_id"]: c["clob_token_yes"] for c in (selected + blacklisted_cands[:cap_n])}
-        for mid_k, p_rec in positions.items():
-            t_y = str(p_rec.get("clob_token_yes") or "")
-            if t_y and mid_k not in tok_map:
-                tok_map[mid_k] = t_y
+        # 当期仍可确认场次的持仓才能盯市。保留失去来源的历史记录，停止使用其挂单。
+        watched = {c["market_id"]: c for c in candidates if c["market_id"] in positions}
+        watched.update({c["market_id"]: c for c in selected + blacklisted_cands[:cap_n]})
 
         clob_books: dict[str, dict[str, Any]] = dict(clob_books_override or {})
-        if clob_books_override is None and tok_map:
+        if clob_books_override is None and watched:
             try:
-                clob_books = pclient.fetch_clob_books_batch(list(set(tok_map.values())), max_workers=6, per_req_timeout=2.5)
+                tokens = [c["clob_token_yes"] for c in watched.values()]
+                clob_books = pclient.fetch_clob_books_batch(tokens, max_workers=6, per_req_timeout=2.5)
             except Exception:  # noqa: BLE001
                 clob_books = {}
 
-        prev_ts = _parse_iso_utc(state.get("updated_utc"))
-        dt_sec = max(5.0, min(600.0, (ref_now - prev_ts).total_seconds())) if prev_ts is not None else 60.0
+        # 正常运行在接收盘口后才作决策。回放时固定调用方指定的时刻。
+        if now is None:
+            ref_now = datetime.now(timezone.utc)
+        ts_iso = ref_now.isoformat()
+        if prev_ts is not None and ref_now <= prev_ts:
+            return _lp_summary(_default_slow_lp_state(), 0, ok=False)
+        dt_sec = min(600.0, (ref_now - prev_ts).total_seconds()) if prev_ts is not None else 0.0
+        visible = {}
+        for mid, c in watched.items():
+            pos = positions.get(mid, {})
+            if any(pos.get(key, c[key]) != c[key] for key in ("market_id", "condition_id", "clob_token_yes", "clob_token_no")):
+                continue
+            token = c["clob_token_yes"]
+            book = _visible_lp_book(clob_books.get(token), token, c["condition_id"], ref_now, offline=offline)
+            if book and (prev_ts is None or book["book_ts"] > prev_ts.timestamp()):
+                visible[mid] = book
+
+        # 各市场共用库存额度。暂时失去报价的持仓按每份一美元占用，不能释放可用额度。
+        occupied = {}
+        for mid, pos in positions.items():
+            bk = visible.get(mid)
+            mark = (bk["best_bid"] + bk["best_ask"]) / 2 if bk else 1.0
+            occupied[mid] = abs(float(pos.get("shares") or 0)) * mark
+
+        def _share_limit(market_id: str, price: float) -> float:
+            other = math.fsum(usd for key, usd in occupied.items() if key != market_id)
+            return math.floor(max(0.0, max_inventory_usd - other) / price * 100) / 100
 
         fills_now: list[dict[str, Any]] = []
         rewards_delta = 0.0
@@ -405,16 +474,14 @@ def step_slow_lp_paper_engine(
                     markout_1h_all.append(float(mo["markout_1h_cents"]))
 
         for mid_k, p_rec in positions.items():
-            tok_y = str(p_rec.get("clob_token_yes") or "")
-            bk = clob_books.get(tok_y) if tok_y else None
+            bk = visible.get(mid_k)
+            prev_q = p_rec.get("resting_quote")
+            p_rec["resting_quote"] = None
             pending_mk = list(p_rec.get("pending_markouts") or [])
-            if not isinstance(bk, dict):
+            if bk is None:
                 _collect_existing_markouts(pending_mk)
                 continue
-            cur_bid, cur_ask = _extract_best_bid_ask(bk)
-            if not (0.01 <= cur_bid < cur_ask <= 0.99):
-                _collect_existing_markouts(pending_mk)
-                continue
+            cur_bid, cur_ask = bk["best_bid"], bk["best_ask"]
             cur_mid = 0.5 * (cur_bid + cur_ask)
 
             # 2a) 回填已有成交的 1m / 5m / 1h 方向性 Markout（单位 cents，负值代表被知情毒流逆向收割）
@@ -424,19 +491,16 @@ def step_slow_lp_paper_engine(
                 fdt = _parse_iso_utc(mo.get("fill_utc"))
                 if fdt is None:
                     continue
-                age_s = (ref_now - fdt).total_seconds()
+                age_s = bk["book_ts"] - fdt.timestamp()
                 sgn = 1.0 if "BUY" in str(mo.get("side") or "").upper() else -1.0
                 fpx = float(mo.get("fill_price") or cur_mid)
                 diff_c = round(sgn * (cur_mid - fpx) * 100.0, 2)
-                if not mo.get("done_1m") and age_s >= 55.0:
-                    mo["markout_1m_cents"] = diff_c
-                    mo["done_1m"] = True
-                if not mo.get("done_5m") and age_s >= 290.0:
-                    mo["markout_5m_cents"] = diff_c
-                    mo["done_5m"] = True
-                if not mo.get("done_1h") and age_s >= 3500.0:
-                    mo["markout_1h_cents"] = diff_c
-                    mo["done_1h"] = True
+                # 只接受目标时点后一个常规轮询周期内的首个盘口，错过窗口则保留缺测。
+                for label, horizon in (("1m", 60), ("5m", 300), ("1h", 3600)):
+                    if not mo.get(f"done_{label}") and age_s >= horizon:
+                        if age_s <= horizon + 60:
+                            mo[f"markout_{label}_cents"] = diff_c
+                        mo[f"done_{label}"] = True
             _collect_existing_markouts(pending_mk)
             m5_vals = [float(x["markout_5m_cents"]) for x in pending_mk if isinstance(x, dict) and x.get("markout_5m_cents") is not None]
             p_rec["markout_5m_samples"] = len(m5_vals)
@@ -452,21 +516,27 @@ def step_slow_lp_paper_engine(
                 p_rec["toxic_cooldown_until"] = (ref_now + timedelta(seconds=cd_sec)).isoformat(timespec="seconds")
             p_rec["last_mid"] = round(cur_mid, 4)
 
-            prev_q = p_rec.get("resting_quote")
-            if not isinstance(prev_q, dict):
+            # 上轮须有同源挂单凭据。历史无凭据订单到此失效，不回填成交或奖励。
+            if (not isinstance(prev_q, dict) or prev_ts is None
+                    or prev_q.get("posted_utc") != state["updated_utc"]
+                    or prev_q.get("offline") is not offline
+                    or prev_q.get("token_id") != p_rec.get("clob_token_yes")
+                    or prev_q.get("market") != p_rec.get("condition_id")
+                    or any(type(prev_q.get(k)) not in (int, float) for k in ("book_ts", "book_received_ts"))
+                    or not 0 < prev_q["book_ts"] <= prev_q["book_received_ts"] <= prev_ts.timestamp()):
                 continue
             q_shares = float(prev_q.get("quote_shares") or 0.0)
-            max_inv_sh = float(prev_q.get("max_inv_shares") or 100.0)
+            max_inv_sh = min(float(prev_q.get("max_inv_shares") or 0), _share_limit(mid_k, cur_mid))
             inv = float(p_rec.get("shares") or 0.0)
             cash = float(p_rec.get("cash_usd") or 0.0)
 
-            # 买单被动成交：本轮卖一 <= 上轮挂单买价
+            # 未穿透或穿透深度不足时不假定整笔成交。
             if (
                 prev_q.get("bid_active")
                 and prev_q.get("bid_price") is not None
                 and q_shares > 0.0
-                and cur_ask <= float(prev_q["bid_price"])
-                and inv + q_shares <= max_inv_sh + 1e-6
+                and _crossed_depth(bk["asks"], float(prev_q["bid_price"]), buy=True) >= Decimal(str(q_shares))
+                and (abs(inv + q_shares) <= max_inv_sh or -inv >= q_shares)
             ):
                 fill_px = float(prev_q["bid_price"])
                 inv += q_shares
@@ -494,13 +564,12 @@ def step_slow_lp_paper_engine(
                     "done_1h": False,
                 })
 
-            # 卖单被动成交：本轮买一 >= 上轮挂单卖价
             if (
                 prev_q.get("ask_active")
                 and prev_q.get("ask_price") is not None
                 and q_shares > 0.0
-                and cur_bid >= float(prev_q["ask_price"])
-                and inv - q_shares >= -max_inv_sh - 1e-6
+                and _crossed_depth(bk["bids"], float(prev_q["ask_price"]), buy=False) >= Decimal(str(q_shares))
+                and (abs(inv - q_shares) <= max_inv_sh or inv >= q_shares)
             ):
                 fill_px = float(prev_q["ask_price"])
                 inv -= q_shares
@@ -531,9 +600,10 @@ def step_slow_lp_paper_engine(
             p_rec["pending_markouts"] = pending_mk[-60:]
             p_rec["shares"] = round(inv, 4)
             p_rec["cash_usd"] = round(cash, 4)
+            occupied[mid_k] = abs(inv) * cur_mid
 
             # 官方二次方 LP 奖励保守核算（强制校验 rewards_min_size：quote_shares < rewards_min_size 时模拟奖励恒为 0.0）
-            daily_pool = float(p_rec.get("rewards_daily_usd") or 0.0)
+            daily_pool = min(float(p_rec.get("rewards_daily_usd") or 0.0), watched[mid_k]["rewards_daily_usd"])
             v_prob = max(0.01, float(p_rec.get("rewards_max_spread_cents") or 3.5) / 100.0)
             min_rew_size = float(prev_q.get("rewards_min_size") or p_rec.get("rewards_min_size") or 0.0)
             meets_min_size = bool(q_shares >= min_rew_size - 1e-9) if min_rew_size > 0.0 else True
@@ -552,24 +622,22 @@ def step_slow_lp_paper_engine(
         # 3) 为本轮严选慢盘生成最新双边 Post-Only 挂单（仅用于下一轮滞后撮合）
         active_quotes: list[dict[str, Any]] = []
         selected_ids = {c["market_id"] for c in selected}
-        for mid_k, p_rec in positions.items():
-            if mid_k not in selected_ids:
-                p_rec["resting_quote"] = None
 
         for c in selected + blacklisted_cands[:cap_n]:
             mid_id = c["market_id"]
-            bk = clob_books.get(c["clob_token_yes"])
-            m_bid, m_ask = _extract_best_bid_ask(
-                bk,
-                fallback_bid=c["fallback_bid"],
-                fallback_ask=c["fallback_ask"],
-            )
+            bk = visible.get(mid_id)
+            if bk is None:
+                continue
+            m_bid, m_ask = bk["best_bid"], bk["best_ask"]
             if not (0.05 <= m_bid < m_ask <= 0.95):
                 continue
             mid_px = 0.5 * (m_bid + m_ask)
-            eff_tick = _extract_tick_size(c.get("raw_market"), bk)
-            q_shares = round(max(5.0, float(quote_notional_usd) / max(0.15, mid_px)), 2)
-            max_inv_sh = round(max(q_shares * 2.0, float(max_inventory_usd) / max(0.15, mid_px)), 2)
+            eff_tick = _extract_tick_size(c.get("raw_market"), clob_books[c["clob_token_yes"]])
+            inv = float(positions.get(mid_id, {}).get("shares") or 0)
+            max_inv_sh = _share_limit(mid_id, mid_px)
+            q_shares = min(round(quote_notional_usd / max(0.15, mid_px), 2), max(max_inv_sh, abs(inv)))
+            if q_shares <= 0:
+                continue
             rewards_eligible = bool(q_shares >= float(c["rewards_min_size"]) - 1e-9)
 
             p_rec = positions.setdefault(
@@ -591,6 +659,8 @@ def step_slow_lp_paper_engine(
                 },
             )
             p_rec["last_mid"] = round(mid_px, 4)
+            p_rec["clob_token_no"] = c["clob_token_no"]
+            p_rec["condition_id"] = c["condition_id"]
             p_rec["rewards_daily_usd"] = c["rewards_daily_usd"]
             p_rec["rewards_max_spread_cents"] = c["rewards_max_spread_cents"]
             p_rec["rewards_min_size"] = c["rewards_min_size"]
@@ -635,6 +705,18 @@ def step_slow_lp_paper_engine(
                 max_inventory_shares=max_inv_sh,
                 tick_size=eff_tick,
             )
+            # 预留本轮每个市场较重的一侧，成交前仍按最新额度和价格复核。
+            reserved = abs(inv)
+            for side, target in (("bid", inv + q_shares), ("ask", inv - q_shares)):
+                if not q[f"{side}_active"]:
+                    continue
+                if abs(target) > max_inv_sh and abs(target) >= abs(inv):
+                    q[f"{side}_active"] = False
+                    q[f"{side}_price"] = None
+                    q["reason"] = "SINGLE_SIDED_REDUCE"
+                else:
+                    reserved = max(reserved, abs(target))
+            occupied[mid_id] = reserved * mid_px
             resting = {
                 **q,
                 "quote_shares": q_shares,
@@ -643,6 +725,11 @@ def step_slow_lp_paper_engine(
                 "rewards_eligible": rewards_eligible,
                 "tick_size": eff_tick,
                 "posted_utc": ts_iso,
+                "offline": offline,
+                "market": c["condition_id"],
+                "token_id": c["clob_token_yes"],
+                "book_ts": bk["book_ts"],
+                "book_received_ts": bk["book_received_ts"],
             }
             p_rec["resting_quote"] = resting
             active_quotes.append({
@@ -676,10 +763,11 @@ def step_slow_lp_paper_engine(
             ed = _parse_iso_utc(p_rec.get("end_date"))
             if (ed is not None and ref_now > ed) and (not has_open_mk):
                 stale_keys.append(mid_k)
+        # 清理的是空仓记录，已平仓的模拟现金损益跨轮累计且只结转一次。
+        pure_pnl = float(state.get("retired_cash_usd") or 0)
         for sk in stale_keys:
-            positions.pop(sk, None)
-
-        pure_pnl = 0.0
+            pure_pnl += float(positions.pop(sk).get("cash_usd") or 0)
+        state["retired_cash_usd"] = round(pure_pnl, 4)
         for p_rec in positions.values():
             pure_pnl += float(p_rec.get("cash_usd") or 0.0) + float(p_rec.get("shares") or 0.0) * float(p_rec.get("last_mid") or 0.5)
 
@@ -712,25 +800,13 @@ def step_slow_lp_paper_engine(
             state["recent_fills"] = rec_fills
 
         if persist:
-            atomic_write_json(sp, state)
+            if write_guard is None:
+                atomic_write_json(sp, state)
+            else:
+                with write_guard() as check:
+                    atomic_write_json(sp, state, before_replace=check)
 
-        return {
-            "ok": True,
-            "shadow_estimate_only": True,
-            "updated_utc": ts_iso,
-            "cycles": state["cycles"],
-            "active_markets_count": len(active_quotes),
-            "two_sided_count": sum(1 for q in active_quotes if q.get("bid_active") and q.get("ask_active")),
-            "fills_this_cycle": len(fills_now),
-            "total_fills": state["total_fills"],
-            "total_volume_usd": state["total_volume_usd"],
-            "pure_spread_pnl_usd": state["pure_spread_pnl_usd"],
-            "lp_rewards_accrued_usd": state["lp_rewards_accrued_usd"],
-            "total_pnl_usd": state["total_pnl_usd"],
-            "markout_summary": markout_summary,
-            "active_quotes": active_quotes,
-            "recent_fills": state.get("recent_fills") or [],
-        }
+        return _lp_summary(state, len(fills_now))
     finally:
         if lock_ctx is not None:
             lock_ctx.__exit__(None, None, None)

@@ -11,8 +11,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
-    <Version>0.41.0-preview</Version>
-    <Product>PrismQuant Workstation (v0.41.0 Preview)</Product>
+    <Version>0.42.0-preview</Version>
+    <Product>PrismQuant Workstation (v0.42.0 Preview)</Product>
     <Company>Prism Studio</Company>
     <Authors>Prism Studio</Authors>
     <Description>PrismQuant Native Windows 11 Institutional Multi-Asset Quant Workstation (Avalonia 11 + Skia + Fluent 2)</Description>
@@ -29,14 +29,25 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="9" />
+    <AssemblyMetadata Include="BuildUtc" Value="$([System.DateTime]::UtcNow.ToString('O'))" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
   </ItemGroup>
 
   <ItemGroup>
     <AvaloniaResource Include="Assets\app.ico" />
+    <AvaloniaResource Include="Assets\about.png" />
+    <AvaloniaResource Include="Assets\lumen.png" />
+    <AvaloniaResource Include="Assets\google-*.png" />
+    <EmbeddedResource Include="..\..\docs\workshop\API.md" LogicalName="Workshop.API.md" />
+    <EmbeddedResource Include="..\..\docs\workshop\trend.pqmod.json" LogicalName="Workshop.trend.pqmod.json" />
     <!-- 瘦身计划：MiSans 4 档 TTF (30.8MB) 不再嵌入 PrismQuant.dll，仅以 Content 形式单份落盘到 Assets\Fonts\，由 ExternalFontCollection 懒加载 -->
     <AvaloniaResource Include="Assets\Venues\*.png" Condition="Exists('Assets\Venues')" />
+    <Content Include="..\..\CHANGELOG.md" Condition="Exists('..\..\CHANGELOG.md')" Link="CHANGELOG.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\salt-ui\build\runtime\*.jar" Link="SaltUI\lib\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\salt-ui\build\jre\**\*" Link="SaltUI\jre\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\SaltUI-*.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\app.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -55,4 +66,8 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
     <PackageReference Include="FluentAvaloniaUI" Version="2.5.1" />
   </ItemGroup>
+  <Target Name="VerifySaltUI" BeforeTargets="PrepareForPublish">
+    <Error Condition="!Exists('..\salt-ui\build\jre\bin\java.exe') Or !Exists('..\salt-ui\build\runtime\prism-salt.jar') Or !Exists('..\salt-ui\build\runtime\io.github.moriafly-ui2-desktop-3.1.0.jar')"
+           Text="缺少桌面导航组件，请先运行 desktop-win/salt-ui/build.ps1 再重新发布。" />
+  </Target>
 </Project>

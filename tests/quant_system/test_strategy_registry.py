@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import importlib
 
+import pytest
+
 from quant_system.__main__ import STRATEGY_CHOICES
 from quant_system.config import DEFAULT_STRATEGY_MODE, DEFAULT_STRATEGY_VALIDATED, settings_for_strategy
 from quant_system.strategy.registry import AUDIT_REGISTRY, STRATEGY_REGISTRY, strategy_choices
@@ -68,7 +70,8 @@ def test_legacy_prismflow_strategy_mode_migrates_silently_to_pure_math_cta():
     assert "prismflow_ast_rmt" not in STRATEGY_REGISTRY
 
 
-def test_pure_math_cta_target_synthetic_daily_bars():
+@pytest.mark.parametrize("days", [120, 140])
+def test_pure_math_cta_target_synthetic_daily_bars(days):
     from datetime import datetime, timedelta, timezone
 
     import numpy as np
@@ -76,18 +79,17 @@ def test_pure_math_cta_target_synthetic_daily_bars():
     from quant_system.data.bars import Bar
     from quant_system.strategy.registry import PURE_MATH_CTA_UNIVERSE, _pure_math_cta_target
 
-    # 历史不足时安全回退
-    assert isinstance(_pure_math_cta_target({}, []), dict)
+    assert _pure_math_cta_target({}, []) == {}
 
     rng = np.random.default_rng(123)
     base_ts = datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc)
     bars_by_sym: dict[str, list[Bar]] = {}
     for idx, sym in enumerate(PURE_MATH_CTA_UNIVERSE):
         drift = 0.0004 * (idx - 5)
-        rets = drift + 0.012 * rng.standard_normal(120)
+        rets = drift + 0.012 * rng.standard_normal(days)
         prices = 100.0 * np.cumprod(1.0 + rets)
         sym_bars: list[Bar] = []
-        for t in range(120):
+        for t in range(days):
             close = float(prices[t])
             open_p = float(prices[t - 1]) if t > 0 else close * 0.998
             spread = abs(float(rng.normal(0.0, 0.005))) * close + 0.05
@@ -105,6 +107,10 @@ def test_pure_math_cta_target_synthetic_daily_bars():
         bars_by_sym[sym] = sym_bars
 
     weights = _pure_math_cta_target(bars_by_sym, ["SPY", "QQQ"])
+    if days < 140:
+        # 引擎要求至少 140 根对齐日线，计算失败不能变成全仓短债信号。
+        assert weights == {}
+        return
     assert weights
     assert all(sym in PURE_MATH_CTA_UNIVERSE for sym in weights)
     assert all(w >= 0.0 for w in weights.values())

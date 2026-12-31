@@ -1,10 +1,23 @@
 # PrismQuant Architecture Whitepaper / 系统架构白皮书
 
-> [English](ARCHITECTURE.md) · **简体中文**
->
-> **PrismQuant v0.41.0 · Lumen OS 2.0 · Windows 11 原生桌面端公开预览版（.NET 10 + Avalonia 11 + Skia 120fps）· 机构级风控对账与副驾驶中台 · 预测市场 Phase 9 全栈重构 · 双顶级域物理隔离 · EDFS 气隙沙箱 · 12 大券商/交易所 · 13 端本地 AI MCP**
+## 三端怎样协作
 
----
+桌面和网页均从研究台进入实验室。在操作台输入 `lab` 查看报告目录。输入 `lab us 1 1` 打开第一项对照。可把 `us` 换成 `crypto` 或 `prediction`。研究报告由本机单独提供。没有报告也可以查看公开证据和使用回测功能。
+
+```mermaid
+flowchart TB
+  A["历史行情与公告"] --> B["Lumen OS 2.0 · 时点检查"]
+  B --> C["因子研究与回测"]
+  C --> D["独立模拟与成交复核"]
+  E["美股 · 加密市场 · 预测市场"] --> F["本机脱敏报告"]
+  F --> G["摘要与数值核验"]
+  G --> H["桌面研究台"]
+  G --> I["本机网页"]
+  G --> J["命令行 lab"]
+  K["人工授权与风控"] --> L["独立交易入口"]
+```
+
+下文保留早期组件设计，具体可用功能以本版更新日志为准。
 
 ## 1. Executive Overview（架构总览）
 

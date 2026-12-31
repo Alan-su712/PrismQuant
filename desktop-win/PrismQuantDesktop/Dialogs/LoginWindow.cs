@@ -1,395 +1,500 @@
-using System.IO;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Styling;
+using Avalonia.VisualTree;
 using Microsoft.Win32;
+using PrismQuantDesktop.Controls;
 using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Dialogs;
 
-/// <summary>
-/// 独立双栏登录窗口（Skia 4K 原生渲染 · 三重持久化记住用户名 + 后端账号智能预填 · 本地管理员 / 安全金库 MFA）。
-/// </summary>
 public sealed class LoginWindow : Window
 {
     private const string DesktopPrefRegPath = @"Software\PrismQuant\Desktop";
     private const string ConfigFileName = "desktop_prefs.json";
-
     private readonly PrismApiClient _api;
     private readonly BackendHostService? _backend;
-    private readonly TextBox _userBox;
-    private readonly TextBox _passBox;
-    private readonly TextBox _totpBox;
-    private readonly StackPanel _totpGroup;
-    private readonly CheckBox _rememberChk;
-    private readonly Button _submitBtn;
-    private readonly TextBlock _errTxt;
-    private readonly Button _tabLocal;
-    private readonly Button _tabMfa;
-    private readonly Border _tabLineLocal;
-    private readonly Border _tabLineMfa;
-    private readonly Avalonia.Controls.Shapes.Ellipse _statusDot;
-    private readonly TextBlock _statusTxt;
-
-    private bool _mfaMode;
-    private bool _showPassword;
-    private bool _loadingPrefs;
-    private bool _busy;
+    private readonly string _endpoint;
+    private readonly TextBox _userBox = UiFactory.MakeInput("输入用户名");
+    private readonly TextBox _passBox = UiFactory.MakeInput("输入密码", isPassword: true);
+    private readonly Grid _factors = new() { ColumnDefinitions = new("Auto,*"), ColumnSpacing = UiScale.Inset };
+    private readonly TextBox _code = UiFactory.MakeInput("六位动态码", isPassword: true);
+    private readonly TextBox _confirm = UiFactory.MakeInput("确认新密码", isPassword: true);
+    private readonly TextBlock _passwordLabel = new() { Text = "密码", FontWeight = FontWeight.Medium };
+    private readonly Button _forgot = new()
+    {
+        Content = LocaleService.Tr("忘记密码"), [!ForegroundProperty] = UiFactory.DynRes("AccentBlueTextBrush"), Classes = { "ghost" }, HorizontalAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Center, IsVisible = false,
+    };
+    private bool _reset;
+    private readonly CheckBox _rememberChk = new() { Content = "记住用户名", FontSize = UiScale.Body };
+    private readonly Button _submitBtn = new()
+    {
+        Content = "登录", Classes = { "login-primary" }, Height = UiScale.Toolbar,
+        FontSize = UiScale.Label, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Stretch,
+    };
+    private readonly TextBlock _errTxt = new()
+    {
+        FontSize = UiScale.Caption, TextWrapping = TextWrapping.Wrap, IsVisible = false, MaxLines = 2,
+        TextTrimming = TextTrimming.CharacterEllipsis, [!TextBlock.ForegroundProperty] = UiFactory.DynRes("LossBrush"),
+    };
+    private readonly TextBlock _title = new() { Text = "管理员登录", FontSize = UiScale.Title, FontWeight = FontWeight.SemiBold };
+    private readonly TextBlock _statusTxt = new()
+    {
+        FontSize = UiScale.Body, TextWrapping = TextWrapping.Wrap, Classes = { "muted" },
+    };
+    private readonly StackPanel _fields = new() { Spacing = UiScale.Gap };
+    private readonly ActivityIndicator _progress = new(onAccent: true)
+    {
+        IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left, Margin = UiScale.FieldPadding,
+    };
+    private bool _loadingPrefs, _busy, _continueLocal, _closed;
     public bool Authenticated { get; private set; }
 
-    public LoginWindow(PrismApiClient api, string backendStatus, bool backendOnline, BackendHostService? backend = null)
+    private bool CanDrag(Visual? source)
+    {
+        for (var current = source; current != null; current = current.GetVisualParent())
+        {
+            if (current is Button or TextBox or Avalonia.Controls.Primitives.ScrollBar) return false;
+            if (current == Content) return true;
+        }
+        return false;
+    }
+
+    public LoginWindow(PrismApiClient api, bool backendOnline, BackendHostService? backend = null, bool manualLock = false)
     {
         _api = api;
         _backend = backend;
-        Title = LocaleService.T("PrismQuant 登录", "PrismQuant Sign In");
-        Width = 720;
-        Height = 460;
-        CanResize = false;
+        _endpoint = api.BaseUrl;
+        Title = manualLock ? "PrismQuant · 窗口已锁定" : "PrismQuant · 登录";
+        Width = 768;
+        Height = 480;
+        MinWidth = 320;
+        MinHeight = 360;
+        CanResize = true;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SystemDecorations = SystemDecorations.BorderOnly;
         ExtendClientAreaToDecorationsHint = true;
         ExtendClientAreaChromeHints = Avalonia.Platform.ExtendClientAreaChromeHints.NoChrome;
-        RequestedThemeVariant = ThemeVariant.Light;
-        Background = Brushes.Transparent;
+        // 锁屏始终遮住后面的工作区，普通登录沿用桌面材质。
+        if (!manualLock)
+            Opened += (_, _) => NativeWindowChrome.ApplyWin11Chrome(this, NativeWindowChrome.IsCurrentThemeDark, WorkstationTheme.Backdrop);
 
-        var rootGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("324,396") };
-
-        // ─── 左栏：深邃极光三棱镜品牌区 ──────────────────────────────
-        var leftBg = new LinearGradientBrush
+        var layout = new Grid
         {
-            StartPoint = new RelativePoint(0.2, 0.0, RelativeUnit.Relative),
-            EndPoint = new RelativePoint(0.8, 1.0, RelativeUnit.Relative),
-            GradientStops =
-            {
-                new GradientStop(Color.Parse("#080D18"), 0),
-                new GradientStop(Color.Parse("#0E1A2E"), 0.52),
-                new GradientStop(Color.Parse("#070B14"), 1),
-            },
-        };
-        var leftPanel = new Grid { Background = leftBg };
-        leftPanel.PointerPressed += (_, e) => { if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e); };
-
-        var closeBtn = new Button
-        {
-            Content = UiFactory.MakeIcon("IconClose", 12, new SolidColorBrush(Color.Parse("#94A3B8"))),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Width = 30,
-            Height = 30,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(10, 10, 0, 0),
-            Cursor = new Cursor(StandardCursorType.Hand),
-        };
-        closeBtn.Click += (_, _) => Close(false);
-
-        var brandCenter = new StackPanel
-        {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 10,
-        };
-        brandCenter.Children.Add(UiFactory.MakePrismLogo(68));
-        brandCenter.Children.Add(new TextBlock
-        {
-            Text = "PrismQuant",
-            FontSize = 25,
-            FontWeight = FontWeight.Bold,
-            Foreground = Brushes.White,
-            HorizontalAlignment = HorizontalAlignment.Center,
-        });
-        brandCenter.Children.Add(new TextBlock
-        {
-            Text = "v0.41.0 Preview · Lumen OS 2.0",
-            FontSize = 12,
-            Foreground = new SolidColorBrush(Color.Parse("#64748B")),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, -5, 0, 0),
-        });
-
-        var copyTxt = new TextBlock
-        {
-            Text = "© 2025-2026 Prism Studio",
-            FontSize = 10.5,
-            Foreground = new SolidColorBrush(Color.Parse("#475569")),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 18),
-        };
-
-        leftPanel.Children.Add(closeBtn);
-        leftPanel.Children.Add(brandCenter);
-        leftPanel.Children.Add(copyTxt);
-        Grid.SetColumn(leftPanel, 0);
-
-        // ─── 右栏：纯净白底登录区 ────────────────────────────────────
-        var rightPanel = new Grid
-        {
-            Background = Brushes.White,
+            Background = UiFactory.ResBrush(manualLock ? "SurfaceDialogBrush" : "SurfaceBaseBrush"),
+            ColumnDefinitions = new ColumnDefinitions("11*,13*"),
             RowDefinitions = new RowDefinitions("*,Auto"),
         };
-        rightPanel.PointerPressed += (_, e) =>
+        layout.AddHandler(PointerPressedEvent, (_, e) =>
         {
-            if (e.Source == rightPanel && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
-                BeginMoveDrag(e);
+            if (e.Pointer.Type != PointerType.Mouse || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed ||
+                !CanDrag(e.Source as Visual)) return;
+            e.Handled = true;
+            BeginMoveDrag(e);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        var artwork = BrandPanel();
+        Grid.SetRowSpan(artwork, 2);
+        layout.Children.Add(artwork);
+        var close = new Button
+        {
+            Content = UiFactory.MakeIcon("IconClose", UiScale.Inset), Classes = { "win-cap", "win-close" },
+            Width = UiScale.Toolbar, Height = UiScale.Tab, VerticalAlignment = VerticalAlignment.Top,
+            HorizontalAlignment = HorizontalAlignment.Right,
         };
+        ToolTip.SetTip(close, "退出");
+        close.Click += (_, _) => Close(false);
 
         var form = new StackPanel
         {
-            Width = 296,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 11,
-            Margin = new Thickness(0, 12, 0, 6),
-        };
-
-        form.Children.Add(new TextBlock
-        {
-            Text = LocaleService.T("登录", "Sign In"),
-            FontSize = 21,
-            FontWeight = FontWeight.Bold,
-            Foreground = new SolidColorBrush(Color.Parse("#111827")),
-            Margin = new Thickness(0, 0, 0, 2),
-        });
-
-        var tabRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 20, Margin = new Thickness(0, 0, 0, 2) };
-        _tabLineLocal = new Border { Height = 2.5, CornerRadius = new CornerRadius(1.5), Background = new SolidColorBrush(Color.Parse("#111827")), Margin = new Thickness(6, 5, 6, 0) };
-        _tabLineMfa = new Border { Height = 2.5, CornerRadius = new CornerRadius(1.5), Background = Brushes.Transparent, Margin = new Thickness(6, 5, 6, 0) };
-
-        _tabLocal = MakeTabBtn(LocaleService.T("本地管理员", "Local Admin"), true, _tabLineLocal);
-        _tabMfa = MakeTabBtn(LocaleService.T("安全金库 MFA", "Vault MFA"), false, _tabLineMfa);
-        _tabLocal.Click += (_, _) => SetMfaMode(false);
-        _tabMfa.Click += (_, _) => SetMfaMode(true);
-        tabRow.Children.Add(_tabLocal);
-        tabRow.Children.Add(_tabMfa);
-        form.Children.Add(tabRow);
-
-        _userBox = new TextBox
-        {
-            Classes = { "clean-input" },
-            Watermark = LocaleService.T("管理员用户名", "Admin username"),
-            Height = 38,
-            FontSize = 13,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-        };
-        form.Children.Add(_userBox);
-
-        var passGrid = new Grid();
-        _passBox = new TextBox
-        {
-            Classes = { "clean-input" },
-            Watermark = LocaleService.T("输入管理员密码", "Admin password"),
-            PasswordChar = '●',
-            Height = 38,
-            FontSize = 13,
-            Padding = new Thickness(11, 7, 38, 7),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-        };
-        var eyeBtn = new Button
-        {
-            Content = UiFactory.MakeIcon("IconEye", 15, new SolidColorBrush(Color.Parse("#6B7280"))),
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
-            Cursor = new Cursor(StandardCursorType.Hand),
-        };
-        eyeBtn.Click += (_, _) =>
-        {
-            _showPassword = !_showPassword;
-            _passBox.PasswordChar = _showPassword ? '\0' : '●';
-        };
-        passGrid.Children.Add(_passBox);
-        passGrid.Children.Add(eyeBtn);
-        form.Children.Add(passGrid);
-
-        _totpBox = new TextBox
-        {
-            Classes = { "clean-input" },
-            Watermark = LocaleService.T("6 位动态验证码（TOTP）", "6-digit TOTP code"),
-            Height = 36,
-            FontSize = 13,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-        };
-        _totpGroup = new StackPanel { IsVisible = false };
-        _totpGroup.Children.Add(_totpBox);
-        form.Children.Add(_totpGroup);
-
-        var optRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        _rememberChk = new CheckBox
-        {
-            Content = new TextBlock { Text = LocaleService.T("记住用户名", "Remember user"), FontSize = 12, Foreground = new SolidColorBrush(Color.Parse("#374151")) },
-            IsChecked = true,
+            MaxWidth = 320, Margin = new Thickness(UiScale.Group, UiScale.Large, UiScale.Group, UiScale.Gap),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        _rememberChk.IsCheckedChanged += (_, _) =>
+        var compactBrand = new StackPanel
         {
-            if (!_loadingPrefs) SaveUsernamePref((_userBox.Text ?? "").Trim());
+            Orientation = Orientation.Horizontal, Spacing = UiScale.Gap, IsVisible = false,
+            Margin = new Thickness(0, 0, 0, UiScale.Gap), IsHitTestVisible = false,
         };
-        var hintTxt = new TextBlock
+        compactBrand.Children.Add(UiFactory.MakePrismLogo(UiScale.Large));
+        compactBrand.Children.Add(BrandName(compact: true));
+        form.Children.Add(compactBrand);
+        form.Children.Add(_title);
+        string name = BackendEndpointService.IsLocalManaged ? "本地引擎" : "远程引擎";
+        var node = new TextBlock
         {
-            Text = LocaleService.T("仅记住账号，不保存密码", "Username only"),
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Color.Parse("#9CA3AF")),
-            VerticalAlignment = VerticalAlignment.Center,
+            Text = $"{name}    {BackendEndpointService.Host}:{BackendEndpointService.Port}", Classes = { "muted" },
+            FontSize = UiScale.Body,
+            TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        Grid.SetColumn(_rememberChk, 0);
-        Grid.SetColumn(hintTxt, 1);
-        optRow.Children.Add(_rememberChk);
-        optRow.Children.Add(hintTxt);
-        form.Children.Add(optRow);
+        ToolTip.SetTip(node, node.Text);
+        form.Children.Add(node);
 
-        _errTxt = new TextBlock
+        foreach (var field in new[] { _userBox, _passBox })
         {
-            FontSize = 11.5,
-            Foreground = new SolidColorBrush(Color.Parse("#DC2626")),
-            TextWrapping = TextWrapping.Wrap,
-            IsVisible = false,
+            field.Height = UiScale.Toolbar;
+            field.FontSize = UiScale.Label;
+            field.CornerRadius = UiScale.Dialog;
+            field.Padding = UiScale.FieldPadding;
+            field.Classes.Add("login-field");
+        }
+        _passBox.Padding = new Thickness(UiScale.Inset, 0, UiScale.Toolbar, 0);
+        _fields.Children.Add(new TextBlock { Text = "用户名", FontWeight = FontWeight.Medium });
+        _fields.Children.Add(_userBox);
+        _passwordLabel.Margin = new Thickness(0, UiScale.Gap, 0, 0);
+        _fields.Children.Add(_passwordLabel);
+        var secret = new Grid();
+        secret.Children.Add(_passBox);
+        var eye = new Button
+        {
+            Classes = { "icon-btn" },
+            Width = UiScale.Tab, Height = UiScale.Tab, Padding = default, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, UiScale.Unit, 0),
         };
-        form.Children.Add(_errTxt);
-
-        _submitBtn = new Button
+        var closedEye = UiFactory.MakeIcon("IconEyeClosed", 18);
+        var openEye = UiFactory.MakeIcon("IconEye", 18);
+        void SetPasswordVisible(bool visible)
         {
-            Classes = { "login-primary" },
-            Content = LocaleService.T("登  录", "Sign In"),
-            Height = 38,
-            FontSize = 13.5,
-            FontWeight = FontWeight.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Center,
-            VerticalContentAlignment = VerticalAlignment.Center,
-            Cursor = new Cursor(StandardCursorType.Hand),
-        };
-        _submitBtn.Click += async (_, _) => await SubmitLoginAsync();
-        form.Children.Add(_submitBtn);
-
-        var statusRow = new StackPanel
+            _passBox.PasswordChar = visible ? '\0' : '●';
+            eye.Content = visible ? openEye : closedEye;
+            var action = LocaleService.Tr(visible ? "隐藏密码" : "显示密码");
+            ToolTip.SetTip(eye, action);
+            Avalonia.Automation.AutomationProperties.SetName(eye, action);
+        }
+        SetPasswordVisible(false);
+        eye.Click += (_, _) => SetPasswordVisible(_passBox.PasswordChar != '\0');
+        Deactivated += (_, _) => SetPasswordVisible(false);
+        secret.Children.Add(eye);
+        _fields.Children.Add(secret);
+        _rememberChk.Margin = new Thickness(0, UiScale.Unit, 0, UiScale.Gap);
+        _code.MaxLength = 6;
+        _code.IsVisible = false;
+        _code.Height = UiScale.Tab;
+        _code.VerticalAlignment = VerticalAlignment.Center;
+        _code.Watermark = LocaleService.Tr("安全金库动态码");
+        Avalonia.Automation.AutomationProperties.SetName(_code, LocaleService.Tr("安全金库动态码"));
+        _confirm.MaxLength = 128;
+        _confirm.IsVisible = false;
+        _confirm.Watermark = LocaleService.Tr("确认新密码");
+        Avalonia.Automation.AutomationProperties.SetName(_confirm, _confirm.Watermark);
+        Grid.SetColumn(_forgot, 1);
+        _factors.Children.Add(_rememberChk);
+        _factors.Children.Add(_forgot);
+        _forgot.Click += (_, _) =>
         {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Spacing = 6,
-            Margin = new Thickness(0, 4, 0, 14),
-        };
-        _statusDot = new Avalonia.Controls.Shapes.Ellipse
-        {
-            Width = 7,
-            Height = 7,
-            Fill = new SolidColorBrush(Color.Parse(backendOnline ? "#10B981" : "#F59E0B")),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        _statusTxt = new TextBlock
-        {
-            Text = backendStatus,
-            FontSize = 11,
-            Foreground = new SolidColorBrush(Color.Parse("#6B7280")),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        statusRow.Children.Add(_statusDot);
-        statusRow.Children.Add(_statusTxt);
-
-        Grid.SetRow(form, 0);
-        Grid.SetRow(statusRow, 1);
-        rightPanel.Children.Add(form);
-        rightPanel.Children.Add(statusRow);
-        Grid.SetColumn(rightPanel, 1);
-
-        rootGrid.Children.Add(leftPanel);
-        rootGrid.Children.Add(rightPanel);
-        Content = rootGrid;
-
-        LoadSavedUsername();
-        KeyDown += async (_, e) =>
-        {
-            if (e.Key == Key.Enter) { e.Handled = true; await SubmitLoginAsync(); }
-            else if (e.Key == Key.Escape) Close(false);
-        };
-        Opened += async (_, _) =>
-        {
+            if (_busy) return;
+            _reset = !_reset;
+            _code.Text = _confirm.Text = _passBox.Text = "";
+            SetPasswordVisible(false);
+            _errTxt.IsVisible = false;
+            _statusTxt.Text = "";
+            _rememberChk.IsVisible = !_reset;
+            _code.IsVisible = _confirm.IsVisible = _reset;
+            if (_reset)
+            {
+                _fields.Children.Insert(_fields.Children.Count - 1, _confirm);
+                _fields.Children.Insert(_fields.Children.Count - 1, _code);
+            }
+            else
+            {
+                _fields.Children.Remove(_confirm);
+                _fields.Children.Remove(_code);
+            }
+            _title.Text = LocaleService.Tr(_reset ? "重置密码" : "管理员登录");
+            _forgot.Content = LocaleService.Tr(_reset ? "返回登录" : "忘记密码");
+            _passwordLabel.Text = LocaleService.Tr(_reset ? "新密码" : "密码");
+            _passBox.Watermark = LocaleService.Tr(_reset ? "新密码" : "输入密码");
+            node.Text = _reset ? LocaleService.Tr("重置后其他会话将退出") : $"{name}    {BackendEndpointService.Host}:{BackendEndpointService.Port}";
+            compactBrand.IsVisible = !_reset && ClientSize.Width < UiScale.Compact;
+            node.Margin = new Thickness(0, UiScale.Gap, 0, _reset || compactBrand.IsVisible ? UiScale.Gap : UiScale.Group);
+            _passBox.Height = _userBox.Height = _reset ? UiScale.Tab : UiScale.Toolbar;
+            _confirm.Height = UiScale.Tab;
+            _fields.Spacing = _reset ? UiScale.Unit : UiScale.Gap;
+            SetBusy(false);
             if (string.IsNullOrWhiteSpace(_userBox.Text)) _userBox.Focus();
             else _passBox.Focus();
+        };
+        _fields.Children.Add(_factors);
+        form.Children.Add(_fields);
+        var action = new Grid { Margin = new Thickness(0, UiScale.Inset, 0, UiScale.Gap) };
+        action.Children.Add(_submitBtn);
+        action.Children.Add(_progress);
+        _statusTxt.Text = backendOnline ? "正在核实登录状态…" : "正在连接引擎…";
+        var feedback = new Grid { MinHeight = UiScale.Tab };
+        feedback.Children.Add(_statusTxt);
+        feedback.Children.Add(_errTxt);
+        form.Children.Add(action);
+        form.Children.Add(feedback);
 
-            // 若传入了托管引擎句柄，在登录窗打开的同时异步拉起并探活，避免主窗闪屏
-            if (_backend != null)
-            {
-                var stBackend = await _backend.EnsureReadyAsync();
-                _statusDot.Fill = new SolidColorBrush(Color.Parse(stBackend.Ready ? "#10B981" : "#EF4444"));
-                _statusTxt.Text = stBackend.Ready
-                    ? LocaleService.T($"引擎在线 · {stBackend.LaunchSource} ({stBackend.BaseUrl})", $"Engine Online · {stBackend.LaunchSource} ({stBackend.BaseUrl})")
-                    : LocaleService.T($"未能连接引擎 ({stBackend.BaseUrl})，请检查环境或端点设置", $"Unable to reach engine ({stBackend.BaseUrl})");
-                if (!stBackend.Ready) return;
-            }
-
-            try
-            {
-                var st = await _api.GetAsync("/api/auth/status", suppressAuthEvent: true);
-                if (st.Ok)
-                {
-                    // 若后端处于免密模式，直接自动放行
-                    if (!st.Data.GetBool("enabled") || st.Data.GetBool("authenticated"))
-                    {
-                        Authenticated = true;
-                        Close(true);
-                        return;
-                    }
-                    string srvUser = st.Data.GetStr("username");
-                    if (_rememberChk.IsChecked == true && !string.IsNullOrWhiteSpace(srvUser) && string.IsNullOrWhiteSpace(_userBox.Text))
-                    {
-                        _userBox.Text = srvUser.Trim();
-                        SaveUsernamePref(srvUser.Trim());
-                        _passBox.Focus();
-                    }
-                }
-            }
-            catch { }
+        var viewport = new ScrollViewer { Content = form, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        Grid.SetColumn(viewport, 1);
+        Grid.SetColumn(close, 1);
+        layout.Children.Add(viewport);
+        layout.Children.Add(close);
+        var copyright = new TextBlock
+        {
+            Text = $"© {DateTime.Now.Year} PRISM Studio 版权所有", FontSize = UiScale.Caption,
+            Foreground = UiFactory.ResBrush("TextMutedBrush"), HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, UiScale.Section),
+        };
+        Grid.SetColumn(copyright, 1);
+        Grid.SetRow(copyright, 1);
+        layout.Children.Add(copyright);
+        Content = layout;
+        SizeChanged += (_, e) =>
+        {
+            bool compact = e.NewSize.Width < UiScale.Compact;
+            compactBrand.IsVisible = compact && !_reset;
+            node.Margin = new Thickness(0, UiScale.Gap, 0, compact || _reset ? UiScale.Gap : UiScale.Group);
+            form.Margin = compact
+                ? new Thickness(UiScale.Group, UiScale.Section, UiScale.Group, UiScale.Unit)
+                : new Thickness(UiScale.Group, UiScale.Large, UiScale.Group, UiScale.Gap);
+            artwork.IsVisible = !compact;
+            layout.ColumnDefinitions[0].Width = compact ? new GridLength(0) : new GridLength(11, GridUnitType.Star);
+        };
+        LoadSavedUsername();
+        _rememberChk.IsCheckedChanged += (_, _) =>
+        {
+            if (!_loadingPrefs && _rememberChk.IsChecked == false) SaveUsernamePref("");
+        };
+        _submitBtn.Click += async (_, _) => await SubmitLoginAsync();
+        KeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.Enter && e.Source is TextBox) { e.Handled = true; await SubmitLoginAsync(); }
+            else if (e.Key == Key.Escape) Close(false);
+        };
+        Closed += (_, _) => { _closed = true; _confirm.Text = _code.Text = _passBox.Text = ""; };
+        Opened += async (_, _) =>
+        {
+            MotionEngine.PlayDialogIn(form);
+            MotionEngine.PlayDialogIn(artwork.Children[1]);
+            var wave = new TranslateTransform();
+            artwork.Children[0].RenderTransform = wave;
+            _ = MotionEngine.Transition(artwork.Children[0], 780, p => wave.Y = 52 * (1 - p));
+            if (string.IsNullOrWhiteSpace(_userBox.Text)) _userBox.Focus();
+            else _passBox.Focus();
+            SetBusy(true);
+            try { await InspectConnectionAsync(manualLock); }
+            finally { SetBusy(false); }
         };
     }
 
-    private static Button MakeTabBtn(string text, bool active, Border underline)
+    private static StackPanel BrandName(bool compact)
     {
-        var sp = new StackPanel();
-        sp.Children.Add(new TextBlock
+        var align = compact ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+        var brand = new StackPanel { Spacing = compact ? UiScale.Fine : UiScale.Unit };
+        brand.Children.Add(new TextBlock
         {
-            Text = text,
-            FontSize = 13.5,
-            FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
-            Foreground = new SolidColorBrush(Color.Parse(active ? "#111827" : "#6B7280")),
+            Text = "PrismQuant", FontSize = compact ? UiScale.Value : UiScale.Brand,
+            FontWeight = FontWeight.SemiBold, HorizontalAlignment = align, Tag = "keep_locale",
+            Foreground = compact ? UiFactory.ResBrush("TextPrimaryBrush") : Brushes.White,
         });
-        sp.Children.Add(underline);
-        return new Button
+        brand.Children.Add(new TextBlock
         {
-            Content = sp,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            Cursor = new Cursor(StandardCursorType.Hand),
-        };
+            Text = UiFactory.ProductLine, FontSize = compact ? UiScale.Caption : UiScale.Body,
+            Foreground = compact ? UiFactory.ResBrush("TextSecondaryBrush") : new SolidColorBrush(Color.Parse("#BDD4EF")),
+            HorizontalAlignment = align, Tag = "keep_locale",
+        });
+        return brand;
     }
 
-    private void SetMfaMode(bool mfa)
+    internal static Grid BrandArtwork()
     {
-        _mfaMode = mfa;
-        _totpGroup.IsVisible = mfa;
-        _tabLineLocal.Background = mfa ? Brushes.Transparent : new SolidColorBrush(Color.Parse("#111827"));
-        _tabLineMfa.Background = mfa ? new SolidColorBrush(Color.Parse("#111827")) : Brushes.Transparent;
-        if (_tabLocal.Content is StackPanel spL && spL.Children[0] is TextBlock tbL)
+        var panel = new Grid
         {
-            tbL.FontWeight = mfa ? FontWeight.Normal : FontWeight.SemiBold;
-            tbL.Foreground = new SolidColorBrush(Color.Parse(mfa ? "#6B7280" : "#111827"));
-        }
-        if (_tabMfa.Content is StackPanel spM && spM.Children[0] is TextBlock tbM)
+            Background = new LinearGradientBrush
+            {
+                StartPoint = RelativePoint.TopLeft, EndPoint = RelativePoint.BottomRight,
+                GradientStops =
+                {
+                    new GradientStop(Color.Parse("#081327"), 0),
+                    new GradientStop(Color.Parse("#102750"), 0.64),
+                    new GradientStop(Color.Parse("#153E87"), 1),
+                },
+            },
+            ClipToBounds = true, IsHitTestVisible = false,
+        };
+
+        // 两组相交的等高线跟着画面缩放，贝塞尔曲线仅在创建窗口时构造。
+        var lines = new Canvas { Width = 352, Height = 480 };
+        for (int i = 0; i < 44; i++)
         {
-            tbM.FontWeight = mfa ? FontWeight.SemiBold : FontWeight.Normal;
-            tbM.Foreground = new SolidColorBrush(Color.Parse(mfa ? "#111827" : "#6B7280"));
+            double t = i / 43.0;
+            var wave = new StreamGeometry();
+            using (var path = wave.Open())
+            {
+                path.BeginFigure(new Point(-4, 306 + 170 * t), false);
+                path.CubicBezierTo(new Point(108, 244 + 224 * t), new Point(198, 535 - 224 * t),
+                    new Point(356, 282 + 136 * t));
+                path.EndFigure(false);
+                path.BeginFigure(new Point(-4, 440 + 104 * t), false);
+                path.CubicBezierTo(new Point(124, 422 - 185 * t), new Point(206, 222 + 300 * t),
+                    new Point(356, 330 + 190 * t));
+                path.EndFigure(false);
+            }
+            lines.Children.Add(new Avalonia.Controls.Shapes.Path
+            {
+                Data = wave, StrokeThickness = 0.8,
+                Stroke = new SolidColorBrush(Color.FromArgb((byte)(142 - 98 * t), 86, 181, 255)),
+            });
         }
+        panel.Children.Add(new Viewbox { Child = lines, Stretch = Stretch.Fill });
+        return panel;
+    }
+
+    private static Grid BrandPanel()
+    {
+        var panel = BrandArtwork();
+        var brand = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+            Spacing = UiScale.Inset, Margin = new Thickness(0, 0, 0, UiScale.BrandIcon + UiScale.Section),
+        };
+        brand.Children.Add(UiFactory.MakePrismLogo(UiScale.BrandIcon));
+        brand.Children.Add(BrandName(compact: false));
+        panel.Children.Add(brand);
+        return panel;
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        _submitBtn.IsEnabled = !busy;
+        _progress.IsVisible = busy;
+        _submitBtn.Content = busy ? "正在连接…" : _continueLocal ? "继续进入" : _reset ? LocaleService.Tr("重置并登录") : "登录";
+    }
+
+    private bool SameNode => !_closed && _api.BaseUrl == _endpoint;
+
+    private async Task<bool?> InspectConnectionAsync(bool manualLock)
+    {
+        if (!SameNode) return null;
+        if (_backend != null)
+        {
+            var check = await _backend.EnsureReadyAsync();
+            if (!SameNode) return null;
+            if (!check.Ready) { _statusTxt.Text = "引擎尚未就绪，请稍后重试"; return null; }
+        }
+        var response = await _api.GetAsync("/api/auth/status", suppressAuthEvent: true, timeoutSec: 6);
+        if (!SameNode) return null;
+        if (!response.Ok || !MarketChannel.Confirmed(response.Data, "ok"))
+        {
+            _statusTxt.Text = "没有收到有效的登录状态，请重试";
+            return null;
+        }
+        bool ready = MainWindow.SessionAllowed(response.Data);
+        _continueLocal = manualLock && ready && !response.Data.GetBool("enabled");
+        if (ready && !manualLock)
+        {
+            Complete();
+            return null;
+        }
+        _fields.IsVisible = !_continueLocal;
+        bool canReset = MarketChannel.Confirmed(response.Data, "enabled") && MarketChannel.Confirmed(response.Data, "totp_enrolled");
+        _forgot.IsVisible = canReset || _reset;
+        if (!_reset && MarketChannel.Confirmed(response.Data, "login_mfa_required"))
+        {
+            _statusTxt.Text = LocaleService.Tr("请先更新本地引擎");
+            return null;
+        }
+        if (_reset && !canReset)
+        {
+            _code.Text = "";
+            ShowError(LocaleService.Tr("动态码无效或已使用"));
+            return null;
+        }
+        if (!_reset) _title.Text = _continueLocal ? "窗口已锁定" : "管理员登录";
+        _statusTxt.Text = _continueLocal ? "此节点未设置登录密码，任何人都能继续进入。" : "";
+        if (_continueLocal) _submitBtn.Focus();
+        return _continueLocal ? false : MarketChannel.Confirmed(response.Data, "enabled") ? true : null;
+    }
+
+    private void Complete()
+    {
+        if (!SameNode) return;
+        _api.AuthRequired = false;
+        Authenticated = true;
+        Close(true);
+    }
+
+    private async Task SubmitLoginAsync()
+    {
+        if (_busy || _closed) return;
+        if (!SameNode) { ShowError("节点已切换，请关闭窗口并重新登录"); return; }
+        string user = (_userBox.Text ?? "").Trim();
+        if (!_continueLocal && (user.Length == 0 || string.IsNullOrEmpty(_passBox.Text)))
+        {
+            ShowError("请填写用户名和密码");
+            return;
+        }
+        if (_reset && (_passBox.Text?.Length is < 6 or > 128 || _passBox.Text != _confirm.Text))
+        {
+            ShowError(LocaleService.Tr("新密码须为 6–128 位且两次一致"));
+            return;
+        }
+        SetBusy(true);
+        _submitBtn.Content = "正在验证…";
+        _fields.IsEnabled = false;
+        _errTxt.IsVisible = false;
+        _statusTxt.IsVisible = true;
+        try
+        {
+            bool curtain = _continueLocal;
+            long version = DesktopCacheService.SessionVersion;
+            bool? required = await InspectConnectionAsync(true);
+            if (!SameNode || version != DesktopCacheService.SessionVersion) return;
+            if (curtain)
+            {
+                if (required == false) Complete();
+                return;
+            }
+            if (required != true) return;
+            string code = _code.Text ?? "";
+            if (_reset && (code.Length != 6 || !code.All(char.IsAsciiDigit)))
+            {
+                ShowError(LocaleService.Tr("请输入六位动态码"));
+                return;
+            }
+            _code.Text = "";
+            var result = _reset
+                ? await _api.PostAsync("/api/auth/reset-totp", new { username = user, new_password = _passBox.Text, totp_code = code }, suppressAuthEvent: true, timeoutSec: 12)
+                : await _api.PostAsync("/api/auth/login", new { username = user, password = _passBox.Text }, suppressAuthEvent: true, timeoutSec: 12);
+            if (!SameNode) return;
+            if (result.Ok && MarketChannel.Confirmed(result.Data, "ok") && MarketChannel.Confirmed(result.Data, "authenticated"))
+            {
+                SaveUsernamePref(user);
+                Complete();
+                return;
+            }
+            _passBox.Text = _confirm.Text = "";
+            ShowError(result.StatusCode switch
+            {
+                403 when _reset => LocaleService.Tr("动态码无效或已使用"),
+                400 when _reset => "登录未通过，请检查账户信息",
+                429 => "尝试次数过多，请稍后再试",
+                401 or 403 => "登录未通过，请检查账户信息",
+                _ => "未取得登录确认，请检查引擎连接",
+            });
+        }
+        catch (Exception)
+        {
+            if (!_closed) ShowError("连接登录服务失败，请重试");
+        }
+        finally
+        {
+            SetBusy(false);
+            _fields.IsEnabled = true;
+        }
+    }
+
+    private void ShowError(string msg)
+    {
+        _statusTxt.IsVisible = false;
+        _errTxt.Text = LocaleService.TranslateError(msg);
+        _errTxt.IsVisible = true;
+        MotionEngine.PlayTabCrossFade(_errTxt);
     }
 
     private void LoadSavedUsername()
@@ -460,95 +565,4 @@ public sealed class LoginWindow : Window
         catch { }
     }
 
-    private async Task SubmitLoginAsync()
-    {
-        if (_busy) return;
-        string user = (_userBox.Text ?? "").Trim();
-        string pass = _passBox.Text ?? "";
-        string totp = (_totpBox.Text ?? "").Trim();
-
-        if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass))
-        {
-            ShowError(LocaleService.T("请输入管理员用户名与密码", "Please enter admin username and password"));
-            return;
-        }
-
-        // 点击登录瞬间立刻持久化用户名，绝不丢失
-        SaveUsernamePref(user);
-
-        _busy = true;
-        _submitBtn.IsEnabled = false;
-        _submitBtn.Content = LocaleService.T("验证中…", "Signing in...");
-        _errTxt.IsVisible = false;
-        try
-        {
-            // 若点击登录时本地引擎尚未就绪，先用宽容超时探活，再互斥拉起，绝不误判已在线引擎
-            if (!await BackendHostService.ProbeHealthAsync(2000))
-            {
-                if (_backend != null)
-                {
-                    _statusDot.Fill = new SolidColorBrush(Color.Parse("#F59E0B"));
-                    _statusTxt.Text = LocaleService.T($"正在连接引擎 {BackendEndpointService.CurrentBaseUrl}…", $"Connecting engine {BackendEndpointService.CurrentBaseUrl}...");
-                    var stBackend = await _backend.EnsureReadyAsync();
-                    _statusDot.Fill = new SolidColorBrush(Color.Parse(stBackend.Ready ? "#10B981" : "#EF4444"));
-                    _statusTxt.Text = stBackend.Ready
-                        ? LocaleService.T($"引擎在线 · {stBackend.LaunchSource} ({stBackend.BaseUrl})", $"Engine Online · {LocaleService.Tr(stBackend.LaunchSource)} ({stBackend.BaseUrl})")
-                        : LocaleService.T($"未能连接引擎 ({stBackend.BaseUrl})", $"Unable to reach engine ({stBackend.BaseUrl})");
-                    if (!stBackend.Ready)
-                    {
-                        ShowError(string.IsNullOrWhiteSpace(stBackend.Message)
-                            ? LocaleService.T($"量化引擎不可用 ({stBackend.BaseUrl})，请确认环境或远程节点状态", $"Engine unavailable ({stBackend.BaseUrl}). Please check local environment or remote endpoint.")
-                            : stBackend.Message);
-                        return;
-                    }
-                }
-            }
-            else
-            {
-                _statusDot.Fill = new SolidColorBrush(Color.Parse("#10B981"));
-                _statusTxt.Text = LocaleService.T($"引擎在线 ({BackendEndpointService.CurrentBaseUrl})", $"Engine Online ({BackendEndpointService.CurrentBaseUrl})");
-            }
-
-            await _api.EnsureCsrfTokenAsync(forceRefresh: true);
-            var res = await _api.PostAsync("/api/auth/login", new
-            {
-                username = user,
-                password = pass,
-                totp_code = _mfaMode ? totp : "",
-            }, suppressAuthEvent: true);
-
-            if (res.Ok && res.Data.GetBool(true, "ok", "authenticated"))
-            {
-                SaveUsernamePref(user);
-                _api.AuthRequired = false;
-                Authenticated = true;
-                Close(true);
-            }
-            else
-            {
-                string msg = string.IsNullOrWhiteSpace(res.Error)
-                    ? LocaleService.T($"用户名或密码错误 (HTTP {res.StatusCode})", $"Invalid username or password (HTTP {res.StatusCode})")
-                    : LocaleService.TranslateError(res.Error);
-                if (msg.Contains("totp", StringComparison.OrdinalIgnoreCase) || msg.Contains("动态码"))
-                    SetMfaMode(true);
-                ShowError(msg);
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowError(LocaleService.T("连接登录服务失败：", "Sign-in request failed: ") + LocaleService.TranslateError(ex.Message));
-        }
-        finally
-        {
-            _busy = false;
-            _submitBtn.IsEnabled = true;
-            _submitBtn.Content = LocaleService.T("登  录", "Sign In");
-        }
-    }
-
-    private void ShowError(string msg)
-    {
-        _errTxt.Text = LocaleService.TranslateError(msg);
-        _errTxt.IsVisible = true;
-    }
 }

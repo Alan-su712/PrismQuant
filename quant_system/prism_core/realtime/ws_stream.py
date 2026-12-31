@@ -18,6 +18,7 @@ import struct
 import threading
 import time
 import urllib.parse
+import urllib.request
 from dataclasses import asdict, dataclass
 from typing import Any, Deque, Sequence
 
@@ -69,6 +70,10 @@ class LiveMicroTick:
     last_update_ms: int = 0
     mark_update_ms: int = 0
     latency_ms: float = 0.0
+
+    def __post_init__(self) -> None:
+        # 每秒一个标记价。只供本机持仓核对，不改变对外行情字段。
+        self._marks: Deque[tuple[int, int, float]] = collections.deque(maxlen=16)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -178,7 +183,7 @@ def is_tick_fresh(
     if upd <= 0 or mp <= 0.0:
         return False
     age = ts_now - upd
-    return -5_000 <= age <= max(1_000, int(max_age_ms))
+    return 0 <= age <= max(1_000, int(max_age_ms))
 
 
 def _calibrated_latency_ms(
@@ -264,12 +269,16 @@ def ingest_exchange_message(
                 t.latency_ms = _calibrated_latency_ms(ts_now, ev_ms, clock_state)
                 return sym
         elif ev == "markPriceUpdate":
-            mp = _to_f(data.get("p"), 0.0)
+            mp = 0.0 if isinstance(data.get("p"), bool) else _to_f(data.get("p"), 0.0)
             ip = _to_f(data.get("i"), 0.0)
             if mp > 0:
                 t = _get_tick(sym)
+                # 推送时间与接收时间分开。迟到包、无时点和未来包不得刷新可成交标记价。
+                if type(data.get("E")) is not int or not t.mark_update_ms < ev_ms <= ts_now:
+                    return None
                 t.mark_price = mp
-                t.mark_update_ms = ts_now
+                t.mark_update_ms = ev_ms
+                t._marks.append((ev_ms, ts_now, mp))
                 if ip > 0:
                     t.index_price = ip
                 if t.mid <= 0:
@@ -288,8 +297,9 @@ def ingest_exchange_message(
                 t.ask = ask
                 t.mid = round((bid + ask) * 0.5, 6)
                 t.spread_bps = round((ask - bid) / t.mid * 10_000.0, 2) if t.mid > 0 else 0.0
-                if t.mark_price <= 0 or (ts_now - t.mark_update_ms) > 2500:
+                if t.mark_price <= 0 or (ts_now - t.mark_update_ms) > 15_000:
                     t.mark_price = t.mid
+                    t.mark_update_ms = 0
                 t.last_update_ms = ts_now
                 t.latency_ms = _calibrated_latency_ms(ts_now, ev_ms, clock_state)
                 return sym
@@ -416,6 +426,8 @@ MAX_WS_SUB_SYMBOLS = 48
 
 def open_tls_socket(host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket:
     """建立直连或自动穿透 Windows/环境变量 HTTP 代理 (HTTP CONNECT) 的 TLS 套接字。"""
+    from quant_system.net.market_proxy import market_proxy
+    pin = market_proxy()
     proxy_url = ""
     route = None
     try:
@@ -424,7 +436,9 @@ def open_tls_socket(host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket
         route = resolve_proxy_route(f"https://{host}:{port}")
     except Exception:  # noqa: BLE001
         route = None
-    if route is not None and route.mode == "direct":
+    if pin:
+        proxy_url = pin
+    elif route is not None and route.mode == "direct":
         proxy_url = ""
     elif route is not None and route.mode == "proxy" and route.proxy_url:
         proxy_url = route.proxy_url
@@ -436,7 +450,6 @@ def open_tls_socket(host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket
         except Exception:  # noqa: BLE001
             proxy_url = ""
         if not proxy_url:
-            import urllib.request
             from quant_system.venues.base import _DEFAULT_GETPROXIES, _filter_dead_local_proxies
 
             cur_fn = urllib.request.getproxies
@@ -482,7 +495,8 @@ def open_tls_socket(host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket
                     raw_sock.close()
                 except OSError:
                     pass
-            # 本地代理已关闭、拒绝或超时时自动无缝回退直连
+            if pin:
+                raise ConnectionError("行情代理连接失败") from None
             raw_sock = socket.create_connection((host, port), timeout=timeout)
         except BaseException:
             if raw_sock is not None:
@@ -498,6 +512,7 @@ def open_tls_socket(host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket
         ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
         sock = ctx.wrap_socket(raw_sock, server_hostname=host)
         sock.settimeout(3.0)
+        sock._market_pin = pin
         return sock
     except BaseException:
         try:
@@ -509,6 +524,9 @@ def open_tls_socket(host: str, port: int, timeout: float = 8.0) -> ssl.SSLSocket
 
 class CryptoRealtimeFeed:
     """独立心跳线程 + 抖动指数退避的零依赖 TLS WebSocket 实时行情流（热增量订阅、Dead-Peer 强拆、线程安全快照）。"""
+
+    _binance_route = "market"
+    _binance_topics = ("markPrice@1s", "miniTicker")
 
     def __init__(
         self,
@@ -568,6 +586,15 @@ class CryptoRealtimeFeed:
         self._ping_sent_mono: float = 0.0
         self._last_pong_mono: float = 0.0
         self._endpoint_idx = 0
+        self._depth = None
+        if self.venue_id == "binance" and self._binance_route == "market":
+            # 同一份行情快照，两条连接各自保活和重连。盘口更新不能冒充标记价。
+            self._depth = _BinanceDepth("binance", self.symbols,
+                                        ping_interval_s=self.ping_interval_s, pong_timeout_s=self.pong_timeout_s,
+                                        backoff_base_s=self.backoff_base_s, backoff_max_s=self.backoff_max_s,
+                                        jitter_mode=self.jitter_mode, stable_reset_s=self.stable_reset_s)
+            self._depth._lock = self._lock
+            self._depth._ticks = self._ticks
 
     def subscribe_symbols(self, extra_symbols: Sequence[str]) -> list[str]:
         """在不中断现有长连接的前提下，热增量追加待订阅合约标的（受 MAX_WS_SUB_SYMBOLS 保护）。"""
@@ -588,6 +615,8 @@ class CryptoRealtimeFeed:
                     self._pending_sub_symbols.append(sym)
             if added:
                 self.symbols = tuple(cur_list)
+        if added and self._depth is not None:
+            self._depth.subscribe_symbols(added)
         return added
 
     def start(self) -> None:
@@ -638,6 +667,10 @@ class CryptoRealtimeFeed:
                 pass
         if wait and old_thread is not None and old_thread.is_alive() and old_thread is not threading.current_thread():
             old_thread.join(timeout=max(0.1, float(timeout)))
+        if self._depth is not None:
+            with self._lifecycle_lock:
+                if self._thread is old_thread and self._stop_ev.is_set():
+                    self._depth.stop(wait=wait, timeout=timeout)
 
     def snapshot(self, symbol: str) -> LiveMicroTick | None:
         with self._lock:
@@ -648,12 +681,17 @@ class CryptoRealtimeFeed:
         with self._lock:
             return {k: v.to_dict() for k, v in self._ticks.items()}
 
+    def _paper_snapshots(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {k: dict(v.to_dict(), _marks=tuple(v._marks)) for k, v in self._ticks.items()}
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             now_ms = int(time.time() * 1000)
             lats = [t.latency_ms for t in self._ticks.values() if t.last_update_ms > 0 and (now_ms - t.last_update_ms) < 30_000]
             avg_lat = round(sum(lats) / len(lats), 1) if lats else None
-            fresh_syms = sum(1 for t in self._ticks.values() if t.last_update_ms > 0 and (now_ms - t.last_update_ms) < 15_000)
+            stamps = (t.mark_update_ms if self.venue_id == "binance" else t.last_update_ms for t in self._ticks.values())
+            fresh_syms = sum(stamp > 0 and 0 <= now_ms - stamp < 15_000 for stamp in stamps)
             rtts = sorted(self._rtt_samples)
             p50 = round(rtts[len(rtts) // 2], 1) if rtts else None
             p95 = round(rtts[min(len(rtts) - 1, int(len(rtts) * 0.95))], 1) if rtts else None
@@ -664,7 +702,7 @@ class CryptoRealtimeFeed:
                 "connected": bool(self._connected),
                 "symbols_subscribed": list(self.symbols),
                 "fresh_symbols": fresh_syms,
-                "messages_received": self._messages_count,
+                "messages_received": self._messages_count + (self._depth._messages_count if self._depth else 0),
                 "avg_latency_ms": avg_lat,
                 "ping_rtt_ms": round(float(self._clock_state.get("rtt_ms", 0.0)), 1) if self._connected else None,
                 "ping_rtt_p50_ms": p50,
@@ -744,10 +782,7 @@ class CryptoRealtimeFeed:
             return []
         msgs: list[dict[str, Any]] = []
         if self.venue_id == "binance":
-            streams: list[str] = []
-            for s in syms:
-                sl = s.lower()
-                streams.extend([f"{sl}@markPrice@1s", f"{sl}@depth5@500ms", f"{sl}@miniTicker"])
+            streams = [f"{s.lower()}@{topic}" for s in syms for topic in self._binance_topics]
             for i in range(0, len(streams), 24):
                 self._sub_req_id += 1
                 msgs.append({"method": "SUBSCRIBE", "params": streams[i : i + 24], "id": self._sub_req_id})
@@ -778,12 +813,8 @@ class CryptoRealtimeFeed:
             # URL 仅挂前 8 个核心标的防超长，其余通过标准 SUBSCRIBE 帧分批热订阅
             head_syms = cur_syms[:8]
             tail_syms = cur_syms[8:]
-            streams: list[str] = []
-            for s in head_syms:
-                sl = s.lower()
-                streams.extend([f"{sl}@markPrice@1s", f"{sl}@depth5@500ms", f"{sl}@miniTicker"])
-            q = "/".join(streams)
-            url = f"wss://fstream.binance.com/stream?streams={q}" if q else "wss://fstream.binance.com/stream"
+            q = "/".join(f"{s.lower()}@{topic}" for s in head_syms for topic in self._binance_topics)
+            url = f"wss://fstream.binance.com/{self._binance_route}/stream" + (f"?streams={q}" if q else "")
             return [url], self._build_sub_messages(tail_syms)
         if self.venue_id == "bybit":
             return [
@@ -807,6 +838,14 @@ class CryptoRealtimeFeed:
         return open_tls_socket(host, port, timeout=timeout)
 
     def _connect_and_stream_once(self) -> None:
+        if self._depth is not None:
+            with self._lifecycle_lock:
+                if self._stop_ev.is_set():
+                    return
+                self._depth.start()
+        # 初始请求已包含旧标的。握手期间新增的标的须保留到首帧后另发。
+        with self._lock:
+            self._pending_sub_symbols.clear()
         url, sub_msgs = self._endpoint_and_sub()
         parsed = urllib.parse.urlparse(url)
         host = parsed.hostname or ""
@@ -859,7 +898,6 @@ class CryptoRealtimeFeed:
             with self._lock:
                 self._clock_state = {"rtt_ms": hs_rtt_ms}
                 self._rtt_samples.append(hs_rtt_ms)
-                self._pending_sub_symbols.clear()
                 self._last_ping_perf = 0.0
                 self._ping_sent_mono = 0.0
                 self._last_pong_mono = now_mono
@@ -882,7 +920,14 @@ class CryptoRealtimeFeed:
             hb_thread.start()
 
             try:
+                from quant_system.net.market_proxy import market_proxy
+                pin = getattr(sock, "_market_pin", "")
+                checked = 0.0
                 while not self._stop_ev.is_set():
+                    if pin and time.monotonic() - checked >= .5:
+                        if market_proxy() != pin:
+                            raise ConnectionError("行情代理已切换")
+                        checked = time.monotonic()
                     # 零断线热增量订阅：切观察池时不断开健康长连接，直接在线下发 SUBSCRIBE 帧
                     pending_batch: list[str] = []
                     with self._lock:
@@ -1004,7 +1049,9 @@ class CryptoRealtimeFeed:
                 snap.index_price = idx
                 snap.spread_bps = 0.0
                 snap.last_update_ms = now_ms
-                snap.mark_update_ms = now_ms
+                snap.mark_update_ms = row.get("observed_at_ms") if self.venue_id == "binance" else now_ms
+                if type(snap.mark_update_ms) is not int or not 0 < snap.mark_update_ms <= now_ms:
+                    snap.mark_update_ms = 0
                 snap.latency_ms = lat_ms
                 updated += 1
             if updated > 0:
@@ -1049,6 +1096,11 @@ class CryptoRealtimeFeed:
             attempt += 1
             if self._stop_ev.wait(delay):
                 break
+
+
+class _BinanceDepth(CryptoRealtimeFeed):
+    _binance_route = "public"
+    _binance_topics = ("depth5@500ms",)
 
 
 _FEED_LOCK = threading.Lock()

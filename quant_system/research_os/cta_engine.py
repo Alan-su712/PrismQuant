@@ -655,6 +655,33 @@ def _solve_math_risk_bridge_weights(
     return w
 
 
+def _active_history(panel, pit_windows):
+    """先隔离未上市及已退市的记录，再构建时轴、训练和横截面。"""
+    if not pit_windows:
+        return panel
+    from quant_system.research_os.panel_alpha_algebra import _normalize_pit_windows, _to_epoch_sec_int
+
+    bounds = _normalize_pit_windows(pit_windows, crypto_domain=False)
+    filtered = {}
+    for symbol, bars in panel.items():
+        lo, hi = bounds.get(str(symbol).strip().upper(), (0, None))
+        filtered[symbol] = [b for b in bars if lo <= _to_epoch_sec_int(int(b["t"])) <= (hi or math.inf)]
+    return filtered
+
+
+def _fillable_targets(target: np.ndarray, previous: np.ndarray, tradable: np.ndarray) -> np.ndarray:
+    """未成交部分留在原仓，不向其他标的追加分配，冻结风险也占用原预算。"""
+    if tradable.all():
+        return target
+    frozen = previous[~tradable]
+    remaining = max(0.0, float(np.abs(target).sum() - np.abs(frozen).sum()))
+    requested = np.abs(target[tradable]).sum()
+    if requested > remaining:
+        target[tradable] *= remaining / requested
+    target[~tradable] = frozen
+    return target
+
+
 def _run_subset_cta_eval(
     sub_indices: Sequence[int],
     bar_ret: np.ndarray,
@@ -727,6 +754,8 @@ def _run_subset_cta_eval(
                 vol_sc = min(float(max_gross_leverage), max(0.30, 0.25 / max(port_rv, 0.06)))
                 reg_sc = float(high_vol_scale) if reg == "high_vol" else (0.72 if reg == "range" else 1.0)
                 tgt[act_local] = tgt_a * (vol_sc * reg_sc)
+            if active_mask is not None:
+                tgt = _fillable_targets(tgt, cur_w, active_mask[t, idx])
             th = float(np.sum(np.abs(tgt - cur_w)))
             cur_w = tgt
         cost = hold_c + th * (fee_rate + slip_rate)
@@ -827,6 +856,7 @@ def run_pure_math_cta_pipeline(
 
     指定边界时仅返回独立空仓高保真执行路径，供逐折重训与配对消融使用。
     """
+    panel_by_sym = _active_history(panel_by_sym, pit_active_windows)
     panel = _align_universe_panel(panel_by_sym)
     if not panel.get("ok"):
         return panel
@@ -864,21 +894,7 @@ def run_pure_math_cta_pipeline(
         funding_intervals_sec=funding_intervals_sec,
     )
 
-    # 时点(PIT)活跃合约掩码并与 listed_mask 合并：未上市或已下架合约绝不参与选池与交易
-    pit_mask: np.ndarray | None = None
-    if pit_active_windows:
-        pit_mask = np.ones((T, N), dtype=bool)
-        for j, sym in enumerate(syms):
-            win = pit_active_windows.get(sym)
-            if not win:
-                continue
-            onboard_ts = int(win[0] or 0)
-            delist_ts = int(win[1]) if win[1] is not None else None
-            if onboard_ts > 0:
-                pit_mask[:, j] &= ts >= onboard_ts
-            if delist_ts is not None and delist_ts > 0:
-                pit_mask[:, j] &= ts <= delist_ts
-    eff_active_mask = (pit_mask & listed_mask) if pit_mask is not None else listed_mask
+    eff_active_mask = np.asarray(panel["tradable_mask"], dtype=bool)
     fo_filter_mode = str(funding_oi_filter_mode or "default").strip().lower()
 
     if T < 140:
@@ -962,17 +978,10 @@ def run_pure_math_cta_pipeline(
     composite = np.where(listed_mask, composite, 0.0)
     composite[:25] = 0.0
 
-    # 锚定标的严格仅依样本内 [:oos_split] 上市覆盖率选择，禁止任何 >= oos_split 数据进入选择（零 OOS 泄漏）
-    preferred_anchor = "BTCUSDT" if "BTCUSDT" in syms else ("SPY" if "SPY" in syms else syms[0])
-    pref_idx = syms.index(preferred_anchor)
-    is_listed_mask = listed_mask[:oos_split]
-    if bool(np.all(is_listed_mask[:, pref_idx])):
-        anchor_sym = preferred_anchor
-        anchor_idx = pref_idx
-    else:
-        cov_counts = [int(np.sum(is_listed_mask[:, j])) for j in range(N)]
-        anchor_idx = int(np.argmax(cov_counts))
-        anchor_sym = syms[anchor_idx]
+    # 首次拟合前一次性选定参照。未来才出现的优先标的不能挤掉已知参照。
+    coverage = eff_active_mask[:24].sum(axis=0)
+    anchor_idx = max(range(N), key=lambda j: (coverage[j], syms[j] == "BTCUSDT", syms[j] == "SPY"))
+    anchor_sym = syms[anchor_idx]
     # 严格零前视因果 HMM：只在 80% 样本内拟合参数，对全段与 20% 盲测区执行纯前向滤波 P(S_t | X_{1:t})
     hmm_res = fit_hmm_regimes(
         panel["aligned_bars"][anchor_sym],
@@ -984,8 +993,10 @@ def run_pure_math_cta_pipeline(
     regimes = hmm_res.get("regimes") or ["range"] * T
 
     bar_ret = np.zeros((T, N), dtype=np.float64)
-    valid_step = listed_mask[1:] & listed_mask[:-1] & np.isfinite(close[1:]) & np.isfinite(close[:-1]) & (close[:-1] > 1e-12)
-    bar_ret[1:] = np.where(valid_step, (close[1:] - close[:-1]) / np.where(valid_step, close[:-1], 1.0), 0.0)
+    # 缺价期间仅以上一次可交易收盘价估值，复牌时一次记入整个缺口的涨跌。
+    marks = panel["close_ff"]
+    valid_step = np.isfinite(marks[1:]) & np.isfinite(marks[:-1]) & (marks[:-1] > 1e-12)
+    np.divide(marks[1:] - marks[:-1], marks[:-1], where=valid_step, out=bar_ret[1:])
     eff_max_lev = (
         float(max_gross_leverage)
         if max_gross_leverage is not None
@@ -1030,6 +1041,7 @@ def run_pure_math_cta_pipeline(
     gp_cta_params: dict[str, Any] = {}
     cta_gp_alpha: float | None = None
     cta_gp_aim_disc = 1.0
+    gp_discounts = np.ones(T)
     if eff_rebal_mode == "gp_dynamic":
         from quant_system.research_os.gp_rebalancer import build_gp_schedule_params
 
@@ -1043,6 +1055,15 @@ def run_pure_math_cta_pipeline(
         )
         cta_gp_alpha = float(gp_cta_params["alpha"])
         cta_gp_aim_disc = float(gp_cta_params["aim_discount"])
+        gp_discounts[oos_split:] = cta_gp_aim_disc
+        if validation_window is None:
+            end = 24
+            while end < oos_split:
+                prefix = build_gp_schedule_params(
+                    composite_for_gp[:end], end, fee_bps_one_way=eff_fee_bps, step=rebal_step,
+                )
+                gp_discounts[end:min(end * 2, oos_split)] = prefix["aim_discount"]
+                end *= 2
 
     # 经济学正交 Carry / 期限结构矩阵（严格逐时点因果，使用 deriv_active_causal，绝不以全样本覆盖率回溯切换）
     carry_mat, carry_source, carry_source_series = _compute_orthogonal_carry_matrix(
@@ -1120,7 +1141,55 @@ def run_pure_math_cta_pipeline(
     peak_pnl_acc = np.zeros(N, dtype=np.float64)
     pyramided_flags = np.zeros(N, dtype=bool)
 
+    # 美股收盘才确定的止损、止盈和加仓，最早在下一根可成交时执行。
+    # 完整回放和每折各有自己的队列。停牌不消费指令，平仓与换向清除旧指令。
+    def _tactical_step(idx, weights, entry, peak, pyramided, pending):
+        stopped = np.zeros(N, dtype=bool)
+        turnover, additions = 0.0, 0
+        if not enable_alphax_tactical:
+            return turnover, stopped, additions
+        for j in range(N):
+            if not eff_active_mask[idx, j]:
+                continue
+            wj = weights[j]
+            if abs(wj) < 1e-6:
+                entry[j] = peak[j] = 0.0
+                pyramided[j] = False
+                pending[j] = None
+                continue
+            direction = 1.0 if wj > 0.0 else -1.0
+            risk = max(0.012, min(0.065, float(rv[idx - 1, j]) * 2.4))
+            entry[j] += direction * float(bar_ret[idx, j])
+            peak[j] = max(peak[j], entry[j])
+            stop = entry[j] <= -risk
+            trail = peak[j] >= risk * 1.65 and entry[j] <= peak[j] - risk * 0.9
+            add = enable_pyramiding and entry[j] >= risk * 1.80 and float(ax_mult[idx - 1, j]) >= 1.0
+            if canon_mkt == "tradfi":
+                order, pending[j] = pending[j], (stop or trail, add)
+                if order is None:
+                    continue
+                stop, add = order
+                trail = False
+            if add and not stop and not pyramided[j]:
+                amount = abs(wj) * 0.25
+                if float(np.sum(np.abs(weights))) + amount <= eff_max_lev and abs(wj) + amount <= 0.55:
+                    weights[j] = wj + direction * amount
+                    turnover += amount * 0.45
+                    pyramided[j] = True
+                    additions += 1
+            if stop or trail:
+                turnover += abs(weights[j])
+                weights[j] = 0.0
+                entry[j] = peak[j] = 0.0
+                pyramided[j] = False
+                pending[j] = None
+                stopped[j] = True
+        return turnover, stopped, additions
+
+    pending_orders = [None] * N
+
     # 分折只执行下方独立空仓模拟，不继承训练段持仓和熔断状态。
+    unpriced_positions = 0
     for t in range(26, T) if validation_window is None else ():
         if ruined_h:
             ret_hifi[t] = 0.0
@@ -1141,57 +1210,13 @@ def run_pure_math_cta_pipeline(
         g_raw = float(np.sum(cur_w_raw * bar_ret[t]))
         g_brg = float(np.sum(cur_w_bridge * bar_ret[t]))
         prev_w_hifi = cur_w_hifi.copy()
+        unpriced_positions += int(np.count_nonzero(prev_w_hifi[~eff_active_mask[t]]))
         hifi_bar_ret_vec = bar_ret[t].copy()
-        stop_turnover = 0.0
-        stopped_out_this_bar = np.zeros(N, dtype=bool)
-        if enable_alphax_tactical:
-            for j in range(N):
-                wj = prev_w_hifi[j]
-                if abs(wj) < 1e-6:
-                    entry_pnl_acc[j] = 0.0
-                    peak_pnl_acc[j] = 0.0
-                    pyramided_flags[j] = False
-                    continue
-                dir_sign = 1.0 if wj > 0.0 else -1.0
-                atr_stop = max(0.012, min(0.065, float(rv[t - 1, j]) * 2.4))
-                signed_r = dir_sign * float(hifi_bar_ret_vec[j])
-                # 单根剧烈逆行击穿 ATR 硬止损：按真实跳空/穿损收盘价计入全额真实损失（不再免费封顶在 -atr_stop），
-                # 平仓离场并标记 stopped_out_this_bar 禁止当根 bar 按滞后信号同柱重开原仓
-                if entry_pnl_acc[j] + signed_r <= -atr_stop:
-                    stop_turnover += abs(wj)
-                    cur_w_hifi[j] = 0.0
-                    entry_pnl_acc[j] = 0.0
-                    peak_pnl_acc[j] = 0.0
-                    pyramided_flags[j] = False
-                    stopped_out_this_bar[j] = True
-                    ax_stops_triggered += 1
-                    continue
-                entry_pnl_acc[j] += signed_r
-                if entry_pnl_acc[j] > peak_pnl_acc[j]:
-                    peak_pnl_acc[j] = entry_pnl_acc[j]
-                # 赢家顺势安全加仓（反山顶追高版）：仅在非过伸/非震荡健康趋势段(ax_mult>=1.0)且浮盈 >= +1.80R 后温和加仓 +25%，下根生效
-                if (
-                    enable_pyramiding
-                    and (not pyramided_flags[j])
-                    and entry_pnl_acc[j] >= atr_stop * 1.80
-                    and float(ax_mult[t - 1, j]) >= 1.0
-                ):
-                    add_w = abs(wj) * 0.25
-                    cur_gross = float(np.sum(np.abs(cur_w_hifi)))
-                    if cur_gross + add_w <= eff_max_lev and abs(wj) + add_w <= 0.55:
-                        cur_w_hifi[j] = wj + dir_sign * add_w
-                        stop_turnover += add_w * 0.45  # Maker 限价加仓折算摩擦
-                        pyramided_flags[j] = True
-                        pyramiding_adds += 1
-                # 盈利达到 1.65R 后回撤超过 0.9R 触发移动止盈离场（本根按实际 bar_ret 结算，清仓且同柱禁止重开）
-                if peak_pnl_acc[j] >= atr_stop * 1.65 and entry_pnl_acc[j] <= peak_pnl_acc[j] - atr_stop * 0.9:
-                    stop_turnover += abs(cur_w_hifi[j])
-                    cur_w_hifi[j] = 0.0
-                    entry_pnl_acc[j] = 0.0
-                    peak_pnl_acc[j] = 0.0
-                    pyramided_flags[j] = False
-                    stopped_out_this_bar[j] = True
-                    ax_stops_triggered += 1
+        stop_turnover, stopped_out_this_bar, added = _tactical_step(
+            t, cur_w_hifi, entry_pnl_acc, peak_pnl_acc, pyramided_flags, pending_orders,
+        )
+        ax_stops_triggered += int(stopped_out_this_bar.sum())
+        pyramiding_adds += added
         g_hifi = float(np.sum(prev_w_hifi * hifi_bar_ret_vec))
         if canon_mkt == "crypto" and fr_on_prev:
             # 真实方向性资金费率结算（正费率：多头付、空头收 Carry；按截至 t-1 已知的逐 bar 因果结算周期精确分摊）
@@ -1221,6 +1246,7 @@ def run_pure_math_cta_pipeline(
                 tgt_1[longs_1] = (0.55 if shorts_1 else 1.0) / len(longs_1)
             if shorts_1:
                 tgt_1[shorts_1] = -(0.45 if longs_1 else 1.0) / len(shorts_1)
+            tgt_1 = _fillable_targets(tgt_1, cur_w_raw, eff_active_mask[t])
             t_raw = float(np.sum(np.abs(tgt_1 - cur_w_raw)))
             cur_w_raw = tgt_1
 
@@ -1312,7 +1338,9 @@ def run_pure_math_cta_pipeline(
                         carry_range_active_bars += 1
                     alpha_eff = (1.0 - c_blend) * alpha_eff + c_blend * carry_l
                     if is_hifi:
-                        cur_carry_proxy_w = c_blend * carry_l * 0.35
+                        cur_carry_proxy_w = _fillable_targets(
+                            c_blend * carry_l * 0.35, cur_carry_proxy_w, eff_active_mask[t],
+                        )
                 elif is_hifi:
                     cur_carry_proxy_w[:] = 0.0
 
@@ -1342,7 +1370,7 @@ def run_pure_math_cta_pipeline(
                         enable_cluster_decrowd=True,
                         return_diagnostics=True,
                         gp_alpha=cta_gp_alpha,
-                        gp_aim_discount=cta_gp_aim_disc,
+                        gp_aim_discount=float(gp_discounts[sig_t]),
                     )
                     tgt_q[act_arr] = tgt_act
                 if is_hifi and c_diag.get("effective_n_bets", 0.0) > 0.0:
@@ -1428,6 +1456,7 @@ def run_pure_math_cta_pipeline(
                         halt_bars += 1
                     elif in_recovery_mode:
                         tgt_q *= 0.50
+                    tgt_q = _fillable_targets(tgt_q, cur_w_hifi, eff_active_mask[t])
                     dw = np.abs(tgt_q - cur_w_hifi)
                     rebal_turn = float(np.sum(dw))
                     rebal_turn_bar = rebal_turn
@@ -1448,9 +1477,11 @@ def run_pure_math_cta_pipeline(
                             entry_pnl_acc[j] = 0.0
                             peak_pnl_acc[j] = 0.0
                             pyramided_flags[j] = False
+                            pending_orders[j] = None
                     t_hifi += rebal_turn
                     cur_w_hifi = tgt_q
                 else:
+                    tgt_q = _fillable_targets(tgt_q, cur_w_bridge, eff_active_mask[t])
                     t_brg = float(np.sum(np.abs(tgt_q - cur_w_bridge)))
                     cur_w_bridge = tgt_q
 
@@ -1502,13 +1533,15 @@ def run_pure_math_cta_pipeline(
     if validation_window is not None:
         weights = np.zeros((T - test_start, N))
         slippage = np.zeros(T - test_start)
+        taker_slippage = np.zeros(T - test_start)
 
-    def _simulate_hifi_fold(fold_start: int, fold_end: int) -> tuple[np.ndarray, np.ndarray]:
+    def _simulate_hifi_fold(fold_start: int, fold_end: int) -> tuple[np.ndarray, np.ndarray, int]:
         f_len = max(0, int(fold_end) - int(fold_start))
         f_rets = np.zeros(f_len, dtype=np.float64)
         f_turns = np.zeros(f_len, dtype=np.float64)
+        unpriced = 0
         if f_len == 0:
-            return f_rets, f_turns
+            return f_rets, f_turns, unpriced
         f_w = np.zeros(N, dtype=np.float64)
         f_eq = 1.0
         f_peak = 1.0
@@ -1521,6 +1554,7 @@ def run_pure_math_cta_pipeline(
         f_entry_pnl = np.zeros(N, dtype=np.float64)
         f_peak_pnl = np.zeros(N, dtype=np.float64)
         f_pyr = np.zeros(N, dtype=bool)
+        fold_pending = [None] * N
         for fi_off, t_f in enumerate(range(fold_start, fold_end)):
             if t_f < 26 or f_ruined:
                 continue
@@ -1529,50 +1563,9 @@ def run_pure_math_cta_pipeline(
             fr_on_f = bool(fr_active_causal[t_f - 1])
             fr_iv_f = fr_iv_mat[t_f - 1]
             prev_w_f = f_w.copy()
+            unpriced += int(np.count_nonzero(prev_w_f[~eff_active_mask[t_f]]))
             f_bar_ret = bar_ret[t_f].copy()
-            f_stop_turn = 0.0
-            f_stopped = np.zeros(N, dtype=bool)
-            if enable_alphax_tactical:
-                for j in range(N):
-                    wj = prev_w_f[j]
-                    if abs(wj) < 1e-6:
-                        f_entry_pnl[j] = 0.0
-                        f_peak_pnl[j] = 0.0
-                        f_pyr[j] = False
-                        continue
-                    dir_sign = 1.0 if wj > 0.0 else -1.0
-                    atr_stop = max(0.012, min(0.065, float(rv[t_f - 1, j]) * 2.4))
-                    signed_r = dir_sign * float(f_bar_ret[j])
-                    if f_entry_pnl[j] + signed_r <= -atr_stop:
-                        f_stop_turn += abs(wj)
-                        f_w[j] = 0.0
-                        f_entry_pnl[j] = 0.0
-                        f_peak_pnl[j] = 0.0
-                        f_pyr[j] = False
-                        f_stopped[j] = True
-                        continue
-                    f_entry_pnl[j] += signed_r
-                    if f_entry_pnl[j] > f_peak_pnl[j]:
-                        f_peak_pnl[j] = f_entry_pnl[j]
-                    if (
-                        enable_pyramiding
-                        and (not f_pyr[j])
-                        and f_entry_pnl[j] >= atr_stop * 1.80
-                        and float(ax_mult[t_f - 1, j]) >= 1.0
-                    ):
-                        add_w = abs(wj) * 0.25
-                        cur_gross = float(np.sum(np.abs(f_w)))
-                        if cur_gross + add_w <= eff_max_lev and abs(wj) + add_w <= 0.55:
-                            f_w[j] = wj + dir_sign * add_w
-                            f_stop_turn += add_w * 0.45
-                            f_pyr[j] = True
-                    if f_peak_pnl[j] >= atr_stop * 1.65 and f_entry_pnl[j] <= f_peak_pnl[j] - atr_stop * 0.9:
-                        f_stop_turn += abs(f_w[j])
-                        f_w[j] = 0.0
-                        f_entry_pnl[j] = 0.0
-                        f_peak_pnl[j] = 0.0
-                        f_pyr[j] = False
-                        f_stopped[j] = True
+            f_stop_turn, f_stopped, _ = _tactical_step(t_f, f_w, f_entry_pnl, f_peak_pnl, f_pyr, fold_pending)
             g_f = float(np.sum(prev_w_f * f_bar_ret))
             if canon_mkt == "crypto" and fr_on_f:
                 hold_f = float(np.sum(prev_w_f * (fr_bps_mat[t_f - 1] * 1e-4) * (float(bar_sec) / fr_iv_f)))
@@ -1737,6 +1730,7 @@ def run_pure_math_cta_pipeline(
                     tgt_q[:] = 0.0
                 elif f_in_rec:
                     tgt_q *= 0.50
+                tgt_q = _fillable_targets(tgt_q, f_w, eff_active_mask[t_f])
                 dw = np.abs(tgt_q - f_w)
                 f_rebal_turn = float(np.sum(dw))
                 if f_rebal_turn > 1e-9:
@@ -1753,6 +1747,7 @@ def run_pure_math_cta_pipeline(
                         f_entry_pnl[j] = 0.0
                         f_peak_pnl[j] = 0.0
                         f_pyr[j] = False
+                        fold_pending[j] = None
                 t_f_turn += f_rebal_turn
                 f_w = tgt_q
             rv_listed_f = rv[t_f - 1][listed_mask[t_f - 1]]
@@ -1770,12 +1765,13 @@ def run_pure_math_cta_pipeline(
                 fee_f = t_f_turn * (fee_rate * f_maker_disc)
                 slip_f = t_f_turn * slip_unit_f
             if validation_window is not None:
+                taker_slippage[fi_off] = slip_unit_f
                 if t_f == fold_end - 1:
-                    exit_turn = float(np.sum(np.abs(f_w)))
+                    exit_turn = float(np.sum(np.abs(f_w[eff_active_mask[t_f]])))
                     t_f_turn += exit_turn
                     fee_f += exit_turn * fee_rate
                     slip_f += exit_turn * slip_unit_f
-                    f_w[:] = 0.0
+                    f_w[eff_active_mask[t_f]] = 0.0
                 weights[fi_off] = f_w
                 slippage[fi_off] = slip_f
             f_rets[fi_off] = g_f - hold_f - fee_f - slip_f
@@ -1790,14 +1786,16 @@ def run_pure_math_cta_pipeline(
                 f_eq *= 1.0 + f_rets[fi_off]
                 if f_eq > f_peak:
                     f_peak = f_eq
-        return f_rets, f_turns
+        return f_rets, f_turns, unpriced
 
     if validation_window is not None:
         if not hmm_res.get("ok") or hmm_res.get("train_end_idx") != oos_split:
             raise ValueError("分折模型未在指定训练区间完成拟合")
-        returns, turnover = _simulate_hifi_fold(test_start, T)
+        returns, turnover, unpriced = _simulate_hifi_fold(test_start, T)
         return {"ok": True, "returns": returns, "turnover": turnover, "weights": weights,
-                "slippage": slippage, "injected": elite_injected_ids, "timestamps": ts[test_start:]}
+                "unpriced_positions": unpriced,
+                "slippage": slippage, "injected": elite_injected_ids, "timestamps": ts[test_start:],
+                "taker_slippage": taker_slippage}
 
     # 全段 & 80/20 评估（统一使用日频重采样 + Lo(2002) 自相关修正夏普）
     ts_full = ts[26:]
@@ -1824,7 +1822,7 @@ def run_pure_math_cta_pipeline(
             s1 = T if fi == n_wf - 1 else min(T, s0 + wf_span)
             if s1 - s0 < 16:
                 continue
-            fold_rets, fold_turns = _simulate_hifi_fold(s0, s1)
+            fold_rets, fold_turns, missing = _simulate_hifi_fold(s0, s1)
             fm = _segment_metrics(
                 fold_rets,
                 fold_turns,
@@ -1834,6 +1832,7 @@ def run_pure_math_cta_pipeline(
                 timestamps=ts[s0:s1],
             )
             wf_folds.append({
+                "unpriced_positions": missing,
                 "fold": fi + 1,
                 "bars": int(s1 - s0),
                 "sample_days": fm["sample_days"],
@@ -1858,7 +1857,8 @@ def run_pure_math_cta_pipeline(
             else f"样本外仅 {oos_wf_bars} 根（< {n_wf * 16} 根），拒绝用含样本内全样本冒充（非严格 Walk-Forward，已清空折指标并标 wf_passed=False）"
         ),
         "wf_passed": bool(
-            oos_region_sufficient and len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)
+            oos_region_sufficient and not any(f["unpriced_positions"] for f in wf_folds)
+            and len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)
         ),
     }
 
@@ -1892,7 +1892,7 @@ def run_pure_math_cta_pipeline(
     oos_days = float(m_hifi_oos.get("sample_days") or 0.0)
     oos_sample_sufficient = bool(oos_days >= min_oos_days and not bool(m_hifi_oos.get("short_window_warning")))
     passed_oos_gate = bool(
-        oos_sample_sufficient
+        oos_sample_sufficient and not unpriced_positions
         and oos_sr >= 0.5
         and float(m_hifi_oos["max_drawdown_pct"]) <= 18.0
         and float(m_hifi_oos["dsr_prob"]) >= 0.55
@@ -2129,7 +2129,7 @@ def run_pure_math_cta_pipeline(
         "multi_horizon_enabled": bool(use_mtf),
         "derivatives_active": bool(deriv_active_causal[-1]),
         "funding_intervals_sec": funding_iv_map,
-        "pit_mask_applied": bool(pit_mask is not None),
+        "pit_mask_applied": bool(pit_active_windows),
         "funding_oi_filter_mode": fo_filter_mode,
         "derivatives_coverage_pct": round(float(deriv_cov_causal[-1]) * 100.0, 1),
         "funding_crowding_damped_count": int(funding_crowding_damped),
@@ -2185,6 +2185,7 @@ def run_pure_math_cta_pipeline(
         },
         "paper_kernels": {
             "rebalance_mode": eff_rebal_mode,
+            "rebalance_bars": rebal_step,
             "gp_params": gp_cta_params,
             "trend_response_mode": eff_trend_resp,
             "overheat_damped_bar_pct": overheat_damped_bar_pct,
@@ -2259,6 +2260,7 @@ def run_pure_math_cta_pipeline(
         },
         "oos_audit": {
             "passed_oos_gate": passed_oos_gate,
+            "unpriced_positions": unpriced_positions,
             "oos_dsr_prob": float(m_hifi_oos["dsr_prob"]),
             "wf_passed": bool(walk_forward["wf_passed"]),
             "sharpe_retention_pct": oos_retention_pct,

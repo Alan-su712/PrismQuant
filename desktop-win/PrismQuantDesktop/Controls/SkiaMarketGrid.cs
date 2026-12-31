@@ -14,7 +14,7 @@ using SkiaSharp;
 namespace PrismQuantDesktop.Controls;
 
 public enum GridColAlign { Left, Center, Right }
-public enum GridColKind { Text, Symbol, Numeric, Pnl, Badge }
+public enum GridColKind { Text, Symbol, Numeric, Pnl, Badge, OrderPrice }
 
 public sealed class MarketGridColumn
 {
@@ -35,7 +35,7 @@ public sealed class MarketGridColumn
         FixedWidth = fixedWidth;
         Weight = fixedWidth <= 0 ? (weight <= 0 ? 1f : weight) : 0f;
         Kind = kind;
-        Align = align ?? (kind is GridColKind.Numeric or GridColKind.Pnl ? GridColAlign.Right : GridColAlign.Left);
+        Align = align ?? (kind is GridColKind.Numeric or GridColKind.Pnl or GridColKind.OrderPrice ? GridColAlign.Right : GridColAlign.Left);
     }
 }
 
@@ -56,13 +56,9 @@ public sealed class SkiaMarketGrid : Control
     private static SKTypeface NumRegular = UiRegular;
     private static SKTypeface NumBold = UiSemiBold;
 
-    private static readonly SKColor GainColor = new(0x22, 0xC5, 0x5E);
-    private static readonly SKColor LossColor = new(0xEF, 0x44, 0x44);
-    private static readonly SKColor WarnColor = new(0xEA, 0xB3, 0x08);
-    private static readonly SKColor AccentBlue = new(0x60, 0xA5, 0xFA);
 
     /// <summary>按当前语言返回合适字体（日/韩/繁中自动优先对应系统字体，避免缺字豆腐块）。</summary>
-    private static SKTypeface ResolveTextFace(bool bold)
+    internal static SKTypeface ResolveTextFace(bool bold)
     {
         var baseFace = bold ? UiSemiBold : UiRegular;
         return LocaleService.ResolveSkiaTypeface(bold, baseFace);
@@ -76,20 +72,10 @@ public sealed class SkiaMarketGrid : Control
         GlobalThemeChanged?.Invoke();
     }
 
-    public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath, string renderMode)
+    internal static void SetGlobalFont(SKTypeface? reg, SKTypeface? bold, string renderMode)
     {
-        try
-        {
-            SKTypeface? reg = (!string.IsNullOrEmpty(regularTtfPath) && System.IO.File.Exists(regularTtfPath))
-                ? SKTypeface.FromFile(regularTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            SKTypeface? bold = (!string.IsNullOrEmpty(boldTtfPath) && System.IO.File.Exists(boldTtfPath))
-                ? SKTypeface.FromFile(boldTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            if (reg != null) { UiRegular = reg; NumRegular = reg; }
-            if (bold != null) { UiSemiBold = bold; NumBold = bold; }
-        }
-        catch { }
+        if (reg != null) { UiRegular = reg; NumRegular = reg; }
+        if (bold != null) { UiSemiBold = bold; NumBold = bold; }
 
         _globalRenderMode = renderMode;
         GlobalThemeChanged?.Invoke();
@@ -109,7 +95,7 @@ public sealed class SkiaMarketGrid : Control
 
     private List<MarketGridColumn> _columns = [];
     private List<RowEntry> _sourceRows = [];
-    private List<RowEntry> _viewRows = [];
+    private volatile List<RowEntry> _viewRows = [];
     private float[] _colWidths = [];
     private float[] _colStarts = [];
 
@@ -127,21 +113,27 @@ public sealed class SkiaMarketGrid : Control
         : (_selectedIndex >= 0 && _selectedIndex < _viewRows.Count ? _viewRows[_selectedIndex].Data : null);
     private int _sortCol = -1;
     private bool _sortAsc = true;
-    private DateTime _lastClickAt = DateTime.MinValue;
-    private int _lastClickRow = -1;
+    private object? _lastClickItem;
     private string? _lastTooltip;
 
     public float HeaderHeight { get; set; } = 30f;
-    public float RowHeight { get; set; } = 32f;
-    public float CornerRadius { get; set; } = 10f;
+    private float _rowHeight = 32f, _preferredHeight = 32f;
+    public float RowHeight { get => _rowHeight; set => _preferredHeight = _rowHeight = value; }
+    public float? FitRowHeight { get; init; }
+    // 伸缩表格默认按整行分配。指定固定高度的盘口由父控件计算档数和行高。
+    private bool SnapRows => FitRowHeight.HasValue || double.IsNaN(Height);
+    public float CornerRadius { get; set; }
+    public float CellPadding { get; set; } = UiScale.Inset;
     public string EmptyText { get; set; } = "暂无数据";
     public bool AllowSort { get; set; } = true;
+    internal Func<object, int, string?>? CellTip { get; init; }
 
     public int RowCount => _viewRows.Count;
     public object? SelectedItem => (_selectedIndex >= 0 && _selectedIndex < _viewRows.Count) ? _viewRows[_selectedIndex].Data : null;
 
     public event Action<object?>? SelectionChanged;
     public event Action<object>? RowDoubleClicked;
+    public event Action<object>? RowContextRequested;
 
     public SkiaMarketGrid()
     {
@@ -166,6 +158,7 @@ public sealed class SkiaMarketGrid : Control
 
     public void SetColumns(params MarketGridColumn[] columns)
     {
+        if (_columns.Count != columns.Length) _sortCol = -1;
         _columns = [.. columns];
         _colWidths = new float[_columns.Count];
         _colStarts = new float[_columns.Count];
@@ -181,8 +174,7 @@ public sealed class SkiaMarketGrid : Control
 
     public void SetRows<T>(IEnumerable<T> items, Func<T, string[]> cellExtractor, Func<T, (double depthPct, int depthDir)>? depthExtractor = null)
     {
-        object? prevSelected = SelectedItem;
-        var list = new List<RowEntry>();
+        var list = new List<RowEntry>(items.TryGetNonEnumeratedCount(out int count) ? count : 0);
         foreach (var item in items)
         {
             if (item == null) continue;
@@ -193,7 +185,6 @@ public sealed class SkiaMarketGrid : Control
         _sourceRows = list;
         RebuildViewRows();
 
-        _selectedIndex = prevSelected != null ? _viewRows.FindIndex(r => Equals(r.Data, prevSelected)) : -1;
         float max = MaxScrollY();
         _scrollY = Math.Clamp(_scrollY, 0f, max);
         _targetScrollY = Math.Clamp(_targetScrollY, 0f, max);
@@ -202,8 +193,7 @@ public sealed class SkiaMarketGrid : Control
 
     public void SetRows(IEnumerable<(object Data, string[] Cells, double DepthPct, int DepthDir)> rows)
     {
-        object? prevSelected = SelectedItem;
-        var list = new List<RowEntry>();
+        var list = new List<RowEntry>(rows.TryGetNonEnumeratedCount(out int count) ? count : 0);
         foreach (var r in rows)
         {
             if (r.Data == null) continue;
@@ -212,7 +202,6 @@ public sealed class SkiaMarketGrid : Control
         _sourceRows = list;
         RebuildViewRows();
 
-        _selectedIndex = prevSelected != null ? _viewRows.FindIndex(r => Equals(r.Data, prevSelected)) : -1;
         float max = MaxScrollY();
         _scrollY = Math.Clamp(_scrollY, 0f, max);
         _targetScrollY = Math.Clamp(_targetScrollY, 0f, max);
@@ -221,32 +210,87 @@ public sealed class SkiaMarketGrid : Control
 
     public void Clear()
     {
-        _sourceRows.Clear();
-        _viewRows.Clear();
-        _selectedIndex = -1;
+        _sourceRows = _viewRows = [];
+        _selectedIndex = _hoverRow = -1;
+        _lastClickItem = null;
+        SetTooltipSafe(null);
         _scrollY = _targetScrollY = 0f;
         InvalidateVisual();
     }
 
     private void RebuildViewRows()
     {
-        if (_sortCol < 0 || _sortCol >= _columns.Count)
+        var selected = SelectedItem;
+        // 渲染线程可能仍在读上一批。排序完成后一次性发布，未排序时直接共享源表。
+        var rows = _sourceRows;
+        if (_sortCol >= 0 && _sortCol < _columns.Count)
         {
-            _viewRows = [.. _sourceRows];
+            rows = [.. _sourceRows];
+            rows.Sort((a, b) =>
+            {
+                string sa = _sortCol < a.Cells.Length ? a.Cells[_sortCol] : "";
+                string sb = _sortCol < b.Cells.Length ? b.Cells[_sortCol] : "";
+                bool na = TryParseNumeric(sa, out double va);
+                bool nb = TryParseNumeric(sb, out double vb);
+                if (na != nb) return na ? -1 : 1;
+                int cmp = na ? va.CompareTo(vb) : string.Compare(sa, sb, StringComparison.OrdinalIgnoreCase);
+                return _sortAsc ? cmp : -cmp;
+            });
+        }
+        _viewRows = rows;
+        _selectedIndex = selected == null ? -1 : rows.FindIndex(r => Equals(r.Data, selected));
+    }
+
+    internal void Highlight(object? item)
+    {
+        _selectedIndex = item == null ? -1 : _viewRows.FindIndex(r => Equals(r.Data, item));
+        InvalidateVisual();
+    }
+
+    private void RevealSelection()
+    {
+        if (_selectedIndex < 0) return;
+        float y = _selectedIndex * RowHeight;
+        float body = Math.Max(RowHeight, (float)Bounds.Height - HeaderHeight);
+        _targetScrollY = Math.Clamp(_targetScrollY, Math.Max(0f, y + RowHeight - body), y);
+        _targetScrollY = Math.Min(_targetScrollY, MaxScrollY());
+        EnsureAnimating();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (!e.Handled && e.Key == Key.F10 && e.KeyModifiers == KeyModifiers.Shift &&
+            SelectedItem is { } selected && RowContextRequested != null)
+        {
+            e.Handled = true;
+            RowContextRequested.Invoke(selected);
             return;
         }
-        int col = _sortCol;
-        bool asc = _sortAsc;
-        _viewRows = [.. _sourceRows];
-        _viewRows.Sort((a, b) =>
+        if (e.Handled || e.KeyModifiers != KeyModifiers.None || _viewRows.Count == 0) return;
+        if (e.Key == Key.Enter && SelectedItem is { } current && RowDoubleClicked != null)
         {
-            string sa = col < a.Cells.Length ? a.Cells[col] : "";
-            string sb = col < b.Cells.Length ? b.Cells[col] : "";
-            bool na = TryParseNumeric(sa, out double va);
-            bool nb = TryParseNumeric(sb, out double vb);
-            int cmp = (na && nb) ? va.CompareTo(vb) : string.Compare(sa, sb, StringComparison.OrdinalIgnoreCase);
-            return asc ? cmp : -cmp;
-        });
+            e.Handled = true;
+            RowDoubleClicked.Invoke(current);
+            return;
+        }
+        int page = Math.Max(1, (int)Math.Round((Bounds.Height - HeaderHeight) / RowHeight));
+        int? index = e.Key switch
+        {
+            Key.Home => 0, Key.End => _viewRows.Count - 1,
+            Key.Down => _selectedIndex + 1, Key.Up => _selectedIndex - 1,
+            Key.PageDown => _selectedIndex + page, Key.PageUp => _selectedIndex - page,
+            _ => null,
+        };
+        if (index == null) return;
+        e.Handled = true;
+        _lastClickItem = null;
+        _hoverRow = -1;
+        SetTooltipSafe(null);
+        _selectedIndex = Math.Clamp(index.Value, 0, _viewRows.Count - 1);
+        RevealSelection();
+        InvalidateVisual();
+        SelectionChanged?.Invoke(SelectedItem);
     }
 
     private static bool TryParseNumeric(string s, out double val)
@@ -254,18 +298,47 @@ public sealed class SkiaMarketGrid : Control
         val = 0;
         if (string.IsNullOrWhiteSpace(s)) return false;
         string clean = s.Replace("$", "").Replace("%", "").Replace(",", "").Replace("+", "").Replace("x", "").Replace("bps", "").Trim();
-        return double.TryParse(clean, NumberStyles.Float, CultureInfo.InvariantCulture, out val);
+        return double.TryParse(clean, NumberStyles.Float, CultureInfo.InvariantCulture, out val) && double.IsFinite(val);
     }
 
-    private float MaxScrollY()
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
     {
-        float contentH = _viewRows.Count * RowHeight;
+        base.OnSizeChanged(e);
+        // 尺寸变化时保留首行位置，把可见区域均分成整数行。
+        float body = (float)e.NewSize.Height - HeaderHeight;
+        if (SnapRows && body >= 18)
+        {
+            float preferred = FitRowHeight ?? _preferredHeight;
+            float first = MathF.Round(_targetScrollY / RowHeight);
+            float count = Math.Clamp(MathF.Round(body / preferred), 1, MathF.Floor(body / 18));
+            _rowHeight = body / count;
+            _scrollY = _targetScrollY = first * RowHeight;
+            _hoverRow = -1;
+        }
+        float max = MaxScrollY();
+        _scrollY = Math.Min(_scrollY, max);
+        _targetScrollY = Math.Min(_targetScrollY, max);
+    }
+
+    private float MaxScrollY() => MaxScrollY(_viewRows.Count);
+
+    private float MaxScrollY(int count)
+    {
+        float contentH = count * RowHeight;
         float viewH = Math.Max(1f, (float)Bounds.Height - HeaderHeight);
-        return Math.Max(0f, contentH - viewH);
+        return contentH - viewH > 0.01f ? contentH - viewH : 0f;
     }
 
     private void EnsureAnimating()
     {
+        if (!MotionEngine.Enabled)
+        {
+            _animTimer.Stop();
+            _scrollY = SnapRows ? Math.Min(MaxScrollY(), MathF.Round(_targetScrollY / RowHeight) * RowHeight) : _targetScrollY;
+            _hoverY = _targetHoverY;
+            InvalidateVisual();
+            return;
+        }
         if (!_animTimer.IsEnabled)
         {
             _lastFrameSec = _clock.Elapsed.TotalSeconds;
@@ -286,6 +359,9 @@ public sealed class SkiaMarketGrid : Control
         _lastFrameSec = now;
 
         bool moving = false;
+        // 触控板仍按像素平滑滚动，停止时再吸附到最近的行首。
+        if (SnapRows && MathF.Abs(_targetScrollY - _scrollY) <= 0.25f)
+            _targetScrollY = Math.Min(MaxScrollY(), MathF.Round(_targetScrollY / RowHeight) * RowHeight);
         float diffS = _targetScrollY - _scrollY;
         if (MathF.Abs(diffS) > 0.25f)
         {
@@ -324,7 +400,9 @@ public sealed class SkiaMarketGrid : Control
         float max = MaxScrollY();
         if (max <= 0f) return;
         float step = -(float)e.Delta.Y * RowHeight * 2.4f;
-        _targetScrollY = Math.Clamp(_targetScrollY + step, 0f, max);
+        float next = Math.Clamp(_targetScrollY + step, 0f, max);
+        if (next == _targetScrollY) return; // 到达边界后让外层滚动区继续处理滚轮。
+        _targetScrollY = next;
         e.Handled = true;
         EnsureAnimating();
     }
@@ -335,14 +413,15 @@ public sealed class SkiaMarketGrid : Control
         var pos = e.GetPosition(this);
         float mx = (float)pos.X;
         float my = (float)pos.Y;
-        ComputeColumnLayout((float)Bounds.Width);
+        ComputeColumnLayout((float)Bounds.Width, MaxScrollY());
 
         if (my <= HeaderHeight)
         {
             _hoverRow = -1;
-            _hoverHeaderCol = AllowSort ? HitTestColumn(mx) : -1;
+            int column = HitTestColumn(mx);
+            _hoverHeaderCol = AllowSort ? column : -1;
             Cursor = _hoverHeaderCol >= 0 ? new Cursor(StandardCursorType.Hand) : Cursor.Default;
-            SetTooltipSafe(null);
+            SetTooltipSafe(column < 0 ? null : LocaleService.Tr(_columns[column].Header));
             InvalidateVisual();
             return;
         }
@@ -383,18 +462,20 @@ public sealed class SkiaMarketGrid : Control
         var pos = e.GetPosition(this);
         float mx = (float)pos.X;
         float my = (float)pos.Y;
-        ComputeColumnLayout((float)Bounds.Width);
+        ComputeColumnLayout((float)Bounds.Width, MaxScrollY());
 
         if (my <= HeaderHeight)
         {
-            if (AllowSort)
+            if (AllowSort && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             {
                 int c = HitTestColumn(mx);
                 if (c >= 0)
                 {
                     if (_sortCol == c) _sortAsc = !_sortAsc;
                     else { _sortCol = c; _sortAsc = false; }
+                    _lastClickItem = null;
                     RebuildViewRows();
+                    RevealSelection();
                     InvalidateVisual();
                 }
             }
@@ -404,21 +485,20 @@ public sealed class SkiaMarketGrid : Control
         int row = (int)MathF.Floor((my - HeaderHeight + _scrollY) / RowHeight);
         if (row >= 0 && row < _viewRows.Count)
         {
-            _selectedIndex = row;
-            SelectionChanged?.Invoke(_viewRows[row].Data);
+            _selectedIndex = _hoverRow = row;
+            object item = _viewRows[row].Data;
+            bool primary = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed;
+            bool activate = primary && e.ClickCount == 2 && Equals(_lastClickItem, item);
+            _lastClickItem = primary && !activate ? item : null;
+            SelectionChanged?.Invoke(item);
             InvalidateVisual();
-
-            var now = DateTime.UtcNow;
-            if (e.ClickCount >= 2 || (row == _lastClickRow && (now - _lastClickAt).TotalMilliseconds <= 520))
+            if (RowContextRequested != null && e.GetCurrentPoint(this).Properties.IsRightButtonPressed
+                && Equals(SelectedItem, item))
             {
-                RowDoubleClicked?.Invoke(_viewRows[row].Data);
-                _lastClickRow = -1;
+                e.Handled = true;
+                RowContextRequested.Invoke(item);
             }
-            else
-            {
-                _lastClickRow = row;
-                _lastClickAt = now;
-            }
+            else if (activate && Equals(SelectedItem, item)) RowDoubleClicked?.Invoke(item);
         }
     }
 
@@ -430,6 +510,11 @@ public sealed class SkiaMarketGrid : Control
             SetTooltipSafe(null);
             return;
         }
+        if (CellTip?.Invoke(_viewRows[row].Data, col) is { Length: > 0 } description)
+        {
+            SetTooltipSafe(description);
+            return;
+        }
         string text = _viewRows[row].Cells[col] ?? "";
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -437,7 +522,7 @@ public sealed class SkiaMarketGrid : Control
             return;
         }
         using var measurePaint = new SKPaint { Typeface = UiRegular, TextSize = 12.2f, IsAntialias = true, SubpixelText = true };
-        float maxW = Math.Max(8f, _colWidths[col] - 18f);
+        float maxW = Math.Max(8f, _colWidths[col] - CellPadding * 2f);
         SetTooltipSafe(measurePaint.MeasureText(text) > maxW ? text : null);
     }
 
@@ -455,13 +540,13 @@ public sealed class SkiaMarketGrid : Control
         return -1;
     }
 
-    private void ComputeColumnLayout(float totalW)
+    private void ComputeColumnLayout(float totalW, float maxScroll)
     {
         int n = _columns.Count;
         if (n == 0) { _colWidths = []; _colStarts = []; return; }
         if (_colWidths.Length != n) { _colWidths = new float[n]; _colStarts = new float[n]; }
 
-        float usableW = Math.Max(80f, totalW - (MaxScrollY() > 0 ? 7f : 0f));
+        float usableW = Math.Max(80f, totalW - (maxScroll > 0 ? 7f : 0f));
         float fixedSum = 0f, weightSum = 0f;
         int weightCount = 0;
         for (int i = 0; i < n; i++)
@@ -469,7 +554,7 @@ public sealed class SkiaMarketGrid : Control
             if (_columns[i].FixedWidth > 0) fixedSum += _columns[i].FixedWidth;
             else { weightSum += Math.Max(0.1f, _columns[i].Weight); weightCount++; }
         }
-        float minWeightReserve = weightCount * 54f;
+        float minWeightReserve = weightCount * (32f + 2f * CellPadding);
         float fixedScale = (fixedSum > 0 && fixedSum + minWeightReserve > usableW)
             ? Math.Clamp((usableW - minWeightReserve) / fixedSum, 0.52f, 1f)
             : 1f;
@@ -512,27 +597,23 @@ public sealed class SkiaMarketGrid : Control
 
         var bgHeader = glass
             ? (light ? new SKColor(0x0F, 0x17, 0x2A, 0x0B) : new SKColor(0xFF, 0xFF, 0xFF, 0x0B))
-            : (light ? new SKColor(0xF3, 0xF5, 0xF8) : new SKColor(0x1E, 0x23, 0x2E));
+            : WorkstationTheme.Subtle.Ink(light);
         var bgZebra = light ? new SKColor(0x0F, 0x17, 0x2A, 0x05) : new SKColor(0xFF, 0xFF, 0xFF, 0x04);
         var bgHover = light ? new SKColor(0x0F, 0x17, 0x2A, 0x0D) : new SKColor(0xFF, 0xFF, 0xFF, 0x0E);
-        var bgSelected = light ? new SKColor(0x00, 0x67, 0xC0, 0x16) : new SKColor(0x0A, 0x84, 0xFF, 0x22);
-        var bdSelected = light ? new SKColor(0x00, 0x67, 0xC0, 0x42) : new SKColor(0x0A, 0x84, 0xFF, 0x48);
-        var lineSubtle = light ? new SKColor(0x0F, 0x17, 0x2A, 0x0D) : new SKColor(0xFF, 0xFF, 0xFF, 0x0B);
-        var outerBorder = light ? new SKColor(0x0F, 0x17, 0x2A, 0x12) : new SKColor(0xFF, 0xFF, 0xFF, 0x12);
-        var textPrimary = light ? new SKColor(0x18, 0x18, 0x1B) : new SKColor(0xF3, 0xF5, 0xF8);
-        var textSecondary = light ? new SKColor(0x52, 0x52, 0x5B) : new SKColor(0xA6, 0xB0, 0xC0);
-        var textMuted = light ? new SKColor(0x71, 0x71, 0x7A) : new SKColor(0x82, 0x8E, 0xA2);
+        var bgSelected = WorkstationTheme.Highlight.Ink(light).WithAlpha(light ? (byte)27 : (byte)48);
+        var selectionBar = WorkstationTheme.Accent.Ink(light);
+        var textPrimary = WorkstationTheme.Text.Ink(light);
+        var textSecondary = WorkstationTheme.Secondary.Ink(light);
+        var textMuted = WorkstationTheme.Muted.Ink(light);
 
         float cr = Math.Clamp(CornerRadius, 0f, 10f);
-        float rowInsetX = 4f;
-        float rowRadius = 6f;
         float bodyTop = HeaderHeight;
 
-        ComputeColumnLayout(w);
+        var rows = _viewRows;
+        float maxScroll = MaxScrollY(rows.Count);
+        ComputeColumnLayout(w, maxScroll);
 
-        using var linePaint = new SKPaint { Color = lineSubtle, StrokeWidth = 1f, IsAntialias = true };
         using var fillPaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill };
-        using var strokePaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1f };
         using var textPaint = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false };
 
         var faceReg = ResolveTextFace(bold: false);
@@ -553,20 +634,18 @@ public sealed class SkiaMarketGrid : Control
         // 1. Sticky flat header (matches Web dashboard: full-width, zero pill outline, clean bottom hairline)
         fillPaint.Color = bgHeader;
         canvas.DrawRect(0f, 0f, w, HeaderHeight, fillPaint);
-        canvas.DrawLine(0f, HeaderHeight - 0.5f, w, HeaderHeight - 0.5f, linePaint);
 
         textPaint.Typeface = faceReg;
-        textPaint.TextSize = 11.4f;
         float hBase = HeaderHeight * 0.5f + 4f;
         for (int c = 0; c < _columns.Count; c++)
         {
             var col = _columns[c];
             string label = LocaleService.Tr(col.Header);
             if (_sortCol == c) label += _sortAsc ? " ▲" : " ▼";
-            float pad = 11f;
-            label = Ellipsize(label, textPaint, Math.Max(14f, _colWidths[c] - pad * 2f));
+            textPaint.TextSize = (float)UiScale.Caption;
+            float pad = CellPadding;
+            label = FitCell(label, textPaint, _colWidths[c], ref pad, 10f, out float tw);
             textPaint.Color = (_hoverHeaderCol == c || _sortCol == c) ? textPrimary : textMuted;
-            float tw = textPaint.MeasureText(label);
             float dx = col.Align switch
             {
                 GridColAlign.Right => _colStarts[c] + _colWidths[c] - pad - tw,
@@ -580,50 +659,47 @@ public sealed class SkiaMarketGrid : Control
         canvas.Save();
         canvas.ClipRect(new SKRect(0f, bodyTop, w, h));
 
-        if (_viewRows.Count == 0)
+        if (rows.Count == 0)
         {
             textPaint.Typeface = faceReg;
-            textPaint.TextSize = 12.2f;
+            textPaint.TextSize = (float)UiScale.Caption;
             textPaint.Color = textMuted;
-            string emptyDisp = LocaleService.Tr(EmptyText);
-            float tw = textPaint.MeasureText(emptyDisp);
+            string empty = LocaleService.Tr(EmptyText);
+            float tw = textPaint.MeasureText(empty);
+            string emptyDisp = Ellipsize(empty, textPaint, Math.Max(12f, w - 2 * CellPadding), ref tw);
             canvas.DrawText(emptyDisp, (w - tw) / 2f, bodyTop + (h - bodyTop) / 2f + 4f, textPaint);
         }
         else
         {
             int first = Math.Max(0, (int)MathF.Floor(_scrollY / RowHeight));
-            int last = Math.Min(_viewRows.Count - 1, (int)MathF.Ceiling((_scrollY + h - bodyTop) / RowHeight));
+            int last = Math.Min(rows.Count - 1, (int)MathF.Ceiling((_scrollY + h - bodyTop) / RowHeight));
 
             if (_hoverRow >= 0 && _hoverRow != _selectedIndex)
             {
                 float hy = bodyTop + _hoverY - _scrollY;
                 fillPaint.Color = bgHover;
-                using var hovRr = new SKRoundRect(new SKRect(rowInsetX, hy + 1.5f, w - rowInsetX, hy + RowHeight - 1.5f), rowRadius, rowRadius);
-                canvas.DrawRoundRect(hovRr, fillPaint);
+                canvas.DrawRoundRect(new SKRect(UiScale.Unit, hy, w - UiScale.Unit, hy + RowHeight), UiScale.PanelRadius, UiScale.PanelRadius, fillPaint);
             }
 
             for (int r = first; r <= last; r++)
             {
-                var entry = _viewRows[r];
+                var entry = rows[r];
                 float y = bodyTop + r * RowHeight - _scrollY;
-                var rowRect = new SKRect(rowInsetX, y + 1.5f, w - rowInsetX, y + RowHeight - 1.5f);
+                var rowRect = new SKRect(0, y, w, y + RowHeight);
 
                 if (r == _selectedIndex)
                 {
                     fillPaint.Color = bgSelected;
-                    using var selRr = new SKRoundRect(rowRect, rowRadius, rowRadius);
-                    canvas.DrawRoundRect(selRr, fillPaint);
-                    strokePaint.Color = bdSelected;
-                    canvas.DrawRoundRect(selRr, strokePaint);
+                    canvas.DrawRoundRect(new SKRect(UiScale.Unit, y, w - UiScale.Unit, y + RowHeight), UiScale.PanelRadius, UiScale.PanelRadius, fillPaint);
+                    fillPaint.Color = selectionBar;
+                    canvas.DrawRoundRect(new SKRect(UiScale.Unit, y + UiScale.Unit, UiScale.PanelRadius, y + RowHeight - UiScale.Unit), 1, 1, fillPaint);
                 }
                 else if (r % 2 == 1 && r != _hoverRow)
                 {
                     fillPaint.Color = bgZebra;
-                    using var zebRr = new SKRoundRect(rowRect, rowRadius, rowRadius);
-                    canvas.DrawRoundRect(zebRr, fillPaint);
+                    canvas.DrawRect(rowRect, fillPaint);
                 }
 
-                // 柔和圆角深度/占比填充条（告别尖锐直角长条）
                 if (entry.DepthPct > 0.5 && entry.DepthDir != 0)
                 {
                     float maxBarW = Math.Max(8f, rowRect.Width);
@@ -632,14 +708,7 @@ public sealed class SkiaMarketGrid : Control
                         ? new SKColor(0x22, 0xC5, 0x5E, light ? (byte)0x20 : (byte)0x1D)
                         : new SKColor(0xEF, 0x44, 0x44, light ? (byte)0x20 : (byte)0x1D);
                     var barRect = new SKRect(rowRect.Right - barW, rowRect.Top + 1f, rowRect.Right, rowRect.Bottom - 1f);
-                    using var barRr = new SKRoundRect(barRect, 6f, 6f);
-                    canvas.DrawRoundRect(barRr, fillPaint);
-                }
-
-                // 内缩极细分割线（末行不画底线，与 Web 看板一致）
-                if (r < _viewRows.Count - 1)
-                {
-                    canvas.DrawLine(10f, y + RowHeight - 0.5f, w - 10f, y + RowHeight - 0.5f, linePaint);
+                    canvas.DrawRect(barRect, fillPaint);
                 }
 
                 float baseline = y + RowHeight * 0.5f + 4.3f;
@@ -650,20 +719,22 @@ public sealed class SkiaMarketGrid : Control
                     var col = _columns[c];
                     float cx = _colStarts[c];
                     float cw = _colWidths[c];
-                    float pad = 11f;
+                    float pad = CellPadding;
 
                     if (col.Kind == GridColKind.Badge)
                     {
-                        DrawBadge(canvas, LocaleService.Tr(raw), cx, y, cw, RowHeight, col.Align, fillPaint, textPaint, faceBold, light, entry.DepthDir);
+                        DrawBadge(canvas, raw, cx, y, cw, RowHeight, col.Align, fillPaint, textPaint, faceBold, light);
                         continue;
                     }
 
                     textPaint.Typeface = col.Kind is GridColKind.Symbol or GridColKind.Pnl ? faceBold : faceReg;
-                    textPaint.TextSize = 12.1f;
-                    textPaint.Color = ResolveCellColor(raw, col.Kind, entry.DepthDir, textPrimary, textSecondary);
+                    textPaint.TextSize = (float)UiScale.Caption;
+                    textPaint.Color = ResolveCellColor(raw, col.Kind, entry.DepthDir, textPrimary, textSecondary, light);
 
-                    string display = Ellipsize(LocaleService.Tr(raw), textPaint, Math.Max(12f, cw - pad * 2f));
-                    float tw = textPaint.MeasureText(display);
+                    // 行情数字已经按显示精度格式化，无需送入词条与模板匹配。
+                    string text = LocaleService.IsDefaultChinese || raw.AsSpan().IndexOfAnyExcept("0123456789.,+-") < 0 ? raw : LocaleService.Tr(raw);
+                    bool shrink = col.Kind is GridColKind.Numeric or GridColKind.Pnl or GridColKind.Symbol or GridColKind.OrderPrice;
+                    string display = FitCell(text, textPaint, cw, ref pad, shrink ? 9.5f : 0f, out float tw);
                     float dx = col.Align switch
                     {
                         GridColAlign.Right => cx + cw - pad - tw,
@@ -677,12 +748,11 @@ public sealed class SkiaMarketGrid : Control
         canvas.Restore();
 
         // 3. Slim rounded scrollbar (flush inside right edge)
-        float maxScroll = MaxScrollY();
         if (maxScroll > 0f)
         {
             float trackH = Math.Max(1f, h - bodyTop - 8f);
-            float contentH = Math.Max(1f, _viewRows.Count * RowHeight);
-            float thumbH = Math.Clamp(trackH * ((h - bodyTop) / contentH), 24f, trackH);
+            float contentH = Math.Max(1f, rows.Count * RowHeight);
+            float thumbH = Math.Clamp(trackH * ((h - bodyTop) / contentH), Math.Min(24f, trackH), trackH);
             float thumbY = bodyTop + 4f + (_scrollY / maxScroll) * Math.Max(0f, trackH - thumbH);
             fillPaint.Color = light ? new SKColor(0x00, 0x00, 0x00, 0x36) : new SKColor(0xFF, 0xFF, 0xFF, 0x2E);
             using var thumbRr = new SKRoundRect(new SKRect(w - 5.5f, thumbY, w - 1.5f, thumbY + thumbH), 2.5f);
@@ -694,15 +764,21 @@ public sealed class SkiaMarketGrid : Control
 
     private static void DrawBadge(
         SKCanvas canvas, string text, float cx, float y, float cw, float rh, GridColAlign align,
-        SKPaint fillPaint, SKPaint textPaint, SKTypeface boldFace, bool light, int depthDir)
+        SKPaint fillPaint, SKPaint textPaint, SKTypeface boldFace, bool light)
     {
-        var (fg, bg) = ResolveBadgeColors(text, depthDir, light);
+        // 档位只翻译买卖方向，按原始方向决定颜色，避免对每档执行整句翻译。
+        bool level = !LocaleService.IsDefaultChinese && text.Length > 1 && (text[0] is '买' or '卖') && text.AsSpan(1).IndexOfAnyExceptInRange('0', '9') < 0;
+        var (fg, bg) = ResolveBadgeColors(text, light);
+        if (!level) text = LocaleService.Tr(text);
+        if (level)
+            text = LocaleService.Tr(text[0] == '买' ? "买" : "卖") + " " + text[1..];
         textPaint.Typeface = boldFace;
-        textPaint.TextSize = 10.4f;
-        string disp = Ellipsize(text, textPaint, Math.Max(20f, cw - 22f));
-        float tw = textPaint.MeasureText(disp);
-        float bw = tw + 14f;
-        float bh = Math.Min(rh - 10f, 20f);
+        textPaint.TextSize = (float)UiScale.Micro;
+        float tw = textPaint.MeasureText(text);
+        float pad = level ? 3f : 7f;
+        string disp = Ellipsize(text, textPaint, Math.Max(22f, cw - 2 * pad - 2f), ref tw);
+        float bw = tw + 2 * pad;
+        float bh = Math.Clamp(rh - 10f, 14f, 20f);
         float bx = align switch
         {
             GridColAlign.Right => cx + cw - 11f - bw,
@@ -711,43 +787,57 @@ public sealed class SkiaMarketGrid : Control
         };
         float by = y + (rh - bh) / 2f;
         fillPaint.Color = bg;
-        float pillR = bh * 0.5f;
-        using var badgeRr = new SKRoundRect(new SKRect(bx, by, bx + bw, by + bh), pillR, pillR);
-        canvas.DrawRoundRect(badgeRr, fillPaint);
+        canvas.DrawRoundRect(new SKRect(bx, by, bx + bw, by + bh), bh / 2, bh / 2, fillPaint);
         textPaint.Color = fg;
-        canvas.DrawText(disp, bx + 7f, by + bh * 0.5f + 3.7f, textPaint);
+        canvas.DrawText(disp, bx + pad, by + bh * 0.5f + 3.7f, textPaint);
     }
 
-    private static (SKColor fg, SKColor bg) ResolveBadgeColors(string s, int depthDir, bool light)
+    private static (SKColor fg, SKColor bg) ResolveBadgeColors(string s, bool light)
     {
         string u = s.ToUpperInvariant();
-        if (depthDir > 0 || u is "BUY" or "LONG" or "买" or "多" or "做多" or "ONLINE" or "OK" or "PASS" or "正常" or "通过" or "已成交" or "低" or "安全" || u.StartsWith("TOP"))
-            return (light ? new SKColor(0x16, 0xA3, 0x4A) : GainColor, new SKColor(0x22, 0xC5, 0x5E, 0x24));
-        if (depthDir < 0 || u is "SELL" or "SHORT" or "卖" or "空" or "做空" or "FAIL" or "ERROR" or "高" or "熔断" or "告警" or "拒绝")
-            return (light ? new SKColor(0xDC, 0x26, 0x26) : LossColor, new SKColor(0xEF, 0x44, 0x44, 0x24));
-        if (u is "WARN" or "PENDING" or "中" or "观察" or "加密" or "永续")
-            return (light ? new SKColor(0xB4, 0x53, 0x09) : WarnColor, new SKColor(0xEA, 0xB3, 0x08, 0x24));
-        if (u is "美股" or "嘉信" or "LIVE" or "实盘")
-            return (light ? new SKColor(0x00, 0x67, 0xC0) : AccentBlue, new SKColor(0x3B, 0x82, 0xF6, 0x24));
-        return (light ? new SKColor(0x52, 0x52, 0x5B) : new SKColor(0xA1, 0xA1, 0xAA),
+        if (u is "主买" or "上涨" || u.StartsWith("买") && u.Length > 1 && char.IsDigit(u[1]) || u is "BUY" or "LONG" or "买" or "多" or "做多" or "ONLINE" or "一致" or "限额内" or "OK" or "PASS" or "正常" or "通过" or "已成交" or "低" or "安全" || u.StartsWith("TOP"))
+            return (WorkstationTheme.Gain.Ink(light), new SKColor(0x22, 0xC5, 0x5E, 0x24));
+        if (u is "主卖" or "下跌" || u.StartsWith("卖") && u.Length > 1 && char.IsDigit(u[1]) || u is "SELL" or "SHORT" or "卖" or "空" or "做空" or "超限" or "有差异" or "FAIL" or "ERROR" or "高" or "熔断" or "告警" or "拒绝")
+            return (WorkstationTheme.Loss.Ink(light), new SKColor(0xEF, 0x44, 0x44, 0x24));
+        if (u is "偏重" or "关注" or "WARN" or "PENDING" or "中" or "观察" or "加密" or "永续")
+            return (WorkstationTheme.Warn.Ink(light), new SKColor(0xEA, 0xB3, 0x08, 0x24));
+        if (u is "美股" or "嘉信" or "嘉信理财" or "美股模拟" or "LIVE" or "实盘")
+            return (WorkstationTheme.Accent.Ink(light), new SKColor(0x3B, 0x82, 0xF6, 0x24));
+        return (WorkstationTheme.Secondary.Ink(light),
             light ? new SKColor(0x00, 0x00, 0x00, 0x10) : new SKColor(0xFF, 0xFF, 0xFF, 0x12));
     }
 
-    private static SKColor ResolveCellColor(string s, GridColKind kind, int depthDir, SKColor primary, SKColor secondary)
+    private static SKColor ResolveCellColor(string s, GridColKind kind, int direction, SKColor primary, SKColor secondary, bool light)
     {
+        if (kind is not (GridColKind.Pnl or GridColKind.OrderPrice)) return kind == GridColKind.Text ? secondary : primary;
+        if (s is "—" or "--" or "••••••") return secondary;
         if (kind == GridColKind.Pnl)
         {
-            if (depthDir > 0 || s.StartsWith('+')) return GainColor;
-            if (depthDir < 0 || s.StartsWith('-')) return LossColor;
+            if (s.StartsWith('+')) direction = 1;
+            else if (s.StartsWith('-')) direction = -1;
+            else if (TryParseNumeric(s, out double value) && double.IsFinite(value)) direction = Math.Sign(value);
         }
-        if (kind == GridColKind.Numeric && depthDir != 0)
-            return depthDir > 0 ? GainColor : LossColor;
-        return kind == GridColKind.Text ? secondary : primary;
+        if (direction > 0) return WorkstationTheme.Gain.Ink(light);
+        if (direction < 0) return WorkstationTheme.Loss.Ink(light);
+        return primary;
     }
 
-    private static string Ellipsize(string s, SKPaint paint, float maxW)
+    // 盘口每次刷新都要重新排版，缩放、截断和右对齐共用当前字宽。
+    private static string FitCell(string text, SKPaint paint, float cell, ref float pad, float minSize, out float width)
     {
-        if (paint.MeasureText(s) <= maxW) return s;
+        width = paint.MeasureText(text);
+        if (minSize > 0 && width > cell - 2 * pad)
+        {
+            pad = 2;
+            paint.TextSize = Math.Clamp(paint.TextSize * (cell - 2 * pad) / width, minSize, (float)UiScale.Caption);
+            width = paint.MeasureText(text);
+        }
+        return Ellipsize(text, paint, Math.Max(12f, cell - 2 * pad), ref width);
+    }
+
+    private static string Ellipsize(string s, SKPaint paint, float maxW, ref float width)
+    {
+        if (width <= maxW) return s;
         const string ell = "…";
         int lo = 0, hi = s.Length;
         while (lo < hi)
@@ -756,7 +846,9 @@ public sealed class SkiaMarketGrid : Control
             if (paint.MeasureText(s[..mid] + ell) <= maxW) lo = mid;
             else hi = mid - 1;
         }
-        return lo > 0 ? s[..lo] + ell : ell;
+        string result = lo > 0 ? s[..lo] + ell : ell;
+        width = paint.MeasureText(result);
+        return result;
     }
 
     private sealed class GridDrawOp(SkiaMarketGrid owner, Rect bounds) : ICustomDrawOperation

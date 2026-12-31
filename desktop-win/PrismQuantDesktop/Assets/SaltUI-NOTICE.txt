@@ -1,0 +1,9 @@
+SaltUI
+Copyright (C) 2024–2026 Moriafly
+https://github.com/Moriafly/SaltUI/tree/8da6660535bfefcb2443c0382e8607163afe0b7a/ui2/src
+Apache License 2.0
+
+本程序包含 SaltUI 3.1.0 桌面组件。侧栏、分组、列表行、图标、文字使用官方组件绘制。
+窗口布局、按钮输入和键盘导航由原生桌面控件承载。
+勾选与未选中图标由原矢量路径转换，开关图形改用桌面绘图与动效接口。
+行情读数、风险配色、键盘操作与窗口材质按本项目要求调整。

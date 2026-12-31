@@ -261,7 +261,12 @@ def test_footprint_force_fetch_updates_cache_and_disk_hit_eviction(
 
     def _fake_fp(**kw: Any) -> dict[str, Any]:
         calls[0] += 1
-        return {"ok": True, "version": calls[0], "force_fetch": kw.get("force_fetch")}
+        stamp = int(time.time()*1000)
+        return {"ok": True, "version": calls[0], "force_fetch": kw.get("force_fetch"),
+                "source": "binance_fapi_aggTrades", "data_kind": "aggregate_trade", "is_real_ticks": False,
+                "available_ms": stamp, "retrospective_only": True,
+                "footprint_bars": [{"t_start": stamp//1000-1, "t_end": stamp//1000, "end_ms": stamp, "available_ms": stamp}],
+                "symbol": "BTCUSDT", "venue": "binance", "product_type": "perpetual", "observed_ms": stamp}
 
     monkeypatch.setattr(service, "run_footprint_analysis_service", _fake_fp)
 
@@ -359,8 +364,9 @@ def test_data_warehouse_pit_strict_gt_filed_date_multi_event_pk_migration_and_ag
 
     # 4) 验证 footprint_engine._connect_agg 是带锁上下文管理器
     with footprint_engine._connect_agg(legacy_db) as con:
-        cnt = con.execute("SELECT COUNT(*) FROM agg_trades").fetchone()[0]
-        assert cnt == 0
+        assert con.execute("SELECT COUNT(*) FROM footprint_trades_v2").fetchone()[0] == 0
+        if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name='agg_trades'").fetchone():
+            assert con.execute("SELECT COUNT(*) FROM agg_trades").fetchone()[0] == 0
 
 
 # ---------------------------------------------------------------------------

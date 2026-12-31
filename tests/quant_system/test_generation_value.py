@@ -112,3 +112,23 @@ def test_insufficient_training_tail_never_approves():
     result = nv.prepare_incremental_audits({}, np.arange(260), [], "tradfi", "1d")
     assert result["status"] == "insufficient" and not result["by_recipe"]
 
+
+def test_recheck_after_pruning_rejects_redundant_survivors():
+    # 去掉第三个因子后，前两个因子的组合与单独加入任一因子的收益相同。
+    factors = [dict(id=k, weight=1.0) for k in "abc"]
+    means = {"": 0, "a": 0.002, "b": 0.002, "c": -0.001,
+             "ab": 0.002, "ac": 0, "bc": 0, "abc": 0.001}
+
+    def play(fs, blend):
+        return _path(means["".join(f["id"] for f in fs)], blend)
+
+    result = nv.audit_incremental_value(factors, 0.3, play, 252, recipe_count=2)
+    assert result["alpha"] == pytest.approx(0.05 / (2 * 11))
+    assert result["portfolio"]["passed"]
+    for k in "ab":
+        d = result["decisions"][k]
+        assert d["alone"]["passed"] and d["marginal"]["passed"]
+        assert not d["final"]["passed"]
+    assert result["trials"] == 8
+    assert not result["kept"] and result["blend"] == 0.0
+

@@ -13,18 +13,24 @@ from typing import Any, Sequence
 
 from quant_system.io_utils import safe_read_json
 from quant_system.paths import CACHE_DIR, ROOT
+from quant_system.research_os.availability import FILING_DATES, day_start, filing_availability, iso_day, snapshot_available_ts
 
 _ORIG_ROOT = ROOT
 
 
 def _normalize_as_of_date(as_of_date: str | None) -> str | None:
-    """规范化 PIT 截断日期为 YYYY-MM-DD（空值返回 None 表示不截断）。"""
+    """只有未指定截止日期才允许查最新记录。"""
     if as_of_date is None:
         return None
-    s = str(as_of_date).strip()
-    if not s:
-        return None
-    return s[:10]
+    cutoff = iso_day(as_of_date)
+    if cutoff is None:
+        raise ValueError("无效的历史截断日期")
+    return cutoff
+
+
+def _filing_visible(row: dict[str, Any], stop: int) -> bool:
+    times = filing_availability(row)
+    return times is not None and times[0] < stop
 
 
 def _load_sec_8k_cache_flags(
@@ -51,10 +57,7 @@ def _load_sec_8k_cache_flags(
                 for f in filings:
                     if not isinstance(f, dict):
                         continue
-                    f_date = _normalize_as_of_date(
-                        f.get("filing_date") or f.get("filed_at") or f.get("date")
-                    )
-                    if f_date is not None and f_date <= cutoff:
+                    if _filing_visible(f, day_start(cutoff) + 86400):
                         pit_filings.append(f)
                 filings = pit_filings
             out[sym.upper()] = {
@@ -93,32 +96,34 @@ def _load_sec_form4_local_summary(
         except Exception:
             avail_cols = None
 
+        date_fields = (*FILING_DATES, "available_date", "available_ts", "received_ts")
         if avail_cols is not None:
             sym_col = next((c for c in ("symbol", "ticker") if c in avail_cols), None)
             code_col = next((c for c in ("trans_code", "transaction_code") if c in avail_cols), None)
             val_col = next((c for c in ("notional_usd", "dollar_value") if c in avail_cols), None)
-            date_col = next((c for c in ("filing_date", "filed_date", "acceptance_date", "trans_date") if c in avail_cols), None)
+            date_cols = [c for c in date_fields if c in avail_cols]
             if not (sym_col and code_col and val_col):
                 return {}
-            cols_to_read = [sym_col, code_col, val_col]
-            if date_col is not None:
-                cols_to_read.append(date_col)
+            cols_to_read = [sym_col, code_col, val_col, *date_cols]
             df = pd.read_parquet(pq_path, columns=cols_to_read)
         else:
             df = pd.read_parquet(pq_path)
             sym_col = next((c for c in ("symbol", "ticker") if c in df.columns), None)
             code_col = next((c for c in ("trans_code", "transaction_code") if c in df.columns), None)
             val_col = next((c for c in ("notional_usd", "dollar_value") if c in df.columns), None)
-            date_col = next((c for c in ("filing_date", "filed_date", "acceptance_date", "trans_date") if c in df.columns), None)
+            date_cols = [c for c in date_fields if c in df.columns]
             if not (sym_col and code_col and val_col):
                 return {}
 
         df = df.copy()
         df[sym_col] = df[sym_col].astype(str).str.strip().str.upper()
         df = df[df[sym_col].isin(sym_set)]
-        if cutoff is not None and date_col is not None:
-            d_str = df[date_col].astype(str).str.strip().str.slice(0, 10)
-            df = df[d_str.notna() & (d_str != "") & (d_str != "NaT") & (d_str != "None") & (d_str <= cutoff)]
+        if cutoff is not None:
+            # 交易日不能替代申报或公开日。存在多项约束时，取最晚的一项。
+            if not date_cols or df.empty:
+                return {}
+            stop = day_start(cutoff) + 86400
+            df = df[[_filing_visible(row, stop) for row in df[date_cols].to_dict("records")]]
         if df.empty:
             return {}
         df[val_col] = pd.to_numeric(df[val_col], errors="coerce").fillna(0.0)
@@ -153,16 +158,19 @@ def _load_local_opra_gex(
         return {}
     sym = str(symbol or "").strip().upper()
     cutoff = _normalize_as_of_date(as_of_date)
+    stop = day_start(cutoff) + 86400 if cutoff else None
     for day_dir in sorted(snap_root.iterdir(), reverse=True):
         if not day_dir.is_dir():
             continue
-        if cutoff is not None and day_dir.name[:10] > cutoff:
+        if cutoff is not None and (not iso_day(day_dir.name) or day_dir.name > cutoff):
             continue
         sj = day_dir / "summary.json"
         if sj.is_file():
             raw = safe_read_json(sj, default={})
             if isinstance(raw, dict) and isinstance(raw.get(sym), dict):
-                return {**raw[sym], "snapshot_date": day_dir.name}
+                available = snapshot_available_ts(raw[sym])
+                if stop is None or (available is not None and available < stop):
+                    return {**raw[sym], "snapshot_date": day_dir.name}
         pq = day_dir / f"{sym}.parquet"
         if pq.is_file():
             try:
@@ -172,6 +180,13 @@ def _load_local_opra_gex(
 
                 df = pd.read_parquet(pq)
                 if not df.empty:
+                    if stop is not None:
+                        cols = [c for c in ("captured_utc", "as_of_date", "available_date", "available_ts", "received_ts") if c in df.columns]
+                        if "captured_utc" not in cols or any(
+                            (ts := snapshot_available_ts(row)) is None or ts >= stop
+                            for row in df[cols].drop_duplicates().to_dict("records")
+                        ):
+                            continue
                     surf = summarize_surface(df)
                     gex_tail = compute_chain_gex_and_tail(df)
                     return {
@@ -443,7 +458,7 @@ def _load_sec_pit_events(
     sec_8k_cache: dict[str, dict[str, Any]],
     sec_f4_cache: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    """优先查询 DuckDB sec_pit_filings（严格 filed_date <= as_of_date），空库时优雅降级至本地缓存摘要。"""
+    """优先查询当时可用的公告，空库时使用同样受时间约束的本地缓存。"""
     rows: list[dict[str, Any]] = []
     if db_path.is_file():
         try:
@@ -537,11 +552,32 @@ def _load_sec_pit_events(
     }
 
 
+def _verified_close(db_path: Path, cutoff: str | None) -> dict:
+    """风控只取最近已收盘交易日，缺失时不能用更早的摘要或盘后预览代替。"""
+    from datetime import date, datetime, timedelta, timezone
+
+    from quant_system.calendar import session_bounds, to_et
+    from quant_system.research_os.data_warehouse import warehouse_connection
+    from quant_system.research_os.opra_defense import verified_sessions
+
+    if not db_path.is_file():
+        return {}
+    now = datetime.now(timezone.utc)
+    day = to_et(now).date()
+    if cutoff:
+        day = min(day, date.fromisoformat(cutoff))
+    while not (bounds := session_bounds(day)) or bounds[1] > now:
+        day -= timedelta(days=1)
+    with warehouse_connection(db_path) as con:
+        return verified_sessions(con, bounds[1], day).get(day, {})
+
+
 def compute_tradfi_alt_overlay(
     symbols: Sequence[str],
     *,
     options_snapshots_dir: Path | None = None,
     max_gex_symbols: int = 8,
+    verified_only: bool = False,
     as_of_date: str | None = None,
     db_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -567,8 +603,16 @@ def compute_tradfi_alt_overlay(
 
     items: list[dict[str, Any]] = []
     real_opra_cnt = 0
-    for idx, sym in enumerate(clean_syms[: max(1, int(max_gex_symbols))]):
-        gex = _load_local_opra_gex(sym, options_snapshots_dir, as_of_date=cutoff)
+    if verified_only:
+        warehouse = eff_db
+        if options_snapshots_dir is not None and db_path is None:
+            warehouse = Path(options_snapshots_dir).parent / "research_os" / "market_warehouse.duckdb"
+        closing = _verified_close(warehouse, cutoff)
+    for sym in clean_syms[: max(1, int(max_gex_symbols))]:
+        if verified_only:
+            gex = closing.get(sym, {})
+        else:
+            gex = _load_local_opra_gex(sym, options_snapshots_dir, as_of_date=cutoff)
         spot = float(gex.get("spot") or gex.get("underlying_price") or 0.0)
         net_gex_m = float(gex.get("total_net_gex_m") or 0.0)
         flip = float(gex.get("zero_gamma_flip") or spot)
@@ -577,7 +621,8 @@ def compute_tradfi_alt_overlay(
         if "opra" in gex_src.lower() or "schwab" in gex_src.lower():
             real_opra_cnt += 1
         rnd = gex.get("rnd") or {}
-        left_tail = float(rnd.get("crash_prob_10pct") or rnd.get("left_tail_prob") or 0.0)
+        left_tail = float(gex["left_tail_prob"] if verified_only and gex else
+                          rnd.get("crash_prob_10pct") or rnd.get("left_tail_prob") or 0.0)
         flip_dist_pct = ((spot - flip) / max(spot, 1e-6) * 100.0) if spot > 0 else 0.0
         skew_25d = _safe_opt_float(gex.get("skew_25d"))
         term_ratio_30_90 = _safe_opt_float(gex.get("term_ratio_30_90"))
@@ -608,7 +653,7 @@ def compute_tradfi_alt_overlay(
             "term_ratio_30_90": round(term_ratio_30_90, 4) if term_ratio_30_90 is not None else None,
             "put_call_oi_ratio": round(put_call_oi_ratio, 4) if put_call_oi_ratio is not None else None,
             "gex_source": gex_src,
-            "snapshot_date": gex.get("snapshot_date"),
+            "snapshot_date": gex.get("snapshot_date", gex.get("as_of_date")),
             "insider_net_ratio": f4_info.get("insider_net_ratio"),
             "has_material_8k": has_mat_8k,
         })

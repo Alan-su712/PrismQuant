@@ -19,19 +19,20 @@ import math
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from quant_system.io_utils import atomic_write_json, safe_read_json
+from quant_system.io_utils import FileLock, atomic_write_json
 from quant_system.paths import RUNTIME
+from quant_system.runtime_config import RuntimeConfigConflict, parse_strict_json
 from quant_system.research_os.asymmetric_scheduler import (
     AsymmetricFactorScheduler,
     build_plain_language_brief,
 )
-from quant_system.research_os.cross_sectional import _align_universe_panel, run_cross_sectional_momentum_analysis
+from quant_system.research_os.cross_sectional import CS_FACTOR_SPECS, _align_universe_panel, run_cross_sectional_momentum_analysis
 from quant_system.research_os.crypto_pit_universe import (
     build_pit_active_windows,
     load_pit_contract_snapshots,
@@ -45,8 +46,11 @@ from quant_system.research_os.data_warehouse import (
     CRYPTO_RICH_UNIVERSE,
     TRADFI_BROAD_50_UNIVERSE,
     TRADFI_RICH_UNIVERSE,
+    _INTERVAL_SEC,
     audit_panel_data_integrity,
+    check_panel_timing,
     get_warehouse_status,
+    has_synthetic_bars,
     load_rich_bars_many,
 )
 from quant_system.research_os.factor_lab import (
@@ -56,8 +60,10 @@ from quant_system.research_os.factor_lab import (
     list_saved_factor_runs,
     save_factor_run,
 )
-from quant_system.research_os.hmm_regime import REGIME_META, fit_hmm_regimes
-from quant_system.research_os.nested_validation import evaluate_nested_walk_forward, prepare_incremental_audits
+from quant_system.research_os.hmm_regime import REGIME_META, canonicalize_market, fit_hmm_regimes
+from quant_system.research_os.nested_validation import (
+    account_nested_trials, evaluate_nested_walk_forward, prepare_incremental_audits,
+)
 from quant_system.research_os.purged_validation import (
     audit_legacy_champions_fail_closed,
     check_anti_degeneracy,
@@ -108,6 +114,24 @@ _CTA_RECIPES: tuple[dict[str, Any], ...] = (
 )
 
 
+def _review_observed_until(evidence: Any) -> int | None:
+    """审稿可见的所有行情均须有收据。未使用与使用后缺凭证须明确区分。"""
+    if not isinstance(evidence, dict) or set(evidence) != {"primary", "anchor", "blind"}:
+        return None
+    last = 0
+    for name, proof in evidence.items():
+        if name != "primary" and proof == "unused":
+            continue
+        if not isinstance(proof, dict):
+            return None
+        receipt, observed = proof.get("receipts_id"), proof.get("observed_until_ns")
+        if (not isinstance(receipt, str) or len(receipt) != 64 or not all(c in "0123456789abcdef" for c in receipt)
+                or type(observed) is not int or observed <= 0):
+            return None
+        last = max(last, observed)
+    return (last + 999_999_999) // 1_000_000_000
+
+
 def _recipe_allowed_for_market(rcp: Mapping[str, Any], db_market: str) -> bool:
     """按配方元数据 allowed_markets 过滤市场域（未标注则默认双域通用，避免浪费 DSR 试验预算）。"""
     allowed = rcp.get("allowed_markets")
@@ -133,6 +157,49 @@ def _recipe_fingerprint(rcp: dict[str, Any], market: str, interval: str) -> str:
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _last_closed_open(market: str, interval: str, now: int) -> int:
+    """同步门槛按仓库的开柱秒计算。日线要到下一世界时零点才可能完整。"""
+    step = _INTERVAL_SEC[interval]
+    if market == "crypto":
+        return now // step * step - step
+    from quant_system.calendar import ET, session_bounds
+
+    today = datetime.fromtimestamp(now, ET).date()
+    day = today
+    while True:
+        session = session_bounds(day, as_of=today)
+        if session and now >= session[0].timestamp():
+            start, end = (int(t.timestamp()) for t in session)
+            latest = min(end - 1, now - step) // step * step
+            if latest >= start // step * step:
+                return latest
+        day -= timedelta(days=1)
+
+
+def _warehouse_is_stale(datasets, pool: str, market: str, interval: str, minimum: int, now: int) -> bool:
+    """已存足够多的标的，不代表最新一根收盘后收到过终版。"""
+    expected = _last_closed_open(market, interval, now)
+    universe = {
+        "crypto": CRYPTO_RICH_UNIVERSE, "crypto_broad": CRYPTO_BROAD_36_UNIVERSE,
+        "tradfi": TRADFI_RICH_UNIVERSE, "tradfi_50": TRADFI_BROAD_50_UNIVERSE,
+    }[pool]
+    fresh = set()
+    for row in datasets:
+        if row.get("market") != market or row.get("interval") != interval or row.get("symbol") not in universe:
+            continue
+        if row.get("richness_level") not in {"L2_REAL_ORDERFLOW", "L3_FULL_MICROSTRUCTURE"}:
+            continue
+        try:
+            last = row["max_ts"]
+            synced = datetime.fromisoformat(row["synced_utc"])
+            if (type(last) is int and expected <= last <= now and synced.tzinfo is not None
+                    and expected + _INTERVAL_SEC[interval] <= synced.timestamp() <= now):
+                fresh.add(row["symbol"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            continue
+    return len(fresh) < minimum or ("BTCUSDT" if market == "crypto" else "SPY") not in fresh
 
 
 def _infer_bars_per_year(interval: str, market: str) -> float:
@@ -169,6 +236,17 @@ def _compute_return_moments(rets: np.ndarray) -> tuple[float, float]:
     skew = float(np.clip(float(np.mean(z ** 3)), -10.0, 10.0))
     kurt = float(np.clip(float(np.mean(z ** 4)), 1.0, 50.0))
     return skew, kurt
+
+
+def _continuous_crypto_clock(ts: np.ndarray, interval: str, market: str) -> bool:
+    # 传统市场有休市间隔。全天市场不能把全池共同漏掉的一期并入下一期。
+    if canonicalize_market(market) != "crypto":
+        return True
+    step = _INTERVAL_SEC.get(interval.strip().lower())
+    if not step or len(ts) < 2:
+        return False
+    unit = 1000 if ts[0] > 10_000_000_000 else 1
+    return bool(np.all(np.diff(ts) == step * unit))
 
 
 def _extract_cta_return_series(
@@ -278,91 +356,88 @@ def _build_panel_benchmark_returns(
     stride: int = 1,
     lookback: int = 20,
     fee_bps: float = 5.0,
+    aligned: Mapping[str, Any] | None = None,
+    pit_windows: Mapping[str, tuple[int, int | None]] | None = None,
+    evidence_errors: list[str] | None = None,
 ) -> list[np.ndarray]:
-    """基于真实多标的面板构造严格因果的等权基准 + 因果 TSMOM 基准，保证 CPCV 矩阵 M >= 4。"""
-    if target_len <= 1 or not isinstance(panel, Mapping) or not panel:
+    """按区间起点定仓。缺失估值只保留诊断曲线，正式检验须核对证据。"""
+    if target_len <= 1 or not panel:
         return []
-
-    ts_set: set[int] = set()
-    sym_maps: list[dict[int, float]] = []
-    for rows in panel.values():
-        if not rows:
-            continue
-        mp: dict[int, float] = {}
-        for r in rows:
-            if not isinstance(r, Mapping):
-                continue
-            try:
-                t_v = int(r["t"])
-                c_v = float(r["c"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            if math.isfinite(c_v) and c_v > 0.0:
-                mp[t_v] = c_v
-        if len(mp) >= 10:
-            sym_maps.append(mp)
-            ts_set.update(mp.keys())
-
-    if not sym_maps or len(ts_set) < 10:
+    aligned = _align_universe_panel(panel) if aligned is None else aligned
+    if not aligned.get("ok"):
         return []
+    ts = aligned["ts"]
+    prices = aligned["close_ff"]
+    active = aligned["tradable_mask"].copy()
+    if pit_windows:
+        for j, symbol in enumerate(aligned["symbols"]):
+            lo, hi = pit_windows.get(symbol, (0, None))
+            active[:, j] &= ts >= (lo or 0)
+            if hi:
+                active[:, j] &= ts <= hi
 
-    ts_sorted = sorted(ts_set)
-    t_len = len(ts_sorted)
-    n_syms = len(sym_maps)
-    close_mat = np.full((t_len, n_syms), np.nan, dtype=np.float64)
-    obs_mask = np.zeros((t_len, n_syms), dtype=bool)
-    for j, mp in enumerate(sym_maps):
-        last_c = math.nan
-        for i, t_v in enumerate(ts_sorted):
-            if t_v in mp:
-                last_c = mp[t_v]
-                close_mat[i, j] = last_c
-                obs_mask[i, j] = True
-            elif math.isfinite(last_c):
-                close_mat[i, j] = last_c
+    # 逐根曲线从索引 26 记录当根收益。降采样曲线从 26 的净值开始做差分。
+    st = max(1, int(stride))
+    start = len(ts) - 1 - target_len if st == 1 else 26
+    if start < 0 or len(ts) - 1 <= start:
+        return []
+    entry = active[:-1]
+    paired = entry & active[1:]
+    returns = np.zeros_like(prices[1:])
+    returns[paired] = prices[1:][paired] / prices[:-1][paired] - 1.0
+    ew = returns.sum(axis=1) / np.maximum(entry.sum(axis=1), 1)
 
-    ret_mat = np.zeros((t_len, n_syms), dtype=np.float64)
-    valid_ret = np.zeros((t_len, n_syms), dtype=bool)
-    for i in range(1, t_len):
-        ok = obs_mask[i] & np.isfinite(close_mat[i]) & np.isfinite(close_mat[i - 1]) & (close_mat[i - 1] > 1e-12)
-        valid_ret[i] = ok
-        ret_mat[i, ok] = (close_mat[i, ok] / close_mat[i - 1, ok]) - 1.0
-
-    # 1) 等权持有基准（仅在有效收益资产上平均）
-    ew_ret = np.zeros(t_len, dtype=np.float64)
-    for i in range(1, t_len):
-        if np.any(valid_ret[i]):
-            ew_ret[i] = float(np.mean(ret_mat[i, valid_ret[i]]))
-
-    # 2) 严格因果 TSMOM 基准（第 t 期仓位仅使用 <= t-1 动量信号，扣双边摩擦）
     lb = max(4, int(lookback))
-    fee_rate = max(0.0, float(fee_bps)) * 1e-4
-    tsmom_ret = np.zeros(t_len, dtype=np.float64)
-    prev_w = np.zeros(n_syms, dtype=np.float64)
-    for i in range(lb + 1, t_len):
-        c_prev = close_mat[i - 1]
-        c_lag = close_mat[i - 1 - lb]
-        sig_ok = valid_ret[i] & np.isfinite(c_prev) & np.isfinite(c_lag) & (c_lag > 1e-12)
-        w_now = np.zeros(n_syms, dtype=np.float64)
-        n_ok = int(np.sum(sig_ok))
-        if n_ok > 0:
-            mom = (c_prev[sig_ok] / c_lag[sig_ok]) - 1.0
-            w_now[sig_ok] = np.sign(mom) / float(n_ok)
-        turn = float(np.sum(np.abs(w_now - prev_w)))
-        tsmom_ret[i] = float(np.dot(w_now, ret_mat[i])) - turn * fee_rate
-        prev_w = w_now
+    weights = np.zeros_like(returns)
+    if len(entry) > lb:
+        known = entry[lb:] & entry[:-lb]
+        move = prices[lb:-1] - prices[: -1 - lb]
+        weights[lb:] = np.where(known, np.sign(move), 0.0) / np.maximum(known.sum(axis=1, keepdims=True), 1)
+    turnover = np.abs(np.diff(weights, axis=0, prepend=np.zeros_like(weights[:1]))).sum(axis=1)
+    trend = np.sum(weights * returns, axis=1) - turnover * max(0.0, float(fee_bps)) * 1e-4
+    paths = [_aggregate_returns_by_stride(r[start:], st) for r in (ew, trend)]
+    if any(len(r) != target_len for r in paths):
+        return []
+    if evidence_errors is not None:
+        # 对齐时若整根因可观察资产不足被删除，跨越该缺口的收益也没有逐期凭据。
+        timeline = set(ts)
+        if any(ts[start] < bar["t"] < ts[-1] and bar["t"] not in timeline
+               for rows in panel.values() for bar in rows):
+            evidence_errors.append("BENCHMARK_TIMELINE_MISMATCH")
+        if np.any(entry[start:] & ~paired[start:]):
+            evidence_errors.append("BENCHMARK_MISSING_HELD_RETURN")
+        if np.any(~entry[start:].any(axis=1)) or any(not np.isfinite(r).all() for r in paths):
+            evidence_errors.append("BENCHMARK_UNAVAILABLE")
+        if any(np.ptp(r) == 0 for r in paths):
+            evidence_errors.append("BENCHMARK_NO_VARIATION")
+    return paths
 
-    ew_agg = _aggregate_returns_by_stride(ew_ret[1:], stride)
-    tsmom_agg = _aggregate_returns_by_stride(tsmom_ret[1:], stride)
-    benchmarks: list[np.ndarray] = []
-    for arr in (ew_agg, tsmom_agg):
-        if arr.size >= target_len:
-            benchmarks.append(arr[-target_len:])
-        elif arr.size >= max(8, target_len // 2):
-            padded = np.zeros(target_len, dtype=np.float64)
-            padded[-arr.size :] = arr
-            benchmarks.append(padded)
-    return benchmarks
+
+_TRIAL_KEYS = ("generation", "cumulative_trials", "effective_trials")
+
+
+def _trial_scope(key: str, synthetic: bool) -> str:
+    return hashlib.sha256(f"{key}:{synthetic}".encode()).hexdigest()[:16]
+
+
+def _report_scope(row: dict) -> str | None:
+    if not row.get("market") or not row.get("interval"):
+        return None
+    synthetic = (row.get("warehouse") or {}).get("synthetic", row.get("synthetic", False))
+    return _trial_scope(f"{row['market']}:{row['interval']}", bool(synthetic))
+
+
+def _trial_receipt(ledger: dict) -> dict:
+    """同一试验数也可能发生证据撤销。旁证只保存计数和输入、撤销历史的摘要。"""
+    fields = ("last_data_snapshot_ids", "last_validation_ids", "invalidated_inputs", "invalidated_run_ids")
+    if "tested_inputs" in ledger:  # 升级前的旁证只覆盖以上四项
+        fields += ("tested_inputs",)
+    evidence = json.dumps([ledger.get(key) for key in fields], sort_keys=True, separators=(",", ":"))
+    return {**{key: ledger[key] for key in _TRIAL_KEYS},
+            "evidence": hashlib.sha256(evidence.encode()).hexdigest()}
+
+
+_CONFIG_REVISION_KEY = uuid.uuid4().bytes
 
 
 class ResearchCentralDispatcher:
@@ -378,6 +453,7 @@ class ResearchCentralDispatcher:
         proposals_path: Path | None = None,
         runtime_config_path: Path | None = None,
         secrets_path: Path | None = None,
+        kill_switch_path: Path | None = None,
     ) -> None:
         self.base_dir = Path(base_dir) if base_dir is not None else (RUNTIME / "research_os")
         self.base_dir.mkdir(parents=True, exist_ok=True)
@@ -391,10 +467,13 @@ class ResearchCentralDispatcher:
         )
         self.runtime_config_path = runtime_config_path
         self.secrets_path = secrets_path
+        self.runtime_dir = Path(runtime_config_path).resolve().parent if runtime_config_path else self.base_dir.parent
+        self.kill_switch_path = Path(kill_switch_path) if kill_switch_path else self.runtime_dir / "KILL_SWITCH"
 
         self.config_path = self.base_dir / "ai_dispatcher_config.json"
         self.state_path = self.base_dir / "ai_dispatcher_state.json"
         self.evolution_path = self.base_dir / "ai_evolution_ledger.json"
+        self.trial_floor_path = self.base_dir / "ai_evolution_trial_floor.json"
         self.asymmetric_scheduler = AsymmetricFactorScheduler(
             ledger_path=self.base_dir / "asymmetric_evolution_ledger.json"
         )
@@ -404,14 +483,85 @@ class ResearchCentralDispatcher:
         self._daemon_thread: threading.Thread | None = None
         self._worker_thread: threading.Thread | None = None
 
-        self._config: dict[str, Any] = self._load_config()
-        saved_state = safe_read_json(self.state_path, default={})
-        if not isinstance(saved_state, dict):
-            saved_state = {}
-        evo_raw = safe_read_json(self.evolution_path, default={})
-        if not isinstance(evo_raw, dict):
-            evo_raw = {}
-        self._evolution: dict[str, Any] = {
+        self._config, _ = self._display_config()
+        self._running: bool = False
+        self._active_run: dict[str, Any] | None = None
+        self._last_check: dict[str, Any] | None = None
+        self._load_evidence()
+        self._next_auto_ts: float = 0.0
+        self._auto_market_cursor = self._evolution["generation"] % 2
+        # 启动时立即对历史账本执行 Fail-Closed 退化旧冠军重审清理（保留全部原始备份不删历史）
+        self.audit_legacy_champions(persist=self.evolution_path.exists())
+
+    def _check_progress(self, ledger: dict) -> None:
+        old = self._committed_evolution
+        if (any(ledger[k] < old[k] for k in _TRIAL_KEYS)
+                or not set(old["invalidated_run_ids"]).issubset(ledger["invalidated_run_ids"])
+                or not old["last_data_snapshot_ids"].keys() <= ledger["last_data_snapshot_ids"].keys()
+                or any(not records.items() <= ledger["tested_inputs"].get(scope, {}).items()
+                       for scope, records in old["tested_inputs"].items())
+                or any(not set(ids).issubset(ledger["invalidated_inputs"].get(scope, []))
+                       for scope, ids in old["invalidated_inputs"].items())):
+            raise ValueError("进化账本不得回退已记录的试验或撤销历史")
+
+    def _read_storage(self):
+        return tuple(p.read_bytes() if p.exists() else None for p in (
+            self.evolution_path, self.trial_floor_path, self.state_path,
+        ))
+
+    def _load_evidence(self, *, refresh: bool = False) -> None:
+        """同锁读取总账与旁证，完整验收前不得替换当前可信状态。"""
+        with FileLock(self.evolution_path.with_suffix(".lock")):
+            raw, receipt, state = self._read_storage()
+        if refresh:
+            previous = self._loaded_evolution, self._loaded_floor, self._loaded_state
+            if (raw, receipt, state) == previous:
+                return
+            if self._running or any(old is not None and new is None for old, new in zip(previous, (raw, receipt, state))):
+                raise ValueError("执行中账本变化或原有记录丢失")
+        try:
+            saved_state = json.loads(state) if state is not None else {}
+            evo_raw = json.loads(raw) if raw is not None else {}
+            floor = json.loads(receipt) if receipt is not None else {}
+        except ValueError as exc:
+            raise ValueError("进化账本或旁证损坏") from exc
+        if (not isinstance(saved_state, dict)
+                or not isinstance(saved_state.get("history", []), list)
+                or any(not isinstance(row, dict) for row in saved_state.get("history", []))
+                or not isinstance(saved_state.get("latest_report"), (dict, type(None)))):
+            raise ValueError("历史报告损坏，无法核实进化账本")
+        if raw is not None:
+            if (not isinstance(evo_raw, dict)
+                    or any(type(evo_raw.get(k)) is not int or evo_raw[k] < 0 for k in ("generation", "cumulative_trials"))
+                    or type(evo_raw.get("effective_trials", 0)) not in (int, float)
+                    or not 0 <= evo_raw.get("effective_trials", 0) < math.inf):
+                raise ValueError("进化账本计数无效，禁止从零重启")
+        elif saved_state.get("latest_report") or saved_state.get("history"):
+            raise ValueError("已有历史研究但缺失进化账本，禁止从零重启")
+        pending = dict(evo_raw.get("pending_llm_experiments") or {})
+        legacy = evo_raw.get("pending_llm_experiment")
+        if isinstance(legacy, dict) and legacy.get("source_scope") and legacy.get("observed_until"):
+            pending.setdefault(legacy["source_scope"], legacy)
+            legacy = None
+        revoked_runs = evo_raw.get("invalidated_run_ids", [])
+        if (not isinstance(evo_raw.get("invalidated_inputs", {}), dict)
+                or not isinstance(revoked_runs, list) or not all(isinstance(x, str) and x for x in revoked_runs)):
+            raise ValueError("进化账本失效记录损坏")
+        revoked = dict(evo_raw.get("invalidated_inputs", {}))
+        tested = evo_raw.get("tested_inputs", {})
+        if not isinstance(tested, dict) or any(
+            not scope or not isinstance(records, dict)
+            or any(not key or (proof is not None and (not isinstance(proof, str) or not proof))
+                   for key, proof in records.items())
+            for scope, records in tested.items()
+        ):
+            raise ValueError("进化账本已试快照记录损坏")
+        for scope, ids in revoked.items():
+            if isinstance(ids, str):
+                revoked[scope] = [ids]
+            elif not isinstance(ids, list) or not all(isinstance(x, str) and x for x in ids):
+                raise ValueError("进化账本失效记录损坏")
+        evolution: dict[str, Any] = {
             "generation": int(evo_raw.get("generation") or 0),
             "cumulative_trials": int(evo_raw.get("cumulative_trials") or 0),
             "effective_trials": float(evo_raw.get("effective_trials") or evo_raw.get("cumulative_trials") or 0.0),
@@ -420,17 +570,70 @@ class ResearchCentralDispatcher:
             "dethroned_degenerate_incumbent": bool(evo_raw.get("dethroned_degenerate_incumbent", False)),
             "failed_fingerprints": list(evo_raw.get("failed_fingerprints") or [])[-80:],
             "promotions": list(evo_raw.get("promotions") or [])[-20:],
-            "pending_llm_experiment": dict(evo_raw.get("pending_llm_experiment") or {}) or None,
+            "pending_llm_experiment": legacy,  # 无来源的旧记录仅留档
+            "pending_llm_experiments": pending,
+            "quarantined_llm_experiments": dict(evo_raw.get("quarantined_llm_experiments") or {}),
             "llm_experiments_tested": int(evo_raw.get("llm_experiments_tested") or 0),
             "last_data_snapshot_ids": dict(evo_raw.get("last_data_snapshot_ids") or {}),
+            "last_validation_ids": dict(evo_raw.get("last_validation_ids") or {}),
+            "tested_inputs": tested,
+            "invalidated_inputs": revoked,
+            "invalidated_run_ids": revoked_runs,
         }
-        self._running: bool = False
-        self._active_run: dict[str, Any] | None = None
-        self._latest_report: dict[str, Any] | None = saved_state.get("latest_report") if isinstance(saved_state.get("latest_report"), dict) else None
-        self._history: list[dict[str, Any]] = list(saved_state.get("history") or [])[-20:]
-        self._next_auto_ts: float = 0.0
-        # 启动时立即对历史账本执行 Fail-Closed 退化旧冠军重审清理（保留全部原始备份不删历史）
-        self.audit_legacy_champions(persist=self.evolution_path.exists())
+        latest = saved_state.get("latest_report")
+        history = saved_state.get("history", [])[-20:]
+        # 旧摘要没有快照号，只能凭本次报告的同一运行编号补齐关联。
+        if latest and latest.get("run_id") and latest.get("data_snapshot_id"):
+            for row in history:
+                if row.get("run_id") == latest["run_id"]:
+                    row.setdefault("data_snapshot_id", latest["data_snapshot_id"])
+        # 独立保存的报告是已花预算的下界。旧版没有计数字段的摘要不增加试验数。
+        if "trial_floor_version" in evo_raw:
+            if (evo_raw["trial_floor_version"] != 2 or "effective_trials" not in evo_raw
+                    or floor != _trial_receipt(evo_raw)):
+                raise ValueError("进化账本与试验计数或撤销旁证不符")
+        elif receipt is not None and (
+                not isinstance(floor, dict) or set(floor) != set(_TRIAL_KEYS) or raw is None):
+            raise ValueError("进化账本与试验计数记录不完整")
+        for row in [*history, (latest or {}).get("evolution", {}), floor]:
+            for key in _TRIAL_KEYS:
+                if isinstance(row, dict) and key in row:
+                    value = row[key]
+                    if type(value) not in (int, float) or not 0 <= value <= evo_raw.get(key, evolution[key]):
+                        raise ValueError("进化账本计数与历史报告不符，禁止回退试验预算")
+        # 旧账只有最近一次的验证号，须在报告滚出历史窗口前留存所有可定位的旧输入。
+        if "tested_inputs" not in evo_raw:
+            for scope, key in evolution["last_data_snapshot_ids"].items():
+                if key and ":" not in scope:
+                    tested.setdefault(scope, {})[key] = evolution["last_validation_ids"].get(scope)
+            for row in [latest or {}, *history]:
+                scope = _report_scope(row)
+                if scope and row.get("data_snapshot_id"):
+                    key = row["data_snapshot_id"]
+                    proof = None
+                    if (row is latest and (row.get("warehouse") or {}).get("synthetic") is not None
+                            and evolution["last_data_snapshot_ids"].get(f"{row['market']}:{row['interval']}") == key):
+                        proof = evolution["last_validation_ids"].get(scope)
+                    tested.setdefault(scope, {}).setdefault(key, proof)
+            for market, item in evolution["champions"].items():
+                if isinstance(item, dict) and item.get("data_snapshot_id"):
+                    tested.setdefault(_trial_scope(market, False), {}).setdefault(item["data_snapshot_id"], None)
+            for scope, item in pending.items():
+                if isinstance(item, dict) and item.get("source_snapshot_id"):
+                    tested.setdefault(scope, {}).setdefault(item["source_snapshot_id"], None)
+        if refresh:
+            self._check_progress(evolution)
+        self._loaded_evolution, self._loaded_floor, self._loaded_state = raw, receipt, state
+        self._latest_report, self._history = latest, history
+        self._evolution = evolution
+        self._committed_evolution = copy.deepcopy(evolution)
+        self._ledger_blocked = False
+
+    def _refresh_evidence(self) -> None:
+        try:
+            self._load_evidence(refresh=True)
+        except (OSError, ValueError, TypeError, RuntimeError):
+            self._ledger_blocked = True
 
     def audit_legacy_champions(self, *, persist: bool = True) -> dict[str, Any]:
         """对 ai_evolution_ledger.json 中的历史冠军执行 Fail-Closed 审查，退位所有退化旧冠军并完整备份留痕。"""
@@ -463,10 +666,7 @@ class ResearchCentralDispatcher:
                 self._evolution["dethroned_legacy_champions"] = existing_hist[-100:]
                 self._evolution["dethroned_degenerate_incumbent"] = True
                 if persist:
-                    try:
-                        atomic_write_json(self.evolution_path, self._evolution)
-                    except Exception:
-                        pass
+                    self._save_evolution()
             return audit
 
     # ------------------------------------------------------------------
@@ -484,27 +684,83 @@ class ResearchCentralDispatcher:
             "limit": 4500,
             "cycle_minutes": 60,
             "auto_sync_if_stale": True,
-            "use_llm": True,
+            "use_llm": False,
             "auto_propose_if_pass": True,
             "allow_factor_incubation": True,
             "auto_shadow_sync": False,
+            "auto_approve_research": False,
             "cross_asset_hard_gate": True,
         }
 
-    def _load_config(self) -> dict[str, Any]:
+    def _read_config_locked(self, expected_revision: str | None = None) -> tuple[dict[str, Any], str]:
+        """仅兼容未启用任何权限的旧版设置。缺失的授权不得自动补开。"""
         cfg = self._default_config()
-        raw = safe_read_json(self.config_path, default={})
-        if isinstance(raw, dict):
-            for k in cfg:
-                if k in raw:
-                    cfg[k] = raw[k]
-        return cfg
+        try:
+            data = self.config_path.read_bytes()
+        except FileNotFoundError:
+            data = None
+        if data is not None:
+            try:
+                raw = parse_strict_json(data)
+            except (ValueError, RecursionError):
+                raise RuntimeConfigConflict("科研调度配置无法确认") from None
+            if not isinstance(raw, dict):
+                raise RuntimeConfigConflict("科研调度配置无法确认")
+            flags = {k for k, v in cfg.items() if isinstance(v, bool)}
+            legacy = {"market_mode", "interval", "limit", "cycle_minutes", "auto_enabled", "use_llm", "auto_sync_if_stale"}
+            if ({"market_mode", "interval"} <= raw.keys() <= legacy
+                    and ("auto_enabled" in raw or "use_llm" in raw)
+                    and raw["market_mode"] in ("tradfi", "tradfi_50", "crypto", "crypto_broad", "both")
+                    and raw["interval"] in ("5m", "15m", "1h", "4h", "1d")
+                    and ("limit" not in raw or type(raw["limit"]) is int and 500 <= raw["limit"] <= 5000)
+                    and ("cycle_minutes" not in raw or type(raw["cycle_minutes"]) is int and 10 <= raw["cycle_minutes"] <= 1440)
+                    and all(raw[k] is False for k in flags & raw.keys())):
+                cfg.update({k: False for k in flags if k != "cross_asset_hard_gate"})
+            elif any(not isinstance(raw.get(k, False) if k == "auto_approve_research" else raw.get(k), bool) for k in flags):
+                raise RuntimeConfigConflict("科研调度开关缺失或无效")
+            cfg.update({k: raw[k] for k in cfg if k in raw})
+        # 版本不外发路径、配置原文或固定指纹。每次写入添加随机值，撤销再恢复也使旧窗口失效。
+        tag = hashlib.blake2s(key=_CONFIG_REVISION_KEY, digest_size=16)
+        tag.update(str(self.config_path.resolve()).encode())
+        tag.update(data or b"")
+        revision = tag.hexdigest()
+        if expected_revision is not None and revision != expected_revision:
+            raise RuntimeConfigConflict("科研调度配置已变化，请刷新后重试")
+        return cfg, revision
 
-    def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
-        with self._lock:
-            cfg = dict(self._config)
-            if "auto_enabled" in patch:
-                cfg["auto_enabled"] = bool(patch["auto_enabled"])
+    def _current_config(self, expected_revision: str | None = None) -> tuple[dict[str, Any], str]:
+        try:
+            with FileLock(self.config_path.with_suffix(".lock")):
+                return self._read_config_locked(expected_revision)
+        except OSError:
+            raise RuntimeConfigConflict("科研调度配置暂不可用") from None
+
+    def _display_config(self) -> tuple[dict[str, Any], str]:
+        try:
+            return self._current_config()
+        except RuntimeConfigConflict:
+            return self._default_config(), ""
+
+    def _check_start_allowed(self) -> None:
+        try:
+            self.kill_switch_path.stat()
+        except FileNotFoundError:
+            return
+        except OSError:
+            raise RuntimeConfigConflict("无法确认急停状态") from None
+        raise RuntimeConfigConflict("KILL_SWITCH_ACTIVE")
+
+    def update_config(self, patch: dict[str, Any], *, expected_revision: str | None = None) -> dict[str, Any]:
+        with self._lock, FileLock(self.config_path.with_suffix(".lock")):
+            cfg, revision = self._read_config_locked(expected_revision)
+            enabling = False
+            for key, default in self._default_config().items():
+                if key in patch and isinstance(default, bool):
+                    if not isinstance(patch[key], bool):
+                        raise ValueError("科研调度开关必须是布尔值")
+                    if key in ("auto_enabled", "use_llm", "auto_approve_research") and patch[key] and not cfg[key]:
+                        enabling = True
+                    cfg[key] = patch[key]
             if "market_mode" in patch:
                 mm = str(patch["market_mode"] or "tradfi").strip().lower()
                 cfg["market_mode"] = mm if mm in {"tradfi", "tradfi_50", "crypto", "crypto_broad", "both"} else "tradfi"
@@ -533,40 +789,63 @@ class ResearchCentralDispatcher:
                     cfg["cycle_minutes"] = max(10, min(1440, int(patch["cycle_minutes"])))
                 except (TypeError, ValueError):
                     pass
-            if "auto_sync_if_stale" in patch:
-                cfg["auto_sync_if_stale"] = bool(patch["auto_sync_if_stale"])
-            if "use_llm" in patch:
-                cfg["use_llm"] = bool(patch["use_llm"])
-            if "auto_propose_if_pass" in patch:
-                cfg["auto_propose_if_pass"] = bool(patch["auto_propose_if_pass"])
-            if "allow_factor_incubation" in patch:
-                cfg["allow_factor_incubation"] = bool(patch["allow_factor_incubation"])
-            if "auto_shadow_sync" in patch:
-                cfg["auto_shadow_sync"] = bool(patch["auto_shadow_sync"])
-            if "cross_asset_hard_gate" in patch:
-                cfg["cross_asset_hard_gate"] = bool(patch["cross_asset_hard_gate"])
+
+            def confirm_write() -> None:
+                self._read_config_locked(revision)
+                if enabling:
+                    self._check_start_allowed()
+
+            atomic_write_json(self.config_path, {**cfg, "_write_id": uuid.uuid4().hex}, before_replace=confirm_write)
             self._config = cfg
             if cfg["auto_enabled"]:
                 self._next_auto_ts = time.time() + cfg["cycle_minutes"] * 60.0
                 self.start_daemon()
             else:
                 self._next_auto_ts = 0.0
-            atomic_write_json(self.config_path, cfg)
             return dict(cfg)
 
-    def _save_state(self) -> None:
+    def _save_evolution(self, *, commit_guard: Callable[[], None] | None = None) -> None:
+        with self._lock:
+            try:
+                with FileLock(self.evolution_path.with_suffix(".lock")):
+                    current = self.evolution_path.read_bytes() if self.evolution_path.exists() else None
+                    floor = self.trial_floor_path.read_bytes() if self.trial_floor_path.exists() else None
+                    if self._ledger_blocked or current != self._loaded_evolution or floor != self._loaded_floor:
+                        raise RuntimeError("进化账本已变化，请重新读取后再评估")
+                    self._check_progress(self._evolution)
+                    atomic_write_json(self.evolution_path, {**self._evolution, "trial_floor_version": 2},
+                                      before_replace=commit_guard)
+                    atomic_write_json(self.trial_floor_path, _trial_receipt(self._evolution))
+                    self._loaded_evolution = self.evolution_path.read_bytes()
+                    self._loaded_floor = self.trial_floor_path.read_bytes()
+                    self._committed_evolution = copy.deepcopy(self._evolution)
+            except RuntimeConfigConflict:
+                self._evolution = copy.deepcopy(self._committed_evolution)
+                raise
+            except Exception:
+                self._evolution = copy.deepcopy(self._committed_evolution)
+                self._ledger_blocked = True
+                raise
+
+    def _save_state(self, *, commit_guard: Callable[[], None] | None = None) -> None:
         with self._lock:
             payload = {
                 "updated_utc": _utc_now_iso(),
                 "latest_report": copy.deepcopy(self._latest_report),
                 "history": copy.deepcopy(self._history[-20:]),
             }
-            evo_snapshot = copy.deepcopy(self._evolution)
-        try:
-            atomic_write_json(self.state_path, payload)
-            atomic_write_json(self.evolution_path, evo_snapshot)
-        except Exception:
-            pass
+            try:
+                with FileLock(self.evolution_path.with_suffix(".lock")):
+                    if self._ledger_blocked or self._read_storage() != (
+                            self._loaded_evolution, self._loaded_floor, self._loaded_state):
+                        raise RuntimeError("进化账本或报告已变化，拒绝覆盖")
+                    atomic_write_json(self.state_path, payload, before_replace=commit_guard)
+                    self._loaded_state = self.state_path.read_bytes()
+            except RuntimeConfigConflict:
+                raise
+            except Exception:
+                self._ledger_blocked = True
+                raise
 
     # ------------------------------------------------------------------
     # 7×24 守护巡航线程
@@ -585,18 +864,33 @@ class ResearchCentralDispatcher:
 
     def _daemon_loop(self) -> None:
         while not self._stop_evt.is_set():
+            before = self._last_check
             try:
                 with self._lock:
-                    enabled = bool(self._config.get("auto_enabled", False))
-                    cycle_sec = max(600.0, float(self._config.get("cycle_minutes", 60)) * 60.0)
+                    cfg, revision = self._current_config()
+                    enabled = cfg["auto_enabled"]
+                    cycle_sec = max(600.0, float(cfg["cycle_minutes"]) * 60.0)
                     busy = self._running
-                    due = enabled and (not busy) and (self._next_auto_ts <= 0.0 or time.time() >= self._next_auto_ts)
+                    planned = self._next_auto_ts
+                    due = enabled and (not busy) and time.time() >= planned
                 if due:
-                    self.run_cycle_sync(trigger="scheduled_autopilot")
-                    with self._lock:
-                        self._next_auto_ts = time.time() + cycle_sec
-            except Exception:
-                pass
+                    from quant_system.dashboard.autopilot_orchestrator import research_timer_guard
+
+                    guard = research_timer_guard(self.runtime_config_path, self.runtime_dir)
+                    try:
+                        self.run_cycle_sync(trigger="scheduled_autopilot", honor_timer=True,
+                                            expected_revision=revision, commit_guard=guard)
+                    finally:
+                        with self._lock:
+                            if self._next_auto_ts == planned and not self._running:
+                                self._next_auto_ts = time.time() + cycle_sec
+            except Exception as exc:
+                with self._lock:
+                    if not self._running and self._last_check is before:
+                        self._last_check = {
+                            "finished_utc": _utc_now_iso(), "trigger": "scheduled_autopilot",
+                            "status": "blocked" if isinstance(exc, RuntimeConfigConflict) else "failed",
+                        }
             self._stop_evt.wait(10.0)
 
     # ------------------------------------------------------------------
@@ -607,23 +901,75 @@ class ResearchCentralDispatcher:
         try:
             from quant_system.research_os.edfs import create_default_edfs_scheduler
 
-            edfs_status = create_default_edfs_scheduler().get_status()
+            from quant_system.dashboard.autopilot_orchestrator import peek_existing_orchestrator
+
+            owner = peek_existing_orchestrator(self.runtime_config_path)
+            queue = getattr(owner, "edfs_scheduler", None)
+            edfs_status = (queue if queue is not None else create_default_edfs_scheduler()).get_status()
         except Exception:
             edfs_status = {}
         with self._lock:
-            cfg = dict(self._config)
+            self._refresh_evidence()
+            cfg, revision = self._display_config()
             active = dict(self._active_run) if self._active_run else None
             latest = dict(self._latest_report) if self._latest_report else None
             hist = list(self._history[-12:])
+            # 版本收据仅用于本地复核，不随状态接口或候选配方外发。
+            evolution = dict(self._evolution)
+            evolution.pop("tested_inputs", None)
+            evolution.pop("quarantined_llm_experiments", None)
+            evolution["pending_llm_experiments"] = {
+                key: {k: v for k, v in item.items() if k not in ("source_evidence", "source_snapshot_id")}
+                for key, item in evolution["pending_llm_experiments"].items() if isinstance(item, dict)
+            }
+            # 保留原报告用于审计，当前状态不得把失效证据继续显示为通过。
+            invalid = self._evolution["invalidated_inputs"]
+            invalid_runs = set(self._evolution["invalidated_run_ids"])
+
+            def revoked(row: dict) -> bool:
+                if self._ledger_blocked or row.get("run_id") in invalid_runs:
+                    return True
+                scope = _report_scope(row)
+                snapshot = row.get("data_snapshot_id")
+                if scope:
+                    return snapshot in invalid.get(scope, [])
+                return any(snapshot in ids for ids in invalid.values())
+
+            if self._ledger_blocked:
+                evolution.update(champions={}, pending_llm_experiments={})
+            if latest and revoked(latest):
+                if latest.get("run_id"):
+                    invalid_runs.add(latest["run_id"])
+                latest = copy.deepcopy(latest)
+                latest["requires_revalidation"] = True
+                latest.setdefault("evolution", {}).update(
+                    promoted=False, champion=None, promotion_tier="REVALIDATION_REQUIRED",
+                    verdict_cn="验证凭证已变更，旧结果仅供审计",
+                )
+                opt = latest.setdefault("cta_optimization", {})
+                opt["passed_oos_gate"] = False
+                opt.setdefault("scientific_validation_gates", {}).update(
+                    all_passed=False, bar_availability={"verified": False},
+                )
+            elif latest and (latest.get("evolution") or {}).get("champion"):
+                champion = latest["evolution"]["champion"]
+                key = f"{latest.get('market')}:{latest.get('interval')}"
+                if champion.get("data_snapshot_id") in invalid.get(_trial_scope(key, False), []):
+                    latest["evolution"] = dict(latest["evolution"], champion=None)
+            hist = [dict(row, passed_oos_gate=False, requires_revalidation=True)
+                    if revoked(row) else row for row in hist]
             next_in_sec = max(0, int(self._next_auto_ts - time.time())) if (cfg.get("auto_enabled") and self._next_auto_ts > 0) else None
             return {
-                "ok": True,
+                "ok": not self._ledger_blocked and bool(revision),
                 "running": self._running,
                 "config": cfg,
+                "config_valid": bool(revision),
+                "config_revision": revision,
                 "next_auto_in_sec": next_in_sec,
+                "last_check": dict(self._last_check) if self._last_check else None,
                 "active_run": active,
                 "latest_report": latest,
-                "evolution": dict(self._evolution),
+                "evolution": evolution,
                 "asymmetric": self.asymmetric_scheduler.get_snapshot(),
                 "edfs": edfs_status,
                 "history": list(reversed(hist)),
@@ -645,7 +991,7 @@ class ResearchCentralDispatcher:
         interval_override: str | None,
         trigger: str,
     ) -> tuple[str, str, str]:
-        """解析本轮域级战场与周期（both 模式偶数代走美股宽池×日频，奇数代走加密宽池×小时频）。
+        """定时任务按轮次切换市场，手动调用沿用原代数顺序。
 
         返回: (primary_market, db_market, resolved_interval)
         """
@@ -653,7 +999,8 @@ class ResearchCentralDispatcher:
         explicit_iv = str(interval_override).strip().lower() if interval_override else ""
         has_explicit_iv = explicit_iv in valid_ivs
         with self._lock:
-            gen_cursor = int(self._evolution.get("generation", 0))
+            auto = trigger in {"scheduled_autopilot", "autopilot_center"}
+            gen_cursor = self._auto_market_cursor if auto else self._evolution["generation"]
             cfg = dict(self._config)
 
         if market_mode == "both":
@@ -669,7 +1016,7 @@ class ResearchCentralDispatcher:
                 domain_iv = tiv if tiv in valid_ivs else "1d"
             resolved_iv = (
                 explicit_iv
-                if (has_explicit_iv and str(trigger) != "scheduled_autopilot")
+                if has_explicit_iv and not auto
                 else domain_iv
             )
         else:
@@ -687,6 +1034,27 @@ class ResearchCentralDispatcher:
         db_market = "crypto" if primary_market in {"crypto", "crypto_broad"} else "tradfi"
         return primary_market, db_market, resolved_iv
 
+    def _authorize_run(
+        self, use_llm: bool | None, force_sync: bool, expected_revision: str | None,
+        commit_guard: Callable[[], None] | None = None,
+    ) -> tuple[bool, Callable[[], None]]:
+        if not isinstance(force_sync, bool) or (use_llm is not None and not isinstance(use_llm, bool)):
+            raise ValueError("同步和模型开关必须是布尔值")
+        cfg, revision = self._current_config(expected_revision)
+        self._check_start_allowed()
+        if use_llm and not cfg["use_llm"]:
+            raise RuntimeConfigConflict("模型调用未获授权")
+        self._config = cfg
+
+        def guard() -> None:
+            # 不在配置锁内等待外部核验，返回后再复查用户是否已经撤销。
+            if commit_guard is not None:
+                commit_guard()
+            self._current_config(revision)
+            self._check_start_allowed()
+
+        return cfg["use_llm"] if use_llm is None else use_llm, guard
+
     def run_now_async(
         self,
         *,
@@ -695,12 +1063,17 @@ class ResearchCentralDispatcher:
         force_sync: bool = False,
         use_llm: bool | None = None,
         trigger: str = "manual_one_click",
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
+        if expected_revision is not None and use_llm is None:
+            raise ValueError("条件启动必须显式指定模型开关")
         already_run_id: str | None = None
         with self._lock:
+            enabled, guard = self._authorize_run(use_llm, force_sync, expected_revision)
             if self._running and self._active_run is not None:
                 already_run_id = str(self._active_run["run_id"])
             else:
+                self._refresh_evidence()
                 run_id = f"ros-auto-{uuid.uuid4().hex[:8]}"
                 mkt_mode = market or str(self._config.get("market_mode", "tradfi"))
                 _pm, _dbm, resolved_iv = self._resolve_domain_profile(
@@ -724,30 +1097,23 @@ class ResearchCentralDispatcher:
             }
 
         def _worker() -> None:
-            err_msg = ""
+            result = None
+            error = None
             try:
-                self._execute_cycle_internal(
+                guard()
+                result = self._execute_cycle_internal(
+                    commit_guard=guard,
                     run_id=run_id,
                     market_mode=mkt_mode,
                     interval=interval,
                     force_sync=force_sync,
-                    use_llm=bool(self._config.get("use_llm", True)) if use_llm is None else bool(use_llm),
+                    use_llm=enabled,
                     trigger=trigger,
                 )
             except Exception as exc:
-                err_msg = f"{type(exc).__name__}: {exc}"
+                error = exc
             finally:
-                with self._lock:
-                    if self._active_run and not self._active_run.get("finished_utc"):
-                        self._active_run["finished_utc"] = _utc_now_iso()
-                        self._active_run["status"] = "failed"
-                        if err_msg:
-                            self._active_run["error"] = err_msg
-                        for st in self._active_run.get("stages") or []:
-                            if st.get("status") == "running":
-                                st["status"] = "failed"
-                                st["summary_cn"] = f"执行失败：{err_msg or 'unknown_error'}"
-                    self._running = False
+                self._finish_check(result, error)
 
         t = threading.Thread(target=_worker, name=f"pq-ros-run-{run_id}", daemon=True)
         self._worker_thread = t
@@ -762,10 +1128,18 @@ class ResearchCentralDispatcher:
         force_sync: bool = False,
         use_llm: bool | None = None,
         trigger: str = "sync_call",
+        honor_timer: bool = False,
+        commit_guard: Callable[[], None] | None = None,
+        expected_revision: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             if self._running and self._active_run is not None:
                 return {"ok": False, "error": "LLM大模型中央调度台正在执行中，请稍候完成当前轮次"}
+            enabled, guard = self._authorize_run(use_llm, force_sync, expected_revision, commit_guard)
+            planned = self._next_auto_ts
+            if honor_timer and (not self._config["auto_enabled"] or time.time() < planned):
+                return {"ok": True, "idle": True, "not_due": True}
+            self._refresh_evidence()
             run_id = f"ros-auto-{uuid.uuid4().hex[:8]}"
             mkt_mode = market or str(self._config.get("market_mode", "tradfi"))
             _pm, _dbm, resolved_iv = self._resolve_domain_profile(
@@ -775,31 +1149,55 @@ class ResearchCentralDispatcher:
             )
             self._running = True
             self._active_run = self._init_run_skeleton(run_id=run_id, market=mkt_mode, interval=resolved_iv, trigger=trigger)
-        err_msg = ""
+        result = None
+        error = None
         try:
-            return self._execute_cycle_internal(
+            guard()
+            result = self._execute_cycle_internal(
+                commit_guard=guard if enabled or expected_revision is not None or commit_guard is not None else None,
                 run_id=run_id,
                 market_mode=mkt_mode,
                 interval=interval,
                 force_sync=force_sync,
-                use_llm=bool(self._config.get("use_llm", True)) if use_llm is None else bool(use_llm),
+                use_llm=enabled,
                 trigger=trigger,
             )
+            return result
         except Exception as exc:
-            err_msg = f"{type(exc).__name__}: {exc}"
+            error = exc
             raise
         finally:
             with self._lock:
-                if self._active_run and not self._active_run.get("finished_utc"):
-                    self._active_run["finished_utc"] = _utc_now_iso()
-                    self._active_run["status"] = "failed"
-                    if err_msg:
-                        self._active_run["error"] = err_msg
-                    for st in self._active_run.get("stages") or []:
-                        if st.get("status") == "running":
-                            st["status"] = "failed"
-                            st["summary_cn"] = f"执行失败：{err_msg or 'unknown_error'}"
-                self._running = False
+                if honor_timer and self._next_auto_ts == planned:
+                    self._next_auto_ts = time.time() + self._config["cycle_minutes"] * 60.0
+                self._finish_check(result, error)
+
+    def _finish_check(self, result: dict | None, error: Exception | None) -> None:
+        """只记本进程的检查进度。跳过、拦截或失败不得冒充一次完整研究。"""
+        with self._lock:
+            self._running = False
+            active = self._active_run or {}
+            result = result or {}
+            finished = _utc_now_iso()
+            if error is not None or not result.get("ok"):
+                status = "blocked" if isinstance(error, RuntimeConfigConflict) else "failed"
+                active.update(status="failed", finished_utc=finished)
+                for stage in active.get("stages", []):
+                    if stage["status"] == "running":
+                        stage.update(status="failed", summary_cn="执行受阻" if status == "blocked" else "执行失败")
+            elif result.get("requires_revalidation"):
+                status = "revalidation"
+            elif result.get("stale"):
+                status = "stale"
+            elif result.get("idle"):
+                status = "unchanged"
+            else:
+                status = "completed"
+            self._last_check = {
+                "status": status, "finished_utc": finished, "trigger": active.get("trigger"),
+                "market": result.get("market") or active.get("market_mode"),
+                "interval": result.get("interval") or active.get("interval"),
+            }
 
     def _init_run_skeleton(self, *, run_id: str, market: str, interval: str, trigger: str) -> dict[str, Any]:
         return {
@@ -836,18 +1234,11 @@ class ResearchCentralDispatcher:
         snap_desc = {
             "market": db_market,
             "interval": interval,
-            "symbols": [
-                (
-                    sym,
-                    len(rows),
-                    int(rows[0].get("t") or 0) if rows else 0,
-                    int(rows[-1].get("t") or 0) if rows else 0,
-                )
-                for sym, rows in sorted(panel.items())
-            ],
+            # 中间行情、复权或成交量修订都会改变试验输入。
+            "symbols": panel,
         }
         return hashlib.sha256(
-            json.dumps(snap_desc, sort_keys=True, ensure_ascii=False).encode("utf-8")
+            json.dumps(snap_desc, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         ).hexdigest()[:16]
 
     @staticmethod
@@ -874,88 +1265,79 @@ class ResearchCentralDispatcher:
         force_sync: bool,
         auto_sync: bool,
         stage_warnings: list[dict[str, str]],
+        scheduled: bool = False,
+        check_active: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Stage 1: 富数据仓自检、按需补仓、快照指纹与数据完整性体检。"""
         s1_t0 = time.time()
         self._set_stage("warehouse", "running", f"巡检 {primary_market.upper()} DuckDB 富数据仓…")
         synced_flag = False
-        wh_status = get_warehouse_status(market=db_market, interval=interval, db_path=self.warehouse_path)
-        ds_list = wh_status.get("datasets") or []
-        l2_plus_cnt = sum(
-            1 for d in ds_list if str(d.get("richness_level") or "") in {"L2_REAL_ORDERFLOW", "L3_FULL_MICROSTRUCTURE"}
-        )
-        min_needed = 20 if primary_market == "tradfi_50" else (16 if primary_market == "crypto_broad" else 4)
-        need_sync = force_sync or (auto_sync and l2_plus_cnt < min_needed)
+        def minimum(pool: str) -> int:
+            return {"tradfi_50": 20, "crypto_broad": 16}.get(pool, 4)
 
-        if need_sync:
+        pools = [(primary_market, db_market, interval)]
+        if market_mode == "both":
+            other = "tradfi" if db_market == "crypto" else "crypto"
+            pools.append((self._config[f"{other}_market_pool"], other, self._config[f"{other}_interval"]))
+        for pool, market, iv in pools:
+            if not force_sync:
+                if not auto_sync:
+                    continue
+                status = get_warehouse_status(market=market, interval=iv, db_path=self.warehouse_path)
+                if not _warehouse_is_stale(status.get("datasets") or [], pool, market, iv, minimum(pool), int(time.time())):
+                    continue
+            if check_active:
+                check_active()
             try:
-                sync_res = run_warehouse_sync_service(
-                    market=primary_market,
-                    interval=interval,
-                    target_bars=max(3000, limit),
-                    include_derivatives=True,
-                    warehouse_path=self.warehouse_path,
+                res = run_warehouse_sync_service(
+                    market=pool, interval=iv, target_bars=max(3000, limit),
+                    include_derivatives=True, warehouse_path=self.warehouse_path,
                 )
-                synced_flag = bool(sync_res.get("ok"))
-                if market_mode == "both":
-                    opp_pool = (
-                        str(self._config.get("crypto_market_pool") or "crypto_broad")
-                        if db_market == "tradfi"
-                        else str(self._config.get("tradfi_market_pool") or "tradfi_50")
-                    )
-                    opp_iv = (
-                        str(self._config.get("crypto_interval") or "1h")
-                        if db_market == "tradfi"
-                        else str(self._config.get("tradfi_interval") or "1d")
-                    )
-                    run_warehouse_sync_service(
-                        market=opp_pool,
-                        interval=opp_iv,
-                        target_bars=max(3000, limit),
-                        include_derivatives=True,
-                        warehouse_path=self.warehouse_path,
-                    )
+                if pool == primary_market:
+                    synced_flag = bool(res.get("ok"))
+            except RuntimeConfigConflict:
+                raise
             except Exception as exc:  # noqa: BLE001
-                synced_flag = False
                 self._record_stage_warning(stage_warnings, "warehouse_sync", exc)
+            if check_active:
+                check_active()
+
+        # 一次定时研究只使用这个时点之前收到的终版。入库日志仅决定要不要补行情。
+        if scheduled and auto_sync and synced_flag:
+            # 写库收据向上取整到秒，等它确实可见，不能把查询时间推到未来。
+            now = time.time()
+            self._stop_evt.wait(math.ceil(now) - now)
+            if check_active:
+                check_active()
+        cutoff = int(time.time()) if scheduled else None
+        expected = _last_closed_open(db_market, interval, cutoff) if cutoff is not None else None
+
+        def load_pool(pool: str):
+            rows, meta = resolve_universe_panel(
+                market=pool, interval=interval, limit=limit, warehouse_path=self.warehouse_path,
+                allow_synthetic_fallback=cutoff is None and pool == db_market,
+                **({"as_of_ts": cutoff} if cutoff is not None else {}),
+            )
+            if cutoff is not None:
+                rows = {
+                    symbol: bars for symbol, bars in rows.items()
+                    if bars and bars[-1]["t"] == expected and not has_synthetic_bars(bars)
+                }
+            return rows, meta
 
         effective_primary_market = primary_market
-        pool_fallback = False
-        if primary_market in {"tradfi_50", "crypto_broad"}:
-            broad_panel, broad_meta = resolve_universe_panel(
-                market=primary_market,
-                interval=interval,
-                limit=limit,
-                warehouse_path=self.warehouse_path,
-                allow_synthetic_fallback=False,
+        panel, panel_meta = load_pool(primary_market)
+        fallback_threshold = minimum(primary_market) if market_mode == "both" else 4
+        pool_fallback = primary_market != db_market and len(panel) < fallback_threshold
+        if pool_fallback:
+            effective_primary_market = db_market
+            self._record_stage_warning(
+                stage_warnings, "warehouse_pool_fallback",
+                f"{primary_market} ({interval}) 可用标的仅 {len(panel)} 只，回退至 {db_market} 核心池",
             )
-            # 区分 both 自动解耦路由（按宽池门槛 20/16 不足即回退核心池）与显式指定宽池（仓内 >=4 有效标的即保留显式池标识）
-            fallback_threshold = min_needed if market_mode == "both" else 4
-            if len(broad_panel) >= fallback_threshold:
-                panel, panel_meta = broad_panel, broad_meta
-            else:
-                fallback_market = "tradfi" if primary_market == "tradfi_50" else "crypto"
-                effective_primary_market = fallback_market
-                pool_fallback = True
-                self._record_stage_warning(
-                    stage_warnings,
-                    "warehouse_pool_fallback",
-                    f"{primary_market} ({interval}) 仓内可用标的仅 {len(broad_panel)} 只（低于最低门槛 {fallback_threshold} 只），已安全回退至 {fallback_market} 核心池",
-                )
-                panel, panel_meta = resolve_universe_panel(
-                    market=effective_primary_market,
-                    interval=interval,
-                    limit=limit,
-                    warehouse_path=self.warehouse_path,
-                )
-        else:
-            panel, panel_meta = resolve_universe_panel(
-                market=effective_primary_market,
-                interval=interval,
-                limit=limit,
-                warehouse_path=self.warehouse_path,
-            )
-        data_snapshot_id = self._build_panel_snapshot_id(db_market, interval, panel)
+            panel, panel_meta = load_pool(db_market)
+        if cutoff is not None and (len(panel) < 4 or not panel.get(anchor_sym) or panel_meta.get("is_synthetic_fallback")):
+            return {"stale": True}
         rich_info = panel_meta.get("richness") or {}
         anchor_bars, anchor_meta = resolve_research_candles(
             market=effective_primary_market,
@@ -965,8 +1347,13 @@ class ResearchCentralDispatcher:
             candles_override=panel.get(anchor_sym),
             warehouse_path=self.warehouse_path,
         )
+        # 独立补取的基准也参与训练和切分。仅补充指纹输入，不改变候选池。
+        snapshot_panel = panel
+        if anchor_bars != panel.get(anchor_sym):
+            snapshot_panel = {**panel, f"@anchor:{anchor_sym}": anchor_bars}
+        data_snapshot_id = self._build_panel_snapshot_id(db_market, interval, snapshot_panel)
         s1_ms = int((time.time() - s1_t0) * 1000)
-        synthetic_data = bool(panel_meta.get("is_synthetic_fallback"))
+        synthetic_data = bool(panel_meta.get("is_synthetic_fallback") or anchor_meta.get("is_synthetic_fallback"))
         integrity_audit = audit_panel_data_integrity(
             panel,
             market=db_market,
@@ -975,6 +1362,7 @@ class ResearchCentralDispatcher:
         )
         return {
             "synced_flag": synced_flag,
+            "as_of_ts": cutoff,
             "effective_primary_market": effective_primary_market,
             "pool_fallback": pool_fallback,
             "panel": panel,
@@ -988,9 +1376,28 @@ class ResearchCentralDispatcher:
             "integrity_audit": integrity_audit,
         }
 
+    def _load_blind_panel(self, panel, market: str, interval: str, limit: int, *, as_of_ts: int | None = None):
+        """按固定顺序冻结盲测输入，直到配方冻结后才计算盲测表现。"""
+        universe = TRADFI_BROAD_50_UNIVERSE if market == "tradfi" else CRYPTO_BROAD_36_UNIVERSE
+        used = {str(s).upper() for s in panel}
+        extra = [s for s in universe if s.upper() not in used]
+        opposite = "crypto" if market == "tradfi" else "tradfi"
+        other = CRYPTO_RICH_UNIVERSE if opposite == "crypto" else TRADFI_RICH_UNIVERSE
+        for venue, symbols, minimum in ((market, extra, 6 if market == "tradfi" else 4), (opposite, other, 3)):
+            if not symbols:
+                continue
+            loaded = load_rich_bars_many(venue, list(symbols), interval=interval, limit=limit,
+                                         db_path=self.warehouse_path, as_of_ts=as_of_ts)
+            eligible = {s: rows for s, rows in loaded.items() if len(rows) >= 160
+                        and (as_of_ts is None or not has_synthetic_bars(rows))}
+            if len(eligible) >= minimum:
+                return venue, eligible
+        return None
+
     def _execute_cycle_internal(
         self,
         *,
+        commit_guard: Callable[[], None] | None = None,
         run_id: str,
         market_mode: str,
         interval: str | None,
@@ -999,17 +1406,28 @@ class ResearchCentralDispatcher:
         trigger: str,
     ) -> dict[str, Any]:
         t_start = time.time()
+        def check_active() -> None:
+            # 每个新阶段启动前核对撤回。已发生的试验仍通过原回调足额结算。
+            if commit_guard is not None:
+                commit_guard()
+
+        if self._ledger_blocked:
+            raise RuntimeError("进化账本未确认，请核对后重新加载调度器")
         stage_warnings: list[dict[str, str]] = []
         limit = int(self._config.get("limit", 1500))
         auto_sync = bool(self._config.get("auto_sync_if_stale", True))
         auto_propose = bool(self._config.get("auto_propose_if_pass", True))
 
-        # 若选择 both，按进化代数在美股域（默认 tradfi_50×1d）与加密域（默认 crypto_broad×1h）解耦交替深度进化
+        # 两个市场各自保留数据周期。
         requested_primary_market, db_market, resolved_interval = self._resolve_domain_profile(
             market_mode=market_mode,
             interval_override=interval,
             trigger=trigger,
         )
+        automatic = trigger in {"scheduled_autopilot", "autopilot_center"}
+        if market_mode == "both" and automatic:
+            # 空转与失败不增加试验代数，但下个周期仍要检查另一个市场。
+            self._auto_market_cursor = 1 - self._auto_market_cursor
         interval = resolved_interval
         primary_market = requested_primary_market
         anchor_sym = "BTCUSDT" if db_market == "crypto" else "SPY"
@@ -1027,7 +1445,25 @@ class ResearchCentralDispatcher:
             force_sync=force_sync,
             auto_sync=auto_sync,
             stage_warnings=stage_warnings,
+            # 关闭自动研究与补齐后的显式离线回放保留诊断口径，不能据此认定可交易。
+            scheduled=automatic and (self._config["auto_enabled"] or auto_sync or trigger == "autopilot_center"),
+            check_active=check_active,
         )
+        check_active()
+        if s1.get("stale"):
+            self._set_stage("warehouse", "skipped", "最新收盘行情尚未收齐，本轮未试验")
+            with self._lock:
+                if self._active_run:
+                    self._active_run.update(finished_utc=_utc_now_iso(), elapsed_sec=round(time.time() - t_start, 2))
+                    for stage in self._active_run["stages"]:
+                        if stage["status"] == "pending":
+                            stage.update(status="skipped", summary_cn="等待新行情")
+            return {
+                "ok": True, "idle": True, "stale": True, "run_id": run_id, "trigger": trigger,
+                "market": primary_market, "interval": interval,
+                "evolution": {"promoted": False, "live_execution_enabled": False},
+            }
+        cutoff = {"as_of_ts": s1["as_of_ts"]} if s1.get("as_of_ts") is not None else {}
         primary_market = str(s1.get("effective_primary_market") or primary_market)
         pool_fallback = bool(s1.get("pool_fallback", False))
         resolved_domain_profile = {
@@ -1054,15 +1490,131 @@ class ResearchCentralDispatcher:
             + (" · 合成演示数据（不参与冠军晋级）" if synthetic_data else ""),
             s1_ms,
         )
+        evo_key = f"{primary_market}:{interval}"
+        scope = _trial_scope(evo_key, synthetic_data)
+        timing_inputs = {"primary": (db_market, panel)}
+        if anchor_bars != panel.get(anchor_sym):
+            timing_inputs["anchor"] = (db_market, {anchor_sym: anchor_bars})
+        timing: dict[str, Any] = {}
+        try:
+            blind = self._load_blind_panel(panel, db_market, interval, limit, **cutoff)
+            if blind:
+                timing_inputs["blind"] = blind
+        except Exception as exc:
+            timing["blind"] = {"verified": False, "error": type(exc).__name__}
+        # 仅核对版本和收据，不传递盲测行情、统计或结果给发现和选参。
+        receipts = {}
+        review_evidence: dict[str, Any] = {"anchor": "unused", "blind": "unused"}
+        for name, (venue, used) in timing_inputs.items():
+            try:
+                proof = check_panel_timing(used, venue, interval, db_path=self.warehouse_path,
+                                           include_receipts=True, **cutoff)
+                receipts[name] = proof.pop("receipts_id", None)
+                review_evidence[name] = {
+                    "receipts_id": receipts[name], "observed_until_ns": proof.pop("observed_until_ns", None),
+                }
+                timing[name] = proof
+            except Exception as exc:
+                timing[name] = {"verified": False, "error": type(exc).__name__}
+        review_until = _review_observed_until(review_evidence)
+        timing_verified = (not synthetic_data and review_until is not None
+                           and all(v.get("verified") is True for v in timing.values()))
+        availability = {**timing, "verified": timing_verified}
+        validation_id = hashlib.sha256(json.dumps(
+            [availability, receipts, timing_inputs.get("blind")], sort_keys=True, separators=(",", ":")
+        ).encode()).hexdigest()
+        # 输入没变时，在模型提案和任何选参之前退出。仅保留上次完整研究报告。
+        with self._lock:
+            snapshots = self._evolution["last_data_snapshot_ids"]
+            last = self._latest_report or {}
+            if (scope not in snapshots and snapshots.get(evo_key) == data_snapshot_id
+                    and last.get("market") == primary_market and last.get("interval") == interval
+                    and last.get("data_snapshot_id") == data_snapshot_id
+                    and (last.get("warehouse") or {}).get("synthetic") is synthetic_data):
+                snapshots[scope] = data_snapshot_id
+            same = bool(data_snapshot_id and snapshots.get(scope) == data_snapshot_id)
+            # 只记最近一次会在 A→B→A 时重抽。旧快照缺验证号时只能复核。
+            tested = self._evolution["tested_inputs"].setdefault(scope, {})
+            if snapshots.get(scope):
+                tested.setdefault(snapshots[scope], self._evolution["last_validation_ids"].get(scope))
+            known = data_snapshot_id in tested
+            invalid = self._evolution["invalidated_inputs"].get(scope, [])
+            if known and data_snapshot_id not in invalid and tested[data_snapshot_id] != validation_id:
+                invalid.append(data_snapshot_id)
+                self._evolution["invalidated_inputs"][scope] = invalid
+                # 旧摘要只有运行编号，须在另一市场覆盖最新报告之前记下关联。
+                if (last.get("data_snapshot_id") == data_snapshot_id and last.get("run_id")
+                        and _report_scope(last) in (scope, None)):
+                    self._evolution["invalidated_run_ids"].append(last["run_id"])
+                pending = self._evolution["pending_llm_experiments"]
+                item = pending.get(scope)
+                source = item.get("source_snapshot_id") if isinstance(item, dict) else None
+                if scope in pending and (not isinstance(source, str) or source in invalid or not tested.get(source)):
+                    self._evolution["quarantined_llm_experiments"][scope] = pending.pop(scope)
+                previous = self._evolution["champions"].get(evo_key)
+                if previous and not synthetic_data and previous.get("data_snapshot_id") in (None, data_snapshot_id):
+                    self._evolution["champions"].pop(evo_key)
+                    self._evolution["dethroned_legacy_champions"].append({
+                        "key": evo_key, "original_record": previous, "reason": "VALIDATION_INPUT_CHANGED",
+                    })
+                self._save_evolution()
+            # 旧因子账本原样留档。隔离受影响市场的记忆，累计检验次数仍以全局账本为准。
+            memory_scope = hashlib.sha256(f"timed:{scope}:{invalid[-1] if invalid else ''}".encode()).hexdigest()[:16]
+            ledger = self.base_dir / f"asymmetric_evolution_{memory_scope}.json"
+            if self.asymmetric_scheduler.ledger_path != ledger:
+                self.asymmetric_scheduler = AsymmetricFactorScheduler(ledger_path=ledger)
+            recheck = bool(data_snapshot_id and data_snapshot_id in invalid)
+            if recheck or (known and (not same or trigger in {"scheduled_autopilot", "autopilot_center"})):
+                if self._active_run:
+                    self._active_run.update(finished_utc=_utc_now_iso(), elapsed_sec=round(time.time() - t_start, 2))
+                    for stage in self._active_run["stages"]:
+                        if stage["status"] == "pending":
+                            stage.update(status="skipped", summary_cn=(
+                                "验证证据变化，原报告待复核，未重抽" if recheck else "数据未变化，等待新行情"
+                            ))
+                return {
+                    "ok": True, "idle": True, "run_id": run_id, "trigger": trigger,
+                    "market": primary_market, "interval": interval, "data_snapshot_id": data_snapshot_id,
+                    "requires_revalidation": recheck, "bar_availability": availability,
+                    "evolution": {**{k: self._evolution[k] for k in ("generation", "cumulative_trials", "effective_trials")},
+                                  "scientific_gate_reasons": ["VALIDATION_INPUT_CHANGED"] if recheck else [],
+                                  "promoted": False, "live_execution_enabled": False},
+                }
 
         # --------------------------------------------------------------
         # Stage 2: 截面 × 动量 6 因子单次全量赛马（严格按 80% 样本内排序选领跑，绝不偷看 OOS）
         # --------------------------------------------------------------
+        base_trials = self._evolution["cumulative_trials"]
+        base_eff_trials = self._evolution["effective_trials"]
+        check_active()
+
+        def charge_trials(total: float, *, reserve: bool = False) -> None:
+            """按本轮累计数逐段入账，中断时已落盘的实验不能免费重抽。"""
+            with self._lock:
+                self._evolution["cumulative_trials"] = base_trials + int(round(total))
+                self._evolution["effective_trials"] = round(base_eff_trials + total, 4)
+                self._evolution["last_data_snapshot_ids"][scope] = data_snapshot_id
+                self._evolution["last_validation_ids"][scope] = validation_id
+                tested.setdefault(data_snapshot_id, validation_id)
+                if reserve and commit_guard is not None:
+                    # 写前撤销不预扣，写后撤销保留已记次数，但不能再启动下一项。
+                    self._save_evolution(commit_guard=commit_guard)
+                    check_active()
+                else:
+                    self._save_evolution()
+
+        cs_trials = len(CS_FACTOR_SPECS)
+        charge_trials(cs_trials, reserve=True)
         s2_t0 = time.time()
-        self._set_stage("cross_sectional", "running", "一次全量计算 6 大截面与动量因子 (严格 80% 样本内定向与选优)…")
+        self._set_stage("cross_sectional", "running", f"一次全量计算 {cs_trials} 个截面与动量因子 (严格 80% 样本内定向与选优)…")
         best_cs: dict[str, Any] = {}
         cs_board: list[dict[str, Any]] = []
         cs_error: str | None = None
+
+        def settled(result: dict[str, Any]) -> bool:
+            return (result.get("ok") is True and result.get("settlement_complete") is True
+                    and not result.get("unsettled_positions"))
+
         try:
             base_cs = run_cross_sectional_momentum_analysis(
                 panel,
@@ -1071,7 +1623,7 @@ class ResearchCentralDispatcher:
                 interval=interval,
                 market=db_market,
             )
-            if base_cs.get("ok"):
+            if settled(base_cs):
                 best_cs = base_cs
                 base_sm = base_cs.get("summary") or {}
                 for row in base_cs.get("leaderboard") or []:
@@ -1097,6 +1649,7 @@ class ResearchCentralDispatcher:
                     reverse=True,
                 )
                 if cs_board and cs_board[0]["factor_id"] != "csmom_vol_adj":
+                    check_active()
                     lead_res = run_cross_sectional_momentum_analysis(
                         panel,
                         factor_id=cs_board[0]["factor_id"],
@@ -1104,18 +1657,30 @@ class ResearchCentralDispatcher:
                         interval=interval,
                         market=db_market,
                     )
-                    if lead_res.get("ok"):
+                    if settled(lead_res):
                         best_cs = lead_res
                         lead_sm = lead_res.get("summary") or {}
                         cs_board[0]["cs_cta_ret_pct"] = float(lead_sm.get("cta_top_total_ret_pct", 0.0))
+                    else:
+                        cs_error = str(lead_res.get("error") or "领先因子持仓结算未确认")
             else:
-                cs_error = str(base_cs.get("error") or "cross_sectional_not_ok")
+                cs_error = str(base_cs.get("error") or "截面持仓结算未确认")
+        except RuntimeConfigConflict:
+            raise
         except Exception as err:
             cs_error = f"{type(err).__name__}: {err}"
-        cs_leader = cs_board[0] if cs_board else {"factor_id": "csmom_vol_adj", "name_cn": "波动率调节截面动量", "is_ic": 0.0, "oos_ic": 0.0, "oos_t": 0.0}
+        if not cs_board and not cs_error:
+            cs_error = "截面分析未产生有效排名"
+        settlement_complete = cs_error is None
+        if settlement_complete and (base_cs.get("irregular_periods") or best_cs.get("irregular_periods")):
+            cs_error = "存在延迟结算，无法进行等期风险比较"
+        if cs_error:
+            best_cs = {}
+            cs_board.clear()
+        cs_leader = cs_board[0] if cs_board else {}
         top_longs = [x["symbol"] for x in (best_cs.get("latest_ranking") or [])[:3]]
         s2_ms = int((time.time() - s2_t0) * 1000)
-        if cs_error and not cs_board:
+        if cs_error:
             self._set_stage(
                 "cross_sectional",
                 "error",
@@ -1135,6 +1700,7 @@ class ResearchCentralDispatcher:
         # --------------------------------------------------------------
         s3_t0 = time.time()
         self._set_stage("footprint", "running", f"扫描 {anchor_sym} 高频 Footprint 与价值区偏移…")
+        check_active()
         try:
             fp_res = run_footprint_service(
                 symbol=anchor_sym,
@@ -1178,6 +1744,7 @@ class ResearchCentralDispatcher:
         is_anchor_bars = list(anchor_bars[:oos_split])
 
         s5_pre_t0 = time.time()
+        check_active()
         hmm_res = fit_hmm_regimes(
             anchor_bars, interval=interval, market=db_market, train_end=oos_split, causal_only=True,
         )
@@ -1193,7 +1760,8 @@ class ResearchCentralDispatcher:
 
         s4_t0 = time.time()
         self._set_stage("factor_tree", "running", "执行动态不公平 4 梯队因子进化（含 LLM 现场造 AST 候选公式 → 纯数学冷酷验毒）…")
-        saved_existing = list_saved_factor_runs(self.saved_runs_path)
+        self.asymmetric_scheduler.check_history(int(is_anchor_bars[-1]["t"]), db_market, interval)
+        # 档案允许人工保存且可能来自其他市场，缺少可用时点，不能反向注入自动发现。
         allow_inc = bool(self._config.get("allow_factor_incubation", True))
 
         # 闭环 ①：真正调用 LLM 结合当前 HMM 体制与历史淘汰教训现造 AST 候选因子，再送入纯数学 PSI + 相关性 + 80% IS 验毒机
@@ -1224,6 +1792,7 @@ class ResearchCentralDispatcher:
                     for x in prev_factors
                     if str(x.get("tier") or "") in {"pruned", "probation"}
                 ]
+                check_active()
                 llm_mining_res = propose_llm_factor_blueprints(
                     market=primary_market,
                     interval=interval,
@@ -1239,13 +1808,18 @@ class ResearchCentralDispatcher:
                     graveyard_hashes=prev_graveyard_hashes,
                 )
                 extra_llm_blueprints = list(llm_mining_res.get("blueprints") or [])
+            except RuntimeConfigConflict:
+                raise
             except Exception as exc:  # noqa: BLE001
                 self._record_stage_warning(stage_warnings, "llm_factor_mining", exc)
 
+        check_active()
         asymmetric_res = self.asymmetric_scheduler.run_asymmetric_cycle(
             is_anchor_bars,
+            commit_guard=commit_guard,
             training_only=True,
-            saved_factors=saved_existing,
+            persist_memory=timing_verified and not known,
+            charge_trials=lambda n: charge_trials(cs_trials + n),
             forward_horizon=4,
             interval=interval,
             allow_incubation=allow_inc,
@@ -1257,6 +1831,7 @@ class ResearchCentralDispatcher:
             regime_seq_is=hmm_regimes[:oos_split] if hmm_regimes else None,
             fee_bps=5.0,
         )
+        check_active()
         factor_round_trials = float(asymmetric_res.get("round_trials_evaluated") or 0.0)
         asymmetric_res["llm_factor_mining"] = {
             "mode": llm_mining_res.get("mode", "skipped"),
@@ -1297,7 +1872,7 @@ class ResearchCentralDispatcher:
                 interval=interval,
                 market=db_market,
             )
-            if best_factor_eval.get("ok"):
+            if timing_verified and not known and best_factor_eval.get("ok"):
                 comp = best_factor_eval.get("compass") or {}
                 if float(comp.get("score") or 0.0) >= 55.0:
                     existing = list_saved_factor_runs(self.saved_runs_path)
@@ -1318,6 +1893,7 @@ class ResearchCentralDispatcher:
                             },
                             path=self.saved_runs_path,
                             lock_path=self.saved_runs_lock,
+                            commit_guard=commit_guard,
                         )
                         auto_saved_count = 1
 
@@ -1347,6 +1923,7 @@ class ResearchCentralDispatcher:
         # Stage 6: 纯数学 CTA 受控配方寻优（固定小网格 + 换手死区 + 多周期滤波；严守 80% 样本内选优 → 20% 硬锁 OOS + 冠军/失败记忆库）
         # --------------------------------------------------------------
         s6_t0 = time.time()
+        check_active()
         self._set_stage("cta_opt", "running", "80% 样本内受控配方寻优（固定小网格 + 换手死区 + 多周期滤波，非强化学习）+ 20% 盲测对决冠军…")
 
         # 美股模式自动读取 OPRA GEX + SEC 另类微结构护城河信号（只读透明）
@@ -1360,41 +1937,39 @@ class ResearchCentralDispatcher:
         # Stage 6 裁决前再次 Fail-Closed 重审历史旧冠军，确保退化旧冠军绝不占据王座
         legacy_audit_res = self.audit_legacy_champions(persist=False)
 
-        evo_key = f"{primary_market}:{interval}"
         with self._lock:
             cur_champ = self._evolution.get("champions", {}).get(evo_key)
-            base_trials = int(self._evolution.get("cumulative_trials") or 0)
-            base_eff_trials = float(self._evolution.get("effective_trials") or base_trials)
 
         # 固定每次可重放的候选池。上次样本外失败只作审计，禁止倒灌为本轮选参条件。
         replay_grid = [r for r in _CTA_RECIPES if _recipe_allowed_for_market(r, db_market)]
         candidates = [dict(r) for r in replay_grid]
-        if cur_champ and isinstance(cur_champ.get("recipe"), dict):
-            champ_rcp = dict(cur_champ["recipe"])
-            if _recipe_allowed_for_market(champ_rcp, db_market) and not any(
-                c.get("id") == champ_rcp.get("id") for c in candidates
-            ):
-                candidates.insert(0, champ_rcp)
-
         # 闭环 ②：将上一轮 Stage 7 LLM 审稿官提出的受控实验单自动投入本轮 Stage 6 公平验毒赛马
-        # （定时后台同快照空转且无新挖因子时暂留待新数据到达再测，避免静态快照重复试参膨胀 cumulative_trials）
         with self._lock:
-            last_snaps = dict(self._evolution.get("last_data_snapshot_ids") or {})
-            pending_llm_exp = self._evolution.get("pending_llm_experiment")
-        same_snapshot_autopilot = (
-            str(trigger) == "scheduled_autopilot"
-            and bool(data_snapshot_id)
-            and last_snaps.get(evo_key) == data_snapshot_id
-            and not extra_llm_blueprints
-        )
+            # 手工重演照计试验次数，但不能消费原有提案或留下新的可继承结果。
+            pending = {} if known else self._evolution["pending_llm_experiments"]
+            pending_llm_exp = pending.get(scope)
+            observed = (_review_observed_until(pending_llm_exp.get("source_evidence"))
+                        if isinstance(pending_llm_exp, dict) else None)
+            if scope in pending and (
+                observed is None or pending_llm_exp.get("source_scope") != scope
+                or type(pending_llm_exp.get("observed_until")) is not int
+                or pending_llm_exp["observed_until"] != observed
+            ):
+                self._evolution["quarantined_llm_experiments"][scope] = pending.pop(scope)
+                pending_llm_exp = None
         llm_dir_tested: dict[str, Any] | None = None
         if (
-            (not same_snapshot_autopilot)
-            and isinstance(pending_llm_exp, dict)
+            isinstance(pending_llm_exp, dict)
+            and not synthetic_data
+            and observed is not None and observed < cutoff
             and pending_llm_exp.get("id")
             and _recipe_allowed_for_market(pending_llm_exp, db_market)
         ):
             llm_cand = dict(pending_llm_exp)
+            llm_cand.pop("source_scope")
+            llm_cand.pop("observed_until")
+            llm_cand.pop("source_evidence")
+            llm_cand.pop("source_snapshot_id", None)
             if not any(c.get("id") == llm_cand.get("id") for c in candidates):
                 candidates.insert(0, llm_cand)
                 llm_dir_tested = llm_cand
@@ -1404,8 +1979,13 @@ class ResearchCentralDispatcher:
         best_is_score = -1e9
         recipe_leaderboard: list[dict[str, Any]] = []
         candidate_return_series: list[tuple[str, np.ndarray]] = []
-        is_idle_autopilot_rerun = bool(same_snapshot_autopilot and llm_dir_tested is None)
-        # 定时后台循环在底层数据快照未推进且无新 LLM 实验/配方时，不重复刷增 cumulative_trials（防止空转膨胀至数千次锁死 DSR）
+        axis = aligned["ts"]
+        sample_step = max(1, int(math.ceil((len(axis) - 26) / 280)))
+        expected_times = list(axis[26::sample_step])
+        if expected_times and expected_times[-1] != axis[-1]:
+            expected_times.append(axis[-1])
+        candidate_times_match = bool(expected_times)
+        candidate_marks_valid = True
         # 非空转时将因子侧实际评估与 Autopsy 修复 1:1 实计入 effective_trials / cumulative_trials
         crypto_pit_wins = None
         if db_market == "crypto":
@@ -1417,23 +1997,47 @@ class ResearchCentralDispatcher:
                 crypto_pit_wins = None
 
         # 跨代候选仅供研究。交易配方只能使用独立训练前缀发现且通过增量审核的因子。
+        charged_before = cs_trials + factor_round_trials
+        replay_spent = 0.0
+
+        def charge_replay(count: float, *, reserve: bool = False) -> None:
+            nonlocal replay_spent
+            replay_spent += count
+            charge_trials(charged_before + replay_spent, reserve=reserve)
+
+        def reserve_replay(count: float) -> None:
+            charge_replay(count, reserve=True)
+
+        check_active()
         try:
-            incremental = prepare_incremental_audits(
-                panel, aligned["ts"][aligned["ts"] < cutoff], replay_grid, db_market, interval, crypto_pit_wins,
-            )
+            with account_nested_trials(charge_replay, commit_guard, reserve=reserve_replay):
+                incremental = prepare_incremental_audits(
+                    panel, aligned["ts"][aligned["ts"] < cutoff], replay_grid, db_market, interval, crypto_pit_wins,
+                )
+        except RuntimeConfigConflict:
+            raise
         except Exception as exc:
+            if self._ledger_blocked:
+                raise
             self._record_stage_warning(stage_warnings, "incremental_audit", type(exc).__name__)
             incremental = dict(status="error", by_recipe={}, trials=0)
+        # 回调与汇总是同一批试验，成功时不得相加，中断时也不退还已完成部分。
+        incremental["trials"] = max(incremental["trials"], replay_spent)
         factor_round_trials += incremental["trials"]
-        round_trials_cta = 0 if is_idle_autopilot_rerun else (len(candidates) + max(6, len(cs_board)))
-        round_trials_factor = 0.0 if is_idle_autopilot_rerun else float(factor_round_trials)
+        round_trials_cta = len(candidates) + cs_trials
+        round_trials_factor = float(factor_round_trials)
         round_trials = int(round(round_trials_cta + round_trials_factor))
+        if commit_guard is None:
+            charge_trials(round_trials_cta + round_trials_factor)
         effective_trials_now = round(base_eff_trials + float(round_trials_cta) + round_trials_factor, 4)
         uniform_n_trials_dsr = max(12, int(math.ceil(max(float(base_trials + round_trials), effective_trials_now))))
         incumbent_id = str(((cur_champ or {}).get("recipe") or {}).get("id") or "")
         incumbent_same_win: dict[str, float] | None = None
         trials_this_round = 0
         for idx_c, rcp in enumerate(candidates):
+            if commit_guard is not None:
+                check_active()
+                charge_trials(cs_trials + round_trials_factor + idx_c + 1, reserve=True)
             try:
                 trials_this_round += 1
                 eligible = incremental["by_recipe"].get(rcp["id"], {})
@@ -1466,12 +2070,29 @@ class ResearchCentralDispatcher:
                 is_m = out.get("stage_b_in_sample_80") or {}
                 oos_m = out.get("stage_b_oos_20") or {}
                 extracted_c = _extract_cta_return_series(out, interval=interval, market=db_market)
+                curves = out.get("curves") or []
+                if (out.get("total_bars") != len(axis) or extracted_c["full_stride"] != sample_step
+                        or [row.get("t") for row in curves] != expected_times
+                        or extracted_c["full_returns"].size != len(expected_times) - int(sample_step > 1)):
+                    candidate_times_match = False
+                # 收益提取器允许诊断时用零替代坏值，正式基准比较必须核实原始输入。
+                field = "hifi_ret" if sample_step == 1 else "hifi_eq"
+                for row in curves:
+                    value = row.get(field)
+                    if type(value) not in (int, float) or not math.isfinite(value):
+                        candidate_marks_valid = False
+                        break
                 if extracted_c["full_returns"].size >= 8:
                     candidate_return_series.append((str(rcp.get("id") or f"cand_{idx_c}"), extracted_c["full_returns"]))
-                if incumbent_id and rcp.get("id") == incumbent_id:
+                if (incumbent_id and rcp.get("id") == incumbent_id
+                        and cur_champ["recipe"] == dict(rcp, high_vol_scale=rec_hv_scale, target_vol_ann=0.30,
+                                                       elite_factor_formulas=eligible.get("kept", []),
+                                                       elite_blend_weight=eligible.get("blend", 0.0))
+                        and out.get("elite_injected_ids", []) == [f["id"] for f in eligible.get("kept", [])]
+                        and all(math.isfinite(float(oos_m[k])) for k in ("sharpe", "max_drawdown_pct"))):
                     incumbent_same_win = {
-                        "oos_sharpe": float(oos_m.get("sharpe", -9.0)),
-                        "oos_max_dd_pct": float(oos_m.get("max_drawdown_pct", 99.0)),
+                        "oos_sharpe": float(oos_m["sharpe"]),
+                        "oos_max_dd_pct": float(oos_m["max_drawdown_pct"]),
                     }
                 # 严格只按 80% 样本内风险调整收益选优（绝不拿 20% OOS 选参防过拟合！）
                 is_obj = float(is_m.get("sharpe", -5.0)) - 0.08 * float(is_m.get("max_drawdown_pct", 0.0))
@@ -1495,11 +2116,7 @@ class ResearchCentralDispatcher:
             except Exception:
                 continue
 
-        if llm_dir_tested is not None:
-            with self._lock:
-                self._evolution["llm_experiments_tested"] = int(self._evolution.get("llm_experiments_tested") or 0) + 1
-                self._evolution["pending_llm_experiment"] = None
-
+        check_active()
         cta_oos = best_cta.get("stage_b_oos_20") or {}
         cta_full = best_cta.get("stage_b_hifi_full") or {}
         cta_audit = best_cta.get("oos_audit") or {}
@@ -1556,23 +2173,37 @@ class ResearchCentralDispatcher:
         # 门禁 3：M >= 4 强制拼基准（等权基准 + 因果 TSMOM 基准 + 同轮候选/现任冠军）CPCV PBO <= 0.25
         best_rid = str(best_recipe.get("id") or "")
         peer_returns_list = [arr for rid, arr in candidate_return_series if rid != best_rid]
+        benchmark_errors: list[str] = []
         benchmark_returns_list = _build_panel_benchmark_returns(
             panel,
             target_len=int(full_ret_arr.size),
             stride=full_stride,
             lookback=20,
             fee_bps=5.0,
+            aligned=aligned,
+            pit_windows=crypto_pit_wins,
+            evidence_errors=benchmark_errors,
         )
-        cpcv_pbo_res = evaluate_cpcv_pbo_with_benchmarks(
-            full_ret_arr,
-            peer_returns_list=peer_returns_list,
-            benchmark_returns_list=benchmark_returns_list,
-            n_blocks=8,
-            purge_bars=purge_wf_bars,
-            embargo_bars=max(2, int(math.ceil(5.0 / float(full_stride)))),
-            periods_per_year=ppy_full,
-            max_pbo=0.25,
-        )
+        if len(benchmark_returns_list) != 2:
+            benchmark_errors.append("BENCHMARK_UNAVAILABLE")
+        if not candidate_marks_valid:
+            benchmark_errors.append("BENCHMARK_CANDIDATE_RETURN_UNAVAILABLE")
+        if not candidate_times_match or any(len(r) != len(full_ret_arr) for r in peer_returns_list):
+            benchmark_errors.append("BENCHMARK_TIMELINE_MISMATCH")
+        # 即使同轮候选已凑够四列，也不能省掉缺证的基准而放行。
+        if benchmark_errors:
+            cpcv_pbo_res = {"ok": False, "passed": False, "reason_codes": benchmark_errors}
+        else:
+            cpcv_pbo_res = evaluate_cpcv_pbo_with_benchmarks(
+                full_ret_arr,
+                peer_returns_list=peer_returns_list,
+                benchmark_returns_list=benchmark_returns_list,
+                n_blocks=8,
+                purge_bars=purge_wf_bars,
+                embargo_bars=max(2, int(math.ceil(5.0 / float(full_stride)))),
+                periods_per_year=ppy_full,
+                max_pbo=0.25,
+            )
 
         # 门禁 4：基于真实累加 effective_trials 的 DSR + Harvey-Liu-Zhu 多重检验门禁
         mt_n_obs = int(oos_ret_arr.size)
@@ -1596,6 +2227,8 @@ class ResearchCentralDispatcher:
         mt_gate_res = _multiple_testing(effective_trials_now)
 
         gate_block_reasons: list[str] = []
+        if cs_error:
+            gate_block_reasons.append("CROSS_SECTIONAL_UNVERIFIED")
         if not bool(anti_deg_res.get("passed")):
             gate_block_reasons.extend([str(r) for r in (anti_deg_res.get("reason_codes") or ["ANTI_DEGENERACY_FAILED"])])
         if not (path_check.get("ok") and path_check.get("passed")):
@@ -1616,32 +2249,42 @@ class ResearchCentralDispatcher:
             gate_block_reasons.append("INCOMPLETE_ELITE_INJECTION")
         if len(recipe_leaderboard) != len(candidates):
             gate_block_reasons.append("INCOMPLETE_CANDIDATE_GRID")
+        if cur_champ is not None and incumbent_same_win is None:
+            gate_block_reasons.append("INCUMBENT_NOT_REPLAYED")
         if best_recipe not in replay_grid:
             gate_block_reasons.append("UNREPLAYABLE_RECIPE")
         purged_wf_res = {"ok": False, "passed": False, "status": "skipped", "n_folds": 0,
                          "reason_codes": ["PRECHECK_FAILED"]}
+        charged_before = round_trials_cta + round_trials_factor
+        replay_spent = 0.0
         if not gate_block_reasons and not synthetic_data:
+            check_active()
             try:
-                purged_wf_res = evaluate_nested_walk_forward(
-                    panel, replay_grid, db_market, interval, crypto_pit_wins,
-                )
+                with account_nested_trials(charge_replay, commit_guard, reserve=reserve_replay):
+                    purged_wf_res = evaluate_nested_walk_forward(
+                        panel, replay_grid, db_market, interval, crypto_pit_wins,
+                    )
+            except RuntimeConfigConflict:
+                raise
             except Exception as exc:
+                if self._ledger_blocked:
+                    raise
                 self._record_stage_warning(stage_warnings, "nested_walk_forward", type(exc).__name__)
                 purged_wf_res = {"ok": False, "passed": False, "n_folds": 0, "status": "error",
                                  "reason_codes": ["NESTED_WF_UNAVAILABLE"]}
         if not (purged_wf_res.get("ok") and purged_wf_res.get("passed") and purged_wf_res.get("n_folds") == 5):
             gate_block_reasons.extend(purged_wf_res.get("reason_codes") or ["NESTED_WF_FAILED"])
-        nested_trials = int(purged_wf_res.get("trial_count", 0))
-        if nested_trials and not is_idle_autopilot_rerun:
-            round_trials += nested_trials
-            effective_trials_now += nested_trials
+        nested_trials = max(purged_wf_res.get("trial_count", 0), replay_spent)
+        if nested_trials:
+            purged_wf_res["trial_count"] = nested_trials
+            round_trials = int(round(charged_before + nested_trials))
+            effective_trials_now = round(base_eff_trials + charged_before + nested_trials, 4)
+            if nested_trials > replay_spent:
+                charge_trials(charged_before + nested_trials)
             mt_gate_res = _multiple_testing(effective_trials_now)
             if not (mt_gate_res.get("ok") and mt_gate_res.get("passed")):
                 gate_block_reasons.extend(mt_gate_res.get("reason_codes") or ["MULTIPLE_TESTING_FAILED"])
-        all_scientific_gates_passed = len(gate_block_reasons) == 0
-
         scientific_gates_summary: dict[str, Any] = {
-            "all_passed": all_scientific_gates_passed,
             "block_reasons": gate_block_reasons,
             "anti_degeneracy": {
                 "passed": bool(anti_deg_res.get("passed")),
@@ -1694,69 +2337,48 @@ class ResearchCentralDispatcher:
         blind_recipe = dict(best_recipe, high_vol_scale=rec_hv_scale, target_vol_ann=0.30)
         blind_recipe["elite_factor_formulas"] = list(kept)
         blind_recipe["elite_blend_weight"] = chosen_blend
-        try:
-            src_syms = {str(s).upper() for s in panel.keys()}
-            same_domain_candidates = (
-                [s for s in TRADFI_BROAD_50_UNIVERSE if s.upper() not in src_syms]
-                if db_market == "tradfi"
-                else [s for s in CRYPTO_BROAD_36_UNIVERSE if s.upper() not in src_syms]
-            )
-            same_domain_panel: dict[str, list[dict[str, Any]]] = {}
-            if same_domain_candidates:
-                sd_loaded = load_rich_bars_many(
-                    db_market,
-                    same_domain_candidates,
-                    interval=interval,
-                    limit=limit,
-                    db_path=self.warehouse_path,
-                )
-                same_domain_panel = {s: rows for s, rows in sd_loaded.items() if len(rows) >= 160}
-
-            min_same_domain = 6 if db_market == "tradfi" else 4
-            if len(same_domain_panel) >= min_same_domain:
-                blind_out = run_cross_market_blind_validation(
-                    panel,
-                    same_domain_panel,
-                    source_market=db_market,
-                    target_market=db_market,
-                    interval=interval,
-                    frozen_recipe=blind_recipe,
-                    validation_scope="same_domain_out_of_pool",
-                )
-                if blind_out.get("ok"):
-                    cross_market_blind = {
-                        "status": "evaluated",
-                        **blind_out,
-                    }
+        if "blind" in timing_inputs:
+            target, blind_panel = timing_inputs["blind"]
+            scope_mode = "same_domain_out_of_pool"
+            if target != db_market:
+                scope_mode = "auto" if bool(self._config.get("cross_asset_hard_gate", True)) else "cross_asset_reference"
+            check_active()
+            try:
+                # 盲池也按实际对齐后的时间轴检查，传统市场保留休市间隔。
+                if target == "crypto" and not _continuous_crypto_clock(
+                    _align_universe_panel(blind_panel).get("ts", ()), interval, target
+                ):
+                    blind_out = {"ok": False, "error": "BLIND_TIMELINE_MISMATCH"}
                 else:
-                    cross_market_blind["status"] = "error"
-                    cross_market_blind["error"] = str(blind_out.get("error") or "blind_validation_not_ok")
-            else:
-                opp_syms = list(CRYPTO_RICH_UNIVERSE if opp_mkt == "crypto" else TRADFI_RICH_UNIVERSE)
-                opp_loaded = load_rich_bars_many(opp_mkt, opp_syms, interval=interval, limit=limit, db_path=self.warehouse_path)
-                opp_panel = {s: rows for s, rows in opp_loaded.items() if len(rows) >= 160}
-                if len(opp_panel) >= 3:
-                    scope_mode = "auto" if bool(self._config.get("cross_asset_hard_gate", True)) else "cross_asset_reference"
                     blind_out = run_cross_market_blind_validation(
                         panel,
-                        opp_panel,
+                        blind_panel,
                         source_market=db_market,
-                        target_market=opp_mkt,
+                        target_market=target,
                         interval=interval,
                         frozen_recipe=blind_recipe,
                         validation_scope=scope_mode,
                     )
-                    if blind_out.get("ok"):
-                        cross_market_blind = {
-                            "status": "evaluated",
-                            **blind_out,
-                        }
-                    else:
-                        cross_market_blind["status"] = "error"
-                        cross_market_blind["error"] = str(blind_out.get("error") or "blind_validation_not_ok")
-        except Exception as err:
-            cross_market_blind["status"] = "error"
-            cross_market_blind["error"] = f"{type(err).__name__}: {err}"
+                if (blind_out.get("ok") is True
+                        and blind_out.get("is_hard_gate") is (scope_mode != "cross_asset_reference")):
+                    cross_market_blind = {"status": "evaluated", **blind_out}
+                else:
+                    cross_market_blind["status"] = "error"
+                    cross_market_blind["error"] = str(blind_out.get("error") or "blind_validation_not_ok")
+            except Exception as err:
+                cross_market_blind["status"] = "error"
+                cross_market_blind["error"] = type(err).__name__
+        elif "blind" in timing:
+            cross_market_blind.update(status="error", error=timing["blind"]["error"])
+        if not timing_verified:
+            gate_block_reasons.append("UNVERIFIED_BAR_AVAILABILITY")
+        if known:
+            gate_block_reasons.append("REPLAYED_INPUT")
+        all_scientific_gates_passed = not gate_block_reasons
+        scientific_gates_summary.update(
+            all_passed=all_scientific_gates_passed,
+            bar_availability=availability,
+        )
 
         # 受控配方冠军裁决（反退化 + 5折Purged WF + M>=4 CPCV/PBO + DSR/HLZ + 空间盲测联合裁决；全过仅授 BACKTEST_SURVIVOR）
         promoted = False
@@ -1770,14 +2392,14 @@ class ResearchCentralDispatcher:
         cumulative_trials_now = base_trials + round_trials
 
         with self._lock:
-            self._evolution["generation"] = int(self._evolution.get("generation", 0)) + 1
-            self._evolution["cumulative_trials"] = cumulative_trials_now
-            self._evolution["effective_trials"] = effective_trials_now
-            if data_snapshot_id:
-                snap_map = dict(self._evolution.get("last_data_snapshot_ids") or {})
-                snap_map[evo_key] = str(data_snapshot_id)
-                self._evolution["last_data_snapshot_ids"] = snap_map
-            gen_now = self._evolution["generation"]
+            # 已评估的预算不可因后续审稿失败而返还。同一输入也不能自动重抽。
+            if llm_dir_tested is not None:
+                self._evolution["llm_experiments_tested"] += 1
+                self._evolution["pending_llm_experiments"].pop(scope, None)
+                self._save_evolution()
+            draft = copy.deepcopy(self._evolution)
+            draft["generation"] += 1
+            gen_now = draft["generation"]
             blind_failed = (
                 cross_market_blind.get("status") == "evaluated"
                 and bool(cross_market_blind.get("is_hard_gate", False))
@@ -1790,12 +2412,19 @@ class ResearchCentralDispatcher:
                     and cross_market_blind.get("cross_market_passed") is not True
                 )
             )
-            if blind_failed:
+            if known:
+                evo_verdict = "同一输入手动重演，仅作诊断并计入试验预算，禁止晋级"
+            elif not timing_verified:
+                evo_verdict = "历史行情版本或首次可得时点无法核实，仅保留诊断，禁止晋级"
+                if blind_failed:
+                    reason = "同域跨池" if cross_market_blind.get("validation_scope") == "same_domain_out_of_pool" else "跨市场"
+                    evo_verdict += f"。{reason}空间盲测失败（仅供诊断）"
+            elif blind_failed:
                 promoted = False
-                fps = list(self._evolution.get("failed_fingerprints") or [])
+                fps = list(draft["failed_fingerprints"])
                 if cand_fp not in fps:
                     fps.append(cand_fp)
-                    self._evolution["failed_fingerprints"] = fps[-80:]
+                    draft["failed_fingerprints"] = fps[-80:]
                 if cross_market_blind.get("validation_scope") == "same_domain_out_of_pool":
                     evo_verdict = f"同域跨池空间盲测失败（{db_market.upper()} 独立标的池崩溃），疑似局部过拟合，拒绝晋级"
                 else:
@@ -1808,10 +2437,10 @@ class ResearchCentralDispatcher:
             elif not all_scientific_gates_passed:
                 promoted = False
                 if cand_fp != (cur_champ.get("fingerprint") if cur_champ else ""):
-                    fps = list(self._evolution.get("failed_fingerprints") or [])
+                    fps = list(draft["failed_fingerprints"])
                     if cand_fp not in fps:
                         fps.append(cand_fp)
-                        self._evolution["failed_fingerprints"] = fps[-80:]
+                        draft["failed_fingerprints"] = fps[-80:]
                 evo_verdict = (
                     f"科学硬门禁拦截 ({', '.join(gate_block_reasons[:3])} · "
                     f"Gen #{gen_now} · 累计有效试验 {effective_trials_now:.1f})"
@@ -1822,17 +2451,9 @@ class ResearchCentralDispatcher:
                     f"授予 BACKTEST_SURVIVOR 初代基准 (Gen #{gen_now} · OOS SR {cand_sr:.2f} · "
                     f"PBO {float(cpcv_pbo_res.get('pbo', 0.0)):.2f} · DSR {cand_oos_dsr:.2f})"
                 )
-            else:
-                ref_sr = (
-                    incumbent_same_win["oos_sharpe"]
-                    if incumbent_same_win is not None
-                    else float(cur_champ.get("oos_sharpe", -9.0))
-                )
-                ref_dd = (
-                    incumbent_same_win["oos_max_dd_pct"]
-                    if incumbent_same_win is not None
-                    else float(cur_champ.get("oos_max_dd_pct", 99.0))
-                )
+            elif incumbent_same_win is not None:
+                ref_sr = incumbent_same_win["oos_sharpe"]
+                ref_dd = incumbent_same_win["oos_max_dd_pct"]
                 same_recipe = bool(incumbent_id and best_recipe.get("id") == incumbent_id)
                 if (
                     (not same_recipe)
@@ -1884,9 +2505,10 @@ class ResearchCentralDispatcher:
                     "observed_t_stat": mt_gate_res.get("observed_t_stat"),
                     "hlz_t_threshold": mt_gate_res.get("hlz_t_threshold"),
                     "cross_market_passed": cross_market_blind.get("cross_market_passed"),
+                    "bar_availability_verified": timing_verified,
                 }
-                self._evolution.setdefault("champions", {})[evo_key] = champ_rec
-                promos = list(self._evolution.get("promotions") or [])
+                draft["champions"][evo_key] = champ_rec
+                promos = list(draft["promotions"])
                 promos.append({
                     "gen": gen_now,
                     "market": primary_market,
@@ -1895,22 +2517,18 @@ class ResearchCentralDispatcher:
                     "oos_sharpe": round(cand_sr, 2),
                     "utc": champ_rec["promoted_utc"],
                 })
-                self._evolution["promotions"] = promos[-20:]
+                draft["promotions"] = promos[-20:]
                 cur_champ = champ_rec
 
         s6_ms = int((time.time() - s6_t0) * 1000)
-        self._set_stage(
-            "cta_opt",
-            "done",
-            f"最优：{best_recipe['label_cn']} · 20% 盲测 {cand_ret:+.2f}% (Sharpe {cand_sr:.2f} · 死区跳过 {bridge.get('band_skipped_trades', 0)} 次 · {evo_verdict})",
-            s6_ms,
-        )
+        self._set_stage("cta_opt", "done", "已记录试验次数，等待审稿完成", s6_ms)
 
         # --------------------------------------------------------------
         # Stage 7: AI 科研审稿官总评 + 过审方案生成待人工审批研究提案
         # --------------------------------------------------------------
         s7_t0 = time.time()
         self._set_stage("llm_audit", "running", "LLM大模型科研审稿官汇总 6 步真实数据出具总评与红队审讯报告…")
+        check_active()
         diag = run_llm_diagnose_service(
             {
                 "market": primary_market,
@@ -1933,12 +2551,28 @@ class ResearchCentralDispatcher:
         grade = str(llm_report.get("grade") or "CAUTION")
 
         # 闭环 ② 回写：若 LLM 审稿官输出了合法受控实验指令，自动排队至下一轮 Stage 6 参与公平 80/20 赛马
-        next_llm_directive = llm_report.get("next_experiment_directive")
-        if isinstance(next_llm_directive, dict) and next_llm_directive.get("id"):
-            with self._lock:
-                self._evolution["pending_llm_experiment"] = dict(next_llm_directive)
+        next_llm_directive = None if known else llm_report.get("next_experiment_directive")
+        if (timing_verified
+                and isinstance(next_llm_directive, dict) and next_llm_directive.get("id")):
+            # 审稿见过主池、独立基准和盲池。只有全部证据可得后才可用于后续训练。
+            draft["pending_llm_experiments"].setdefault(scope, dict(
+                next_llm_directive, source_scope=scope, source_snapshot_id=data_snapshot_id,
+                source_evidence=review_evidence, observed_until=review_until,
+            ))
 
-        # 严守铁律：仅当通过 20% 盲测门禁、四重科学硬门禁全过且 AI 审稿 PASS 时，才推一条待人工审批的研究提案（绝不自动实盘下单）
+        # 试验账本先落盘。写入失败或存在并发覆盖时，禁止发出提案或同步模拟组合。
+        with self._lock:
+            self._evolution = draft
+            self._save_evolution(commit_guard=commit_guard)
+        self._set_stage(
+            "cta_opt",
+            "done",
+            f"最优：{best_recipe['label_cn']} · 20% 盲测 {cand_ret:+.2f}% (Sharpe {cand_sr:.2f} · 死区跳过 {bridge.get('band_skipped_trades', 0)} 次 · {evo_verdict})",
+            s6_ms,
+        )
+        self._set_stage("llm_audit", "running", "审稿结果已记录")
+
+        # 严守铁律：仅当通过 20% 盲测门禁、四重科学硬门禁全过且 AI 审稿 PASS 时，才生成研究提案（绝不自动实盘下单）
         effective_oos_gate_passed = (all_scientific_gates_passed and not synthetic_data
                                      and not blind_failed and not blind_unverified)
         proposal_created: dict[str, Any] | None = None
@@ -1951,7 +2585,12 @@ class ResearchCentralDispatcher:
 
                     pq = ProposalQueue(path=self.proposals_path)
                     proposal_created = pq.create(
+                        commit_guard=commit_guard,
                         actor="agent:research_ai_dispatcher",
+                        auto_approve=(self._config.get("auto_approve_research") is True
+                                      and top_pos.get("side") in ("LONG", "SHORT")
+                                      and isinstance(top_pos.get("symbol"), str)
+                                      and db_market in ("tradfi", "crypto")),
                         venue="schwab" if db_market == "tradfi" else "binance",
                         symbol=str(top_pos["symbol"]),
                         side="BUY" if top_pos["side"] == "LONG" else "SELL",
@@ -1959,9 +2598,11 @@ class ResearchCentralDispatcher:
                         rationale=(
                             f"AI中央调度台[{run_id}] 过审方案({best_recipe['label_cn']})："
                             f"20% OOS Sharpe {cta_oos.get('sharpe', 0):.2f}, MaxDD -{cta_oos.get('max_drawdown_pct', 0):.2f}%, "
-                            f"体制={reg_meta['label_cn']}，待人工审批。"
+                            f"体制={reg_meta['label_cn']}。"
                         ),
                     )
+                except RuntimeConfigConflict:
+                    raise
                 except Exception:
                     proposal_created = None
 
@@ -1989,13 +2630,16 @@ class ResearchCentralDispatcher:
                     "anti_degeneracy_verified": bool(anti_deg_res.get("passed")),
                     "source": "ai_asymmetric_autopilot",
                 }
+                guard_args = {"commit_guard": commit_guard} if commit_guard is not None else {}
                 if hasattr(sb, "enroll_arena_challenger"):
-                    arena_enrolled = sb.enroll_arena_challenger(flat_recipe_payload)
+                    arena_enrolled = sb.enroll_arena_challenger(flat_recipe_payload, **guard_args)
                 if hasattr(sb, "deploy_recipe"):
-                    deploy_res = sb.deploy_recipe(flat_recipe_payload)
+                    deploy_res = sb.deploy_recipe(flat_recipe_payload, **guard_args)
                     shadow_synced = bool(deploy_res.get("ok")) or bool((arena_enrolled or {}).get("ok"))
                 else:
                     shadow_synced = bool((arena_enrolled or {}).get("ok"))
+            except RuntimeConfigConflict:
+                raise
             except Exception:
                 shadow_synced = False
 
@@ -2034,6 +2678,7 @@ class ResearchCentralDispatcher:
 
         report = {
             "ok": True,
+            "diagnostic_only": known,
             "run_id": run_id,
             "trigger": trigger,
             "market": primary_market,
@@ -2058,6 +2703,7 @@ class ResearchCentralDispatcher:
                 "auto_synced": synced_flag,
             },
             "cross_sectional": {
+                "settlement_complete": settlement_complete,
                 "leader": cs_leader,
                 "top_longs": top_longs,
                 "board": cs_board[:4],
@@ -2155,6 +2801,10 @@ class ResearchCentralDispatcher:
         }
 
         hist_entry = {
+            **{k: self._evolution[k] for k in ("generation", "cumulative_trials", "effective_trials")},
+            "diagnostic_only": known,
+            "data_snapshot_id": data_snapshot_id,
+            "synthetic": synthetic_data,
             "run_id": run_id,
             "finished_utc": finished_iso,
             "elapsed_sec": total_sec,
@@ -2172,10 +2822,14 @@ class ResearchCentralDispatcher:
         }
 
         with self._lock:
+            previous = self._latest_report, self._history
             self._latest_report = report
-            self._history.append(hist_entry)
-            self._history = self._history[-20:]
-        self._save_state()
+            self._history = [*self._history[-19:], hist_entry]
+            try:
+                self._save_state(commit_guard=commit_guard)
+            except Exception:
+                self._latest_report, self._history = previous
+                raise
         return report
 
 
@@ -2191,6 +2845,7 @@ def get_research_dispatcher(
     saved_runs_lock: Path | None = None,
     runtime_config_path: Path | None = None,
     secrets_path: Path | None = None,
+    kill_switch_path: Path | None = None,
 ) -> ResearchCentralDispatcher:
     root = Path(base_dir) if base_dir is not None else (RUNTIME / "research_os")
     key = str(root.resolve())
@@ -2204,8 +2859,11 @@ def get_research_dispatcher(
                 saved_runs_lock=saved_runs_lock or (root / "saved_factor_runs.lock"),
                 runtime_config_path=runtime_config_path,
                 secrets_path=secrets_path,
+                kill_switch_path=kill_switch_path,
             )
             if inst._config.get("auto_enabled"):
                 inst.start_daemon()
             _DISPATCHERS[key] = inst
+        elif kill_switch_path is not None and inst.kill_switch_path.resolve() != Path(kill_switch_path).resolve():
+            raise RuntimeConfigConflict("科研调度急停路径不一致")
         return inst

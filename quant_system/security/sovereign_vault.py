@@ -639,6 +639,16 @@ class SovereignVault:
     def is_enrolled(self) -> bool:
         return self.vault_path.exists()
 
+    def unsealed_now(self) -> bool:
+        """提交前只核验内存中现有的授权，不等锁、不恢复、不续期。"""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            return (self._dek_buf is not None and len(self._dek_buf) == _DEK_LEN
+                    and bool(self._session_token) and (self._never_expire or time.time() < self._unsealed_until))
+        finally:
+            self._lock.release()
+
     def _zeroize_memory(self) -> None:
         with self._lock:
             if self._dek_buf is not None:
@@ -1276,7 +1286,13 @@ class SovereignVault:
         *,
         now: float | None = None,
     ) -> bool:
-        """校验已绑定的 Authenticator 6 位动态验证码以授权重置本地管理员登录密码（支持金库封存态）。"""
+        return self._verify_admin_factor(totp_code, now, login=False)
+
+    def verify_totp_for_login(self, totp_code: str, *, now: float | None = None) -> bool:
+        return self._verify_admin_factor(totp_code, now, login=True)
+
+    def _verify_admin_factor(self, totp_code: str, now: float | None, *, login: bool) -> bool:
+        """共用防重放记录和已有冷却。登录失败只由管理员登录入口限流。"""
         cur = time.time() if now is None else float(now)
         with self._lock, FileLock(self.vault_path.with_suffix(".lock")):
             if not self.vault_path.is_file():
@@ -1298,12 +1314,15 @@ class SovereignVault:
             )
             used_steps = [int(x) for x in (payload.get("used_totp_steps") or []) if isinstance(x, int)]
             if not ok_mfa or matched_step is None or matched_step in used_steps:
+                if login:
+                    return False
                 self._record_auth_failure(payload, cur, "Authenticator 6 位动态验证码无效或已被使用")
 
             used_steps.append(int(matched_step))
             payload["used_totp_steps"] = used_steps[-16:]
-            payload["failed_attempts"] = 0
-            payload["lockout_until"] = 0.0
+            if not login:
+                payload["failed_attempts"] = 0
+                payload["lockout_until"] = 0.0
             self._write_vault_unlocked(payload)
         return True
 
@@ -1386,6 +1405,29 @@ class SovereignVault:
             raw, _derive_dek_aes_key(dek), aad=b"live_secrets_v2"
         )
         payload["masked_index"] = {k: mask_secret(v) for k, v in secrets_map.items()}
+
+    def update_live_secrets(
+        self, changes: dict[str, str | None], *, before_write: Callable[[], None],
+    ) -> None:
+        """在同一解封与文件锁内整组替换，任何失败均保留原密文。"""
+        with self._lock:
+            dek = self._check_unsealed()
+            try:
+                with FileLock(self.vault_path.with_suffix(".lock")):
+                    payload = self._read_vault_unlocked()
+                    if payload.get("emergency_locked", False) is not False:
+                        raise VaultSealedError("金库已紧急锁定")
+                    values = self._decrypt_secrets_map(payload, dek)
+                    for name, value in changes.items():
+                        if value is None:
+                            values.pop(name, None)
+                        else:
+                            values[name] = value
+                    self._encrypt_secrets_map(payload, values, dek)
+                    before_write()
+                    self._write_vault_unlocked(payload)
+            finally:
+                dek = b""
 
     def set_live_secret(
         self,

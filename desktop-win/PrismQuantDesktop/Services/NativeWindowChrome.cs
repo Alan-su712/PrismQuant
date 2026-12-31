@@ -6,7 +6,6 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Styling;
-using Avalonia.Threading;
 
 namespace PrismQuantDesktop.Services;
 
@@ -37,6 +36,38 @@ public static class NativeWindowChrome
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
+
+    [DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
+
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr obj);
+
+    internal static void FitDropDown(PopupRoot popup)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        ApplyCrispTextRenderOptions(popup);
+        popup.ScalingChanged -= OnDropDownScalingChanged;
+        popup.ScalingChanged += OnDropDownScalingChanged;
+        ClipDropDown(popup);
+    }
+
+    private static void OnDropDownScalingChanged(object? sender, EventArgs e) => ClipDropDown((PopupRoot)sender!);
+
+    private static void ClipDropDown(PopupRoot popup)
+    {
+        // 系统亚克力覆盖整个弹窗，内容圆角不能裁掉其外侧的模糊层。
+        var handle = popup.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        var size = PixelSize.FromSize(popup.Bounds.Size, popup.RenderScaling);
+        if (handle == IntPtr.Zero || size.Width <= 0 || size.Height <= 0) return;
+        int diameter = (int)Math.Round(UiScale.Dialog.TopLeft * 2 * popup.RenderScaling);
+        var region = CreateRoundRectRgn(0, 0, size.Width + 1, size.Height + 1, diameter, diameter);
+        // 设置成功后区域归系统所有。
+        if (region != IntPtr.Zero && SetWindowRgn(handle, region, true) == 0) DeleteObject(region);
+    }
+
     private sealed record AppliedDwmState(IntPtr Handle, bool IsDark, WindowBackdropKind Backdrop);
     private static readonly ConditionalWeakTable<TopLevel, AppliedDwmState> AppliedTopLevels = new();
 
@@ -60,9 +91,9 @@ public static class NativeWindowChrome
                 WindowBackdropKind.Mica => [WindowTransparencyLevel.Mica, WindowTransparencyLevel.AcrylicBlur, WindowTransparencyLevel.None],
                 _ => [WindowTransparencyLevel.None],
             };
-            window.Background = backdrop == WindowBackdropKind.Solid
-                ? new SolidColorBrush(isDark ? Color.FromRgb(0x18, 0x18, 0x1B) : Color.FromRgb(0xF5, 0xF5, 0xF7))
-                : Brushes.Transparent;
+            var solid = new SolidColorBrush(Color.Parse(isDark ? WorkstationTheme.Card.Night : WorkstationTheme.Card.Day));
+            window.TransparencyBackgroundFallback = solid;
+            window.Background = backdrop == WindowBackdropKind.Solid ? solid : Brushes.Transparent;
 
             ApplyCrispTextRenderOptions(window);
             ApplyDwmAttributes(window, isDark, backdrop);
@@ -115,27 +146,13 @@ public static class NativeWindowChrome
     }
 
     /// <summary>
-    /// 在 Flyout / Popup 打开后，自动定位其底层 Win32 PopupRoot HWND 并开启真·Win11 亚克力毛玻璃模糊。
+    /// 弹层的亚克力由共享样式指定，仅调整文字渲染。
     /// </summary>
     public static void ApplyWin11PopupAcrylic(Control? popupContent, bool? isDarkOverride = null)
     {
-        if (popupContent == null) return;
-        bool TryApplyNow()
-        {
-            try
-            {
-                var top = TopLevel.GetTopLevel(popupContent);
-                if (top == null) return false;
-                var handle = top.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-                ApplyWin11Acrylic(top, isDarkOverride);
-                return handle != IntPtr.Zero;
-            }
-            catch { return false; }
-        }
-
-        // 若同步阶段已拿到 HWND 并完成 DWM 材质设置，不再二次 Post(Render) 重建亚克力背板避免闪烁
-        if (!TryApplyNow())
-            Dispatcher.UIThread.Post(() => TryApplyNow(), DispatcherPriority.Render);
+        // 弹出根的材质由主题在创建时指定。显示后切换背板会令整个窗口重绘。
+        if (popupContent != null && TopLevel.GetTopLevel(popupContent) is PopupRoot popup)
+            FitDropDown(popup);
     }
 
     private static void ApplyDwmAttributes(TopLevel topLevel, bool isDark, WindowBackdropKind backdrop)

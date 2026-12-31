@@ -13,7 +13,11 @@ using SkiaSharp;
 
 namespace PrismQuantDesktop.Controls;
 
-public sealed record ChartSeries(string Name, Color Color, IReadOnlyList<double> Values, bool FillArea = false);
+internal readonly record struct ChartPhase(string Label, Color Color);
+public sealed record ChartSeries(string Name, Color Color, IReadOnlyList<double> Values, bool FillArea = false)
+{
+    internal IReadOnlyList<ChartPhase>? Phases { get; init; }
+}
 
 /// <summary>
 /// 纯 Avalonia Skia GPU 120fps 真亚克力净值/研究折线图控件：
@@ -26,20 +30,10 @@ public sealed class LineChartControl : Control
     private static SKTypeface UiSemiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
     private static event Action? GlobalFontChanged;
 
-    public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath)
+    internal static void SetGlobalFont(SKTypeface? reg, SKTypeface? bold)
     {
-        try
-        {
-            SKTypeface? reg = (!string.IsNullOrEmpty(regularTtfPath) && System.IO.File.Exists(regularTtfPath))
-                ? SKTypeface.FromFile(regularTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            SKTypeface? bold = (!string.IsNullOrEmpty(boldTtfPath) && System.IO.File.Exists(boldTtfPath))
-                ? SKTypeface.FromFile(boldTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            if (reg != null) UiRegular = reg;
-            if (bold != null) UiSemiBold = bold;
-        }
-        catch { }
+        if (reg != null) UiRegular = reg;
+        if (bold != null) UiSemiBold = bold;
         GlobalFontChanged?.Invoke();
     }
 
@@ -90,14 +84,14 @@ public sealed class LineChartControl : Control
         {
             GlobalFontChanged -= OnGlobalFontChanged;
             GlobalFontChanged += OnGlobalFontChanged;
-            if (_loading) _spinTimer.Start();
+            if (_loading && MotionEngine.Enabled) _spinTimer.Start();
             InvalidateVisual();
         };
     }
 
     private void OnSpinTick(object? sender, EventArgs e)
     {
-        if (!_loading) { _spinTimer.Stop(); return; }
+        if (!_loading || !MotionEngine.Enabled) { _spinTimer.Stop(); return; }
         // 门禁：不可见 / 窗口失焦 / 最小化时不重绘并降到 300ms 休眠节拍；加载超过 90s 视为悬挂自动熄火
         if (_spinWatch.Elapsed.TotalSeconds - _spinStartSec > 90) { _loading = false; _spinTimer.Stop(); InvalidateVisual(); return; }
         if (!UiActivityGate.Pass(this, _spinTimer, 33)) return;
@@ -112,7 +106,7 @@ public sealed class LineChartControl : Control
     {
         _loading = loading;
         if (!string.IsNullOrWhiteSpace(text)) _loadingText = text;
-        if (_loading) { _spinStartSec = _spinWatch.Elapsed.TotalSeconds; _spinTimer.Start(); }
+        if (_loading && MotionEngine.Enabled) { _spinStartSec = _spinWatch.Elapsed.TotalSeconds; _spinTimer.Start(); }
         else _spinTimer.Stop();
         InvalidateVisual();
     }
@@ -164,7 +158,7 @@ public sealed class LineChartControl : Control
             HoverPt = _hoverPt,
             Loading = _loading,
             LoadingText = _loadingText,
-            SpinAngleDeg = (float)((_spinWatch.Elapsed.TotalSeconds * 340.0) % 360.0),
+            SpinAngleDeg = MotionEngine.Enabled ? (float)((_spinWatch.Elapsed.TotalSeconds * 340.0) % 360.0) : -1,
         };
         context.Custom(new LineDrawOp(snap));
     }
@@ -209,14 +203,12 @@ public sealed class LineChartControl : Control
         float w = (float)s.Bounds.Width;
         float h = (float)s.Bounds.Height;
 
-        SKColor bgCol = s.IsGlass
-            ? (s.IsLight ? new SKColor(0xFF, 0xFF, 0xFF, 0x2C) : new SKColor(0x14, 0x16, 0x1C, 0x14))
-            : (s.IsLight ? new SKColor(0xF8, 0xF8, 0xFA, 0xFF) : new SKColor(0x18, 0x18, 0x1B, 0xFF));
+        SKColor bgCol = s.IsGlass ? SKColors.Transparent : WorkstationTheme.Card.Ink(s.IsLight);
         SKColor gridCol = s.IsLight ? new SKColor(0x18, 0x18, 0x1B, 0x14) : new SKColor(0xFF, 0xFF, 0xFF, 0x12);
         SKColor axisBorderCol = s.IsLight ? new SKColor(0x18, 0x18, 0x1B, 0x26) : new SKColor(0xFF, 0xFF, 0xFF, 0x22);
-        SKColor textCol = s.IsLight ? new SKColor(0x47, 0x55, 0x69, 0xFF) : new SKColor(0xB4, 0xBC, 0xC8, 0xFF);
-        SKColor crossCol = s.IsLight ? new SKColor(0x00, 0x67, 0xC0, 0x8C) : new SKColor(0x60, 0xA5, 0xFA, 0x99);
-        SKColor crossTagBg = s.IsLight ? new SKColor(0x00, 0x67, 0xC0, 0xFF) : new SKColor(0x25, 0x63, 0xEB, 0xFF);
+        SKColor textCol = WorkstationTheme.Muted.Ink(s.IsLight);
+        SKColor crossCol = WorkstationTheme.Highlight.Ink(s.IsLight).WithAlpha(0x99);
+        SKColor crossTagBg = WorkstationTheme.Primary.Ink(s.IsLight);
 
         using var bgPaint = new SKPaint { Color = bgCol, Style = SKPaintStyle.Fill };
         c.DrawRect(0, 0, w, h, bgPaint);
@@ -282,6 +274,23 @@ public sealed class LineChartControl : Control
         using var axisLinePaint = new SKPaint { Color = axisBorderCol, StrokeWidth = 1f, IsAntialias = false };
 
         // 1. 水平网格与右侧刻度
+        ChartSeries? primary = s.Series.FirstOrDefault(x => x.Values != null && x.Values.Count > 0);
+        float lastValY = -100f;
+        double lastVal = 0;
+        SKColor primaryCol = new(0x38, 0xBD, 0xF8);
+        if (primary != null)
+        {
+            primaryCol = new SKColor(primary.Color.R, primary.Color.G, primary.Color.B, 0xFF);
+            for (int i = primary.Values.Count - 1; i >= 0; i--)
+            {
+                if (double.IsFinite(primary.Values[i]))
+                {
+                    lastVal = primary.Values[i];
+                    lastValY = MathF.Round(YOf(lastVal)) + 0.5f;
+                    break;
+                }
+            }
+            }
         double step = KlineChartControl.NiceStep(maxV - minV, Math.Max(3, (int)(plotH / 44f)));
         double firstTick = Math.Ceiling(minV / step) * step;
         axisPaint.TextAlign = SKTextAlign.Left;
@@ -290,13 +299,14 @@ public sealed class LineChartControl : Control
             float y = MathF.Round(YOf(v)) + 0.5f;
             if (y < 14f || y > plotBottom - 4f) continue;
             c.DrawLine(0, y, plotRight, y, gridPaint);
-            c.DrawText(FmtVal(v, s.Prefix, s.Suffix), plotRight + 8f, y + 4f, axisPaint);
+                if (Math.Abs(y - lastValY) > 17 || lastValY < 8 || lastValY > plotBottom - 8)
+                c.DrawText(FmtVal(Math.Abs(v) < step * 1e-8 ? 0 : v, s.Prefix, s.Suffix), plotRight + 8f, y + 4f, axisPaint);
         }
 
         // 2. 垂直网格与底部时间标签（首尾贴边并防重叠）
         int tickCount = Math.Clamp((int)(plotW / 140f), 3, 7);
         float lastLabelRight = -100f;
-        for (int t = 0; t <= tickCount; t++)
+        for (int t = 0; t <= (maxLen == 1 ? 0 : tickCount); t++)
         {
             int idx = maxLen <= 1 ? 0 : (int)Math.Round(t * (maxLen - 1) / (double)tickCount);
             float x = MathF.Round(XOf(idx)) + 0.5f;
@@ -319,7 +329,26 @@ public sealed class LineChartControl : Control
         c.Save();
         c.ClipRect(new SKRect(0, 0, plotRight, plotBottom));
 
-        // 3. OOS 样本外区间柔和紫蓝高亮带
+        var phases = primary?.Phases;
+        if (phases?.Count == maxLen && maxLen > 1)
+        {
+            using var band = new SKPaint { Style = SKPaintStyle.Fill };
+            for (int start = 0, end; start < maxLen; start = end)
+            {
+                var phase = phases[start];
+                for (end = start + 1; end < maxLen && phases[end] == phase; end++) { }
+                if (string.IsNullOrEmpty(phase.Label)) continue;
+                float x = start == 0 ? plotLeft : (XOf(start - 1) + XOf(start)) / 2;
+                float right = end == maxLen ? plotRight : (XOf(end - 1) + XOf(end)) / 2;
+                var hue = phase.Color;
+                band.Color = new SKColor(hue.R, hue.G, hue.B, 20);
+                c.DrawRect(x, plotTop, right - x, plotH, band);
+                band.Color = band.Color.WithAlpha(215);
+                c.DrawRect(x, plotBottom - 5, right - x, 5, band);
+            }
+        }
+
+        float legendEnd = plotRight - 4;
         if (s.OosStartIdx > 0 && s.OosStartIdx < maxLen)
         {
             float ox = XOf(s.OosStartIdx);
@@ -332,9 +361,12 @@ public sealed class LineChartControl : Control
                 PathEffect = SKPathEffect.CreateDash([4f, 4f], 0),
             };
             c.DrawLine(ox, 0, ox, plotBottom, oosLine);
-            boldPaint.Color = new SKColor(0xC4, 0xB5, 0xFD, 0xE6);
+            boldPaint.Color = s.IsLight ? new SKColor(0x6F, 0x4E, 0xAD) : new SKColor(0xC4, 0xB5, 0xFD);
             boldPaint.TextAlign = SKTextAlign.Left;
-            c.DrawText(LocaleService.Tr("OOS 样本外"), Math.Min(ox + 6f, plotRight - 66f), 16f, boldPaint);
+            string label = LocaleService.Tr("样本外");
+            legendEnd = Math.Min(ox + 6f, plotRight - boldPaint.MeasureText(label) - 4);
+            c.DrawText(label, legendEnd, 16f, boldPaint);
+            legendEnd -= 6;
         }
 
         // 4. 绘制各序列曲线与单序列渐变填充
@@ -343,73 +375,62 @@ public sealed class LineChartControl : Control
         {
             if (ser.Values == null || ser.Values.Count == 0) continue;
             var skCol = new SKColor(ser.Color.R, ser.Color.G, ser.Color.B, 0xFF);
-            var pts = new List<SKPoint>(ser.Values.Count);
-            for (int i = 0; i < ser.Values.Count; i++)
+            using var linePath = new SKPath();
+            using var area = new SKPath();
+            int valid = 0;
+            bool started = false;
+            float lastX = 0;
+            // 每段连续样本独立封闭，缺测区间不绘制连线和填充。
+            for (int i = 0; i <= ser.Values.Count; i++)
             {
-                double v = ser.Values[i];
-                if (!double.IsFinite(v)) continue;
-                pts.Add(new SKPoint(XOf(i), YOf(v)));
+                if (i == ser.Values.Count || !double.IsFinite(ser.Values[i]))
+                {
+                    if (!started) continue;
+                    area.LineTo(lastX, plotBottom);
+                    area.Close();
+                    started = false;
+                    continue;
+                }
+                float x = XOf(i), y = YOf(ser.Values[i]);
+                if (!started)
+                {
+                    linePath.MoveTo(x, y);
+                    area.MoveTo(x, plotBottom);
+                    started = true;
+                }
+                linePath.LineTo(x, y);
+                area.LineTo(x, y);
+                lastX = x;
+                valid++;
             }
-            if (pts.Count == 0) continue;
+            if (valid == 0) continue;
 
-            if ((allowFill || ser.FillArea) && pts.Count >= 2)
+            if ((allowFill || ser.FillArea) && valid >= 2)
             {
-                using var area = new SKPath();
-                area.MoveTo(pts[0].X, plotBottom);
-                foreach (var p in pts) area.LineTo(p);
-                area.LineTo(pts[^1].X, plotBottom);
-                area.Close();
 
                 using var shader = SKShader.CreateLinearGradient(
                     new SKPoint(0, plotTop),
                     new SKPoint(0, plotBottom),
-                    [skCol.WithAlpha(0x4C), skCol.WithAlpha(0x04)],
+                    [skCol.WithAlpha(0x59), skCol.WithAlpha(0x02)],
                     null,
                     SKShaderTileMode.Clamp);
                 using var fillP = new SKPaint { Shader = shader, Style = SKPaintStyle.Fill, IsAntialias = true };
                 c.DrawPath(area, fillP);
             }
 
-            if (pts.Count >= 2)
+            using var lineP = new SKPaint
             {
-                using var linePath = new SKPath();
-                linePath.MoveTo(pts[0]);
-                for (int i = 1; i < pts.Count; i++) linePath.LineTo(pts[i]);
-                using var lineP = new SKPaint
-                {
-                    Color = skCol,
-                    Style = SKPaintStyle.Stroke,
-                    StrokeWidth = 2.0f,
-                    StrokeJoin = SKStrokeJoin.Round,
-                    StrokeCap = SKStrokeCap.Round,
-                    IsAntialias = true,
-                };
-                c.DrawPath(linePath, lineP);
-            }
-            else
-            {
-                using var dotP = new SKPaint { Color = skCol, Style = SKPaintStyle.Fill, IsAntialias = true };
-                c.DrawCircle(pts[0], 3.5f, dotP);
-            }
+                Color = skCol, Style = SKPaintStyle.Stroke,
+                StrokeWidth = valid > 1 ? 2f : 6,
+                StrokeJoin = SKStrokeJoin.Round, StrokeCap = SKStrokeCap.Round, IsAntialias = true,
+            };
+            if (maxLen == 1) c.DrawPoint(lastX, YOf(ser.Values[0]), lineP);
+            else c.DrawPath(linePath, lineP);
         }
 
         // 5. 主序列最新值水平虚线
-        ChartSeries? primary = s.Series.FirstOrDefault(x => x.Values != null && x.Values.Count > 0);
-        float lastValY = -100f;
-        double lastVal = 0;
-        SKColor primaryCol = new(0x38, 0xBD, 0xF8);
         if (primary != null)
         {
-            primaryCol = new SKColor(primary.Color.R, primary.Color.G, primary.Color.B, 0xFF);
-            for (int i = primary.Values.Count - 1; i >= 0; i--)
-            {
-                if (double.IsFinite(primary.Values[i]))
-                {
-                    lastVal = primary.Values[i];
-                    lastValY = MathF.Round(YOf(lastVal)) + 0.5f;
-                    break;
-                }
-            }
             if (lastValY >= 0 && lastValY <= plotBottom)
             {
                 using var dashP = new SKPaint
@@ -466,15 +487,25 @@ public sealed class LineChartControl : Control
             int idx = Math.Min(dispIdx, ser.Values.Count - 1);
             double v = ser.Values[idx];
             if (!double.IsFinite(v)) continue;
+            string txt = $"{LocaleService.Tr(ser.Name)} {FmtVal(v, s.Prefix, s.Suffix)}";
+            if (lx + legendPaint.MeasureText(txt) + 11 > legendEnd) break;
             var col = new SKColor(ser.Color.R, ser.Color.G, ser.Color.B, 0xFF);
             using var dotP = new SKPaint { Color = col, Style = SKPaintStyle.Fill, IsAntialias = true };
             c.DrawCircle(lx + 3.5f, ly - 3.5f, 3.3f, dotP);
-            string txt = $"{LocaleService.Tr(ser.Name)} {FmtVal(v, s.Prefix, s.Suffix)}";
             legendPaint.Color = col;
             c.DrawText(txt, lx + 11f, ly, legendPaint);
             lx += legendPaint.MeasureText(txt) + 22f;
         }
-        if (dispIdx >= 0 && dispIdx < s.Labels.Count && !string.IsNullOrWhiteSpace(s.Labels[dispIdx]))
+        if (dispIdx >= 0 && dispIdx < phases?.Count && phases[dispIdx] is { Label.Length: > 0 } phaseAtPointer &&
+            lx + legendPaint.MeasureText(LocaleService.Tr(phaseAtPointer.Label)) < legendEnd)
+        {
+            var hue = phaseAtPointer.Color;
+            legendPaint.Color = new SKColor(hue.R, hue.G, hue.B);
+            c.DrawText(LocaleService.Tr(phaseAtPointer.Label), lx, ly, legendPaint);
+            lx += legendPaint.MeasureText(LocaleService.Tr(phaseAtPointer.Label)) + 18;
+        }
+        if (dispIdx >= 0 && dispIdx < s.Labels.Count && !string.IsNullOrWhiteSpace(s.Labels[dispIdx])
+            && lx + axisPaint.MeasureText(s.Labels[dispIdx]) < legendEnd)
         {
             axisPaint.TextAlign = SKTextAlign.Left;
             c.DrawText(s.Labels[dispIdx], lx, ly, axisPaint);
@@ -508,7 +539,7 @@ public sealed class LineChartControl : Control
         double a = Math.Abs(v);
         string num = a >= 1000 ? v.ToString("N2", CultureInfo.InvariantCulture)
             : a >= 1 ? v.ToString("0.00", CultureInfo.InvariantCulture)
-            : v.ToString("0.0000", CultureInfo.InvariantCulture);
+            : v.ToString("0.00##", CultureInfo.InvariantCulture);
         return $"{prefix}{num}{suffix}";
     }
 }

@@ -1,59 +1,62 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:PrismQuantDesktop.Services">
   <Styles.Resources>
-    <!-- PrismQuant Institutional · Apple macOS Pro 通透亚克力毛玻璃体系 (DESIGN.md) -->
-    <SolidColorBrush x:Key="SurfaceBaseBrush" Color="#520B0D12" />
-    <SolidColorBrush x:Key="SurfaceSidebarBrush" Color="#6E0D1017" />
-    <SolidColorBrush x:Key="SurfaceCardBrush" Color="#66151923" />
-    <SolidColorBrush x:Key="SurfaceElevatedBrush" Color="#84202636" />
-    <SolidColorBrush x:Key="SurfaceSubtleBrush" Color="#4C0E121B" />
-    <SolidColorBrush x:Key="SurfaceDialogBrush" Color="#F0141822" />
-    <SolidColorBrush x:Key="SurfacePopupGlassBrush" Color="#82141925" />
-    <SolidColorBrush x:Key="BorderSubtleBrush" Color="#1EFFFFFF" />
-    <SolidColorBrush x:Key="BorderHoverBrush" Color="#36FFFFFF" />
-    <SolidColorBrush x:Key="BorderStrongBrush" Color="#2EFFFFFF" />
-
-    <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F7FA" />
-    <SolidColorBrush x:Key="TextSecondaryBrush" Color="#B8C2D1" />
-    <SolidColorBrush x:Key="TextMutedBrush" Color="#8592A6" />
-
-    <SolidColorBrush x:Key="AccentBlueBrush" Color="#0A84FF" />
-    <SolidColorBrush x:Key="AccentBlueTextBrush" Color="#409CFF" />
-    <SolidColorBrush x:Key="AccentBlueBgBrush" Color="#240A84FF" />
-    <SolidColorBrush x:Key="GainBrush" Color="#30D158" />
-    <SolidColorBrush x:Key="GainBgBrush" Color="#1E30D158" />
-    <SolidColorBrush x:Key="LossBrush" Color="#FF453A" />
-    <SolidColorBrush x:Key="LossBgBrush" Color="#20FF453A" />
-    <SolidColorBrush x:Key="WarnBrush" Color="#FF9F0A" />
-    <SolidColorBrush x:Key="WarnBgBrush" Color="#1EFF9F0A" />
+    <!-- 主题色在启动与切换外观时由 WorkstationTheme 统一写入。 -->
+    <SolidColorBrush x:Key="GainBgBrush" Color="#1E32C99C" />
+    <SolidColorBrush x:Key="LossBgBrush" Color="#20FF7485" />
+    <SolidColorBrush x:Key="WarnBgBrush" Color="#1EF6BD65" />
 
     <FontFamily x:Key="FontUi">fonts:PrismQuant#MiSans, Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic, Segoe UI</FontFamily>
     <FontFamily x:Key="FontMono">Cascadia Mono, Consolas, fonts:PrismQuant#MiSans, Microsoft YaHei UI, Microsoft JhengHei UI, Yu Gothic UI, Malgun Gothic</FontFamily>
   </Styles.Resources>
 
+  <!-- 保留原生轨道和展开动画，收起时只缩窄，不向内容区平移。 -->
+  <Style Selector="ScrollBar:vertical /template/ Thumb">
+    <Setter Property="HorizontalAlignment" Value="Right"/>
+  </Style>
+  <Style Selector="ScrollBar:vertical[IsExpanded=false] /template/ Thumb">
+    <Setter Property="RenderTransform" Value="scaleX(0.35)"/>
+  </Style>
+  <Style Selector="ScrollBar:vertical /template/ RepeatButton#PART_LineUpButton, ScrollBar:vertical /template/ RepeatButton#PART_LineDownButton">
+    <Setter Property="IsVisible" Value="False"/>
+  </Style>
+  <Style Selector="ScrollBar:vertical[IsExpanded=true] /template/ Grid#Root">
+    <Setter Property="Background" Value="Transparent"/>
+  </Style>
+  <Style Selector="ScrollBar:vertical /template/ Rectangle#TrackRect">
+    <Setter Property="IsVisible" Value="False"/>
+  </Style>
+  <Style Selector="Window.wide-thumb ScrollBar:vertical[IsExpanded=false] /template/ Thumb">
+    <Setter Property="RenderTransform" Value="scaleX(1)"/>
+  </Style>
   <!-- Win11 亚克力像素对齐基准（纯灰度抗锯齿 RenderOptions.TextRenderingMode=Antialias 在 NativeWindowChrome & FontManagerService 中统一施加到全部 Window/PopupRoot） -->
   <Style Selector="Window">
     <Setter Property="UseLayoutRounding" Value="True" />
   </Style>
 
   <Style Selector="PopupRoot">
+    <Setter Property="TransparencyLevelHint" Value="AcrylicBlur,None" />
+    <Setter Property="TransparencyBackgroundFallback" Value="{DynamicResource SurfaceDialogBrush}" />
+    <Setter Property="Background" Value="Transparent" />
     <Setter Property="UseLayoutRounding" Value="True" />
   </Style>
 
   <!-- 全局 Skia 清晰文字基准 -->
   <Style Selector="TextBlock">
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
 
   <Style Selector="TextBlock.muted">
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
   </Style>
 
   <Style Selector="TextBlock.caption">
-    <Setter Property="Foreground" Value="{DynamicResource TextMutedBrush}" />
-    <Setter Property="FontSize" Value="11" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextMutedBrush}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
   </Style>
 
   <Style Selector="TextBlock.mono">
@@ -61,120 +64,111 @@
   </Style>
 
   <Style Selector="TextBlock.h1">
-    <Setter Property="FontSize" Value="20" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Value}" />
     <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
 
   <Style Selector="TextBlock.section">
-    <Setter Property="FontSize" Value="13.5" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Label}" />
     <Setter Property="FontWeight" Value="Medium" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
 
-  <!-- 玻璃卡片容器 -->
+  <!-- 数据面板与设置分组共用轮廓，读数区域单独压暗。 -->
+  <Style Selector="Border.card, Border.bento-pane, Border.apple-hero, Border.apple-tile, Border.settings-group">
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfacePanelBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PaneOutlineBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="ClipToBounds" Value="True" />
+  </Style>
   <Style Selector="Border.card">
-    <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="Padding" Value="14,12" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.PanelPadding}" />
+  </Style>
+  <Style Selector="Border.settings-group, Border.apple-hero, Border.apple-tile">
+    <Setter Property="Background" Value="{DynamicResource SurfaceGroupBrush}" />
   </Style>
 
-  <!-- Win11 Bento 悬浮圆角玻璃面板（彻底告别直角双层丑分界线） -->
-  <Style Selector="Border.bento-pane">
-    <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="10" />
+  <Style Selector="Border.settings-group">
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Border.settings-group Border.settings-group">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="Border.monitor">
+    <Setter Property="CornerRadius" Value="0" />
     <Setter Property="ClipToBounds" Value="True" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfacePanelBrush}" />
   </Style>
-
-  <!-- Apple macOS Sonoma Pro 旗舰资产 Hero 玻璃面板（14px 大圆角 + 柔亮顶部高光层次） -->
-  <Style Selector="Border.apple-hero">
-    <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
-    <Setter Property="BorderBrush" Value="#2AFFFFFF" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="14" />
-    <Setter Property="ClipToBounds" Value="True" />
+  <Style Selector="Border.monitor.open">
+    <Setter Property="Background" Value="{DynamicResource SurfacePopupGlassBrush}" />
   </Style>
-
-  <Style Selector="Border.apple-tile">
-    <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="11" />
-    <Setter Property="ClipToBounds" Value="True" />
-  </Style>
-
   <Style Selector="Border.pane-header">
-    <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="0,0,0,1" />
-    <Setter Property="Height" Value="34" />
-    <Setter Property="Padding" Value="13,0" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Height" Value="{x:Static ui:UiScale.Tab}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.FieldPadding}" />
+  </Style>
+
+  <Style Selector="ProgressBar">
+    <Setter Property="Background" Value="{DynamicResource MeterTrackBrush}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentBlueBrush}" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Small}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding CornerRadius}" ClipToBounds="True">
+          <Border Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"
+                  CornerRadius="{TemplateBinding CornerRadius}" />
+        </Border>
+      </ControlTemplate>
+    </Setter>
   </Style>
 
   <Style Selector="Border.toolbar">
-    <Setter Property="Background" Value="{DynamicResource SurfaceSidebarBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="0,0,0,1" />
-    <Setter Property="MinHeight" Value="44" />
-    <Setter Property="Padding" Value="12,5" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="ClipToBounds" Value="True" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceBarBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PaneOutlineBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="MinHeight" Value="{x:Static ui:UiScale.Toolbar}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
   </Style>
 
-  <!-- 隐形优雅呼吸拖拽缝：平时完全透明零杂线，鼠标悬停才柔和浮现居中细胶囊 -->
-  <Style Selector="GridSplitter.bento-split">
+  <!-- 保留完整拖动区域，只在悬停时显示短手柄。 -->
+  <Style Selector="GridSplitter.bento-split, GridSplitter.bento-split-h">
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Focusable" Value="False" />
     <Setter Property="Template">
       <ControlTemplate>
         <Border Background="Transparent">
-          <Border x:Name="PART_Grip"
-                  CornerRadius="2"
-                  Background="Transparent"
-                  HorizontalAlignment="Center"
-                  VerticalAlignment="Center"
-                  Width="3"
-                  Height="32" />
+          <Border x:Name="PART_Grip" HorizontalAlignment="Center" VerticalAlignment="Center"
+                  CornerRadius="{x:Static ui:UiScale.Small}" />
         </Border>
       </ControlTemplate>
     </Setter>
   </Style>
   <Style Selector="GridSplitter.bento-split:pointerover /template/ Border#PART_Grip">
-    <Setter Property="Background" Value="{DynamicResource BorderHoverBrush}" />
-  </Style>
-
-  <Style Selector="GridSplitter.bento-split-h">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Focusable" Value="False" />
-    <Setter Property="Template">
-      <ControlTemplate>
-        <Border Background="Transparent">
-          <Border x:Name="PART_Grip"
-                  CornerRadius="2"
-                  Background="Transparent"
-                  HorizontalAlignment="Center"
-                  VerticalAlignment="Center"
-                  Width="36"
-                  Height="3" />
-        </Border>
-      </ControlTemplate>
-    </Setter>
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Width" Value="2" />
+    <Setter Property="Height" Value="32" />
   </Style>
   <Style Selector="GridSplitter.bento-split-h:pointerover /template/ Border#PART_Grip">
-    <Setter Property="Background" Value="{DynamicResource BorderHoverBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Width" Value="32" />
+    <Setter Property="Height" Value="2" />
   </Style>
 
   <!-- ═══════════════════════════════════════════════════════════════════════════
-       全站零闪烁单一数据源按钮体系：
+       统一普通按钮与带类名按钮的呈现模板：
        1. 统一使用自定义 ControlTemplate（PART_Bg + PART_Body），物理切断 FluentAvalonia 对
           PART_ContentPresenter 的悬停/按下覆写，彻底杜绝双层方块叠加与“闪两三下又没了”。
        2. PART_Body 设置 IsHitTestVisible=False，鼠标扫过图标/文字/间距时永不抖动触发 pointerover。
        3. 彻底关闭 Transitions，所有悬停/按下状态直接修改 Button 自身属性，单一数据源零竞态。
        ═══════════════════════════════════════════════════════════════════════════ -->
-  <Style Selector="Button.ghost, Button.primary, Button.accent, Button.login-primary, Button.success, Button.danger, Button.icon-btn, Button.win-cap, Button.win-close, Button.seg, Button.seg-active, Button.apple-seg, Button.apple-seg-active, Button.venue-pill, Button.venue-pill-active, Button.salt-row, Button.nav-item, Button.nav-item-active, Button.set-nav, Button.set-nav-active, Button.flat-tab, Button.flat-tab-active">
+  <Style Selector="Button">
     <Setter Property="Transitions" Value="{x:Null}" />
+    <Setter Property="RenderTransformOrigin" Value="50%,50%" />
     <Setter Property="Template">
       <ControlTemplate>
         <Border Name="PART_Bg"
@@ -199,23 +193,42 @@
     </Setter>
   </Style>
 
+  <Style Selector="Button:pointerover /template/ Border#PART_Bg">
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderHoverBrush}" />
+  </Style>
+  <Style Selector="Button.guide-choice:pointerover /template/ Border#PART_Bg">
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.guide-choice:focus-visible /template/ Border#PART_Bg">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBlueTextBrush}" />
+  </Style>
+  <Style Selector="Button.guide-choice:not(.selected):pointerover /template/ Border#PART_Bg">
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+  </Style>
+  <Style Selector="Button:disabled /template/ Border#PART_Bg">
+    <Setter Property="Opacity" Value="0.6" />
+  </Style>
+  <Style Selector="ComboBox /template/ Border, ComboBoxItem /template/ ContentPresenter, MenuItem /template/ Border, MenuItem /template/ ContentPresenter, TextBox /template/ Border, ToggleButton /template/ ContentPresenter">
+    <Setter Property="Transitions" Value="{x:Null}" />
+  </Style>
+
   <!-- 高级克制现代按钮体系 -->
   <Style Selector="Button.ghost">
-    <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="Padding" Value="11,5" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.ghost:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderHoverBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="BorderBrush" Value="{x:Static ui:ThemeInk.BorderHoverBrush}" />
   </Style>
   <Style Selector="Button.ghost:pressed">
     <Setter Property="Opacity" Value="0.88" />
@@ -224,65 +237,71 @@
   <Style Selector="Button.primary, Button.accent">
     <Setter Property="Background" Value="{DynamicResource AccentBlueBrush}" />
     <Setter Property="Foreground" Value="#FFFFFF" />
-    <Setter Property="BorderBrush" Value="#24FFFFFF" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="7" />
-    <Setter Property="Padding" Value="12,5" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
+  <Style Selector="Button.primary :is(TextBlock), Button.accent :is(TextBlock), Button.login-primary :is(TextBlock)">
+    <Setter Property="Foreground" Value="#FFFFFF" />
+  </Style>
   <Style Selector="Button.primary:pointerover, Button.accent:pointerover">
-    <Setter Property="Background" Value="#2C95FF" />
+    <Setter Property="Background" Value="{DynamicResource PrimaryHoverBrush}" />
     <Setter Property="Foreground" Value="#FFFFFF" />
   </Style>
   <Style Selector="Button.primary:pressed, Button.accent:pressed">
-    <Setter Property="Background" Value="#0070E0" />
+    <Setter Property="Background" Value="{DynamicResource PrimaryDownBrush}" />
   </Style>
 
   <!-- 登录主按钮（零泛白、零闪烁、克制纯色悬停加深） -->
   <Style Selector="Button.login-primary">
-    <Setter Property="Background" Value="#1677FF" />
+    <Setter Property="Background" Value="{DynamicResource AccentBlueBrush}" />
     <Setter Property="Foreground" Value="#FFFFFF" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Dialog}" />
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.login-primary:pointerover">
-    <Setter Property="Background" Value="#0958D9" />
+    <Setter Property="Background" Value="{DynamicResource PrimaryHoverBrush}" />
     <Setter Property="Foreground" Value="#FFFFFF" />
   </Style>
   <Style Selector="Button.login-primary:pressed">
-    <Setter Property="Background" Value="#003EB3" />
+    <Setter Property="Background" Value="{DynamicResource PrimaryDownBrush}" />
     <Setter Property="Foreground" Value="#FFFFFF" />
   </Style>
+  <Style Selector="Button.ghost:disabled, Button.primary:disabled, Button.accent:disabled, Button.success:disabled, Button.danger:disabled, Button.icon-btn:disabled">
+    <Setter Property="Opacity" Value="0.52" />
+    <Setter Property="Cursor" Value="Arrow" />
+  </Style>
   <Style Selector="Button.login-primary:disabled">
-    <Setter Property="Background" Value="#93C5FD" />
+    <Setter Property="Background" Value="{DynamicResource AccentBlueBrush}" />
     <Setter Property="Foreground" Value="#FFFFFF" />
-    <Setter Property="Opacity" Value="0.85" />
+    <Setter Property="Opacity" Value="0.92" />
   </Style>
 
   <!-- Apple macOS Sonoma 分段槽（Segmented Control）：沉底暗槽 + 柔润半透明玻璃滑块，绝无厚重描边 -->
   <Style Selector="Border.apple-seg-track">
-    <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceBarBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderGroupBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="Padding" Value="2" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.Tight}" />
   </Style>
   <Style Selector="Button.apple-seg">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="Padding" Value="11,4" />
-    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.SegmentPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
     <Setter Property="Cursor" Value="Hand" />
@@ -290,17 +309,17 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.apple-seg:pointerover">
-    <Setter Property="Background" Value="#14FFFFFF" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
   <Style Selector="Button.apple-seg-active">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-    <Setter Property="BorderBrush" Value="#24FFFFFF" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceSelectedBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PaneOutlineBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="Padding" Value="11,4" />
-    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.SegmentPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
     <Setter Property="Cursor" Value="Hand" />
@@ -308,45 +327,7 @@
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.apple-seg-active:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-  </Style>
-
-  <!-- Apple macOS Pro 多券商/交易所官方品牌胶囊（承载 4K Logo + 名称 + 状态指示灯，零闪烁模板） -->
-  <Style Selector="Button.venue-pill">
-    <Setter Property="Background" Value="{DynamicResource SurfaceSubtleBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="10" />
-    <Setter Property="Padding" Value="10,6" />
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="FontWeight" Value="Medium" />
-    <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
-    <Setter Property="Cursor" Value="Hand" />
-    <Setter Property="HorizontalContentAlignment" Value="Center" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-  </Style>
-  <Style Selector="Button.venue-pill:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource BorderHoverBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-  </Style>
-  <Style Selector="Button.venue-pill-active">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
-    <Setter Property="BorderBrush" Value="#480A84FF" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="10" />
-    <Setter Property="Padding" Value="10,6" />
-    <Setter Property="FontSize" Value="12" />
-    <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
-    <Setter Property="Cursor" Value="Hand" />
-    <Setter Property="HorizontalContentAlignment" Value="Center" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-  </Style>
-  <Style Selector="Button.venue-pill-active:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceSelectedBrush}" />
   </Style>
 
   <Style Selector="Button.success">
@@ -354,9 +335,9 @@
     <Setter Property="Foreground" Value="{DynamicResource GainBrush}" />
     <Setter Property="BorderBrush" Value="#4822C55E" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="Padding" Value="11,5" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -371,12 +352,12 @@
 
   <Style Selector="Button.danger">
     <Setter Property="Background" Value="{DynamicResource LossBgBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource LossBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.LossBrush}" />
     <Setter Property="BorderBrush" Value="#48EF4444" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="Padding" Value="11,5" />
-    <Setter Property="FontSize" Value="12" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -392,17 +373,17 @@
   <!-- 顶栏透明纯图标按钮 -->
   <Style Selector="Button.icon-btn">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="Padding" Value="6" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Pill}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.CompactPadding}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.icon-btn:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
   <Style Selector="Button.icon-btn:pressed">
     <Setter Property="Opacity" Value="0.82" />
@@ -411,18 +392,18 @@
   <!-- 窗口三键 -->
   <Style Selector="Button.win-cap">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="CornerRadius" Value="0" />
-    <Setter Property="Width" Value="42" />
-    <Setter Property="Height" Value="42" />
+    <Setter Property="Width" Value="44" />
+    <Setter Property="Height" Value="{x:Static ui:UiScale.TitleBar}" />
     <Setter Property="Padding" Value="0" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.win-cap:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
   <Style Selector="Button.win-close:pointerover">
     <Setter Property="Background" Value="#E81123" />
@@ -432,153 +413,225 @@
   <!-- 周期分段槽按钮 -->
   <Style Selector="Button.seg">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="5" />
-    <Setter Property="Padding" Value="9,3" />
-    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.SegmentPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.seg:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
   <Style Selector="Button.seg-active">
-    <Setter Property="Background" Value="#2A3B82F6" />
-    <Setter Property="Foreground" Value="{DynamicResource AccentBlueTextBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceSelectedBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
     <Setter Property="FontWeight" Value="SemiBold" />
-    <Setter Property="BorderBrush" Value="#883B82F6" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="Padding" Value="9,3" />
-    <Setter Property="FontSize" Value="11.5" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.SegmentPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Caption}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.seg-active:pointerover">
-    <Setter Property="Background" Value="#343B82F6" />
+    <Setter Property="Background" Value="{DynamicResource SurfaceSelectedBrush}" />
+  </Style>
+
+  <Style Selector="Button.buy-yes TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource GainBrush}" />
+  </Style>
+  <Style Selector="Button.buy-yes.seg, Button.buy-yes.seg-active">
+    <Setter Property="Foreground" Value="{DynamicResource GainBrush}" />
+  </Style>
+  <Style Selector="Button.buy-no TextBlock">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.LossBrush}" />
+  </Style>
+  <Style Selector="Button.buy-no.seg, Button.buy-no.seg-active">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.LossBrush}" />
+  </Style>
+  <Style Selector="Button.buy-yes.seg-active, Button.buy-yes.seg, Button.buy-yes.seg:pointerover">
+    <Setter Property="Background" Value="{DynamicResource GainBgBrush}" />
+  </Style>
+  <Style Selector="Button.buy-no.seg-active, Button.buy-no.seg, Button.buy-no.seg:pointerover">
+    <Setter Property="Background" Value="{DynamicResource LossBgBrush}" />
+  </Style>
+  <Style Selector="Button.buy-yes.seg-active, Button.buy-no.seg-active">
+    <Setter Property="BorderBrush" Value="{Binding Foreground, RelativeSource={RelativeSource Self}}" />
+    <Setter Property="BorderThickness" Value="1" />
   </Style>
 
   <!-- 椒盐音乐同款内缩圆角悬浮列表行（单一数据源纯净高亮，绝无闪跳与直角穿帮） -->
   <Style Selector="Button.salt-row">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
     <Setter Property="Margin" Value="5,2.5" />
-    <Setter Property="Padding" Value="14,12" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.PanelPadding}" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>
   <Style Selector="Button.salt-row:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
   </Style>
   <Style Selector="Button.salt-row:pressed">
     <Setter Property="Opacity" Value="0.86" />
   </Style>
 
-  <!-- 侧边栏紧凑导航项（去蓝竖条、纯净单层圆角高光） -->
-  <Style Selector="Button.nav-item">
+  <Style Selector="Button.workspace-tab">
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
+    <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.TabPadding}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="7" />
-    <Setter Property="Margin" Value="5,2" />
-    <Setter Property="Padding" Value="4,7" />
-    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.workspace-tab:pointerover, Button.workspace-tab:focus-visible">
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
+  </Style>
+  <Style Selector="Button.workspace-tab.current">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceSelectedBrush}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+
+  <Style Selector="Button.workspace-tab /template/ ContentPresenter#PART_Body TextBlock">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
+  </Style>
+  <Style Selector="Button.workspace-tab.current /template/ ContentPresenter#PART_Body TextBlock">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
+  </Style>
+
+  <!-- 主导航在常驻侧栏和抽屉中使用同一套选中态。 -->
+  <Style Selector="Button.rail-item">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="HorizontalAlignment" Value="Stretch" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>
-  <Style Selector="Button.nav-item:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+  <Style Selector="Button.rail-item Path">
+    <Setter Property="Fill" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
   </Style>
-  <Style Selector="Button.nav-item:pressed">
-    <Setter Property="Opacity" Value="0.85" />
+  <Style Selector="Button.rail-item TextBlock.rail-label">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
   </Style>
-  <Style Selector="Button.nav-item-active">
-    <Setter Property="Background" Value="{DynamicResource AccentBlueBgBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource AccentBlueTextBrush}" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="7" />
-    <Setter Property="Margin" Value="5,2" />
-    <Setter Property="Padding" Value="4,7" />
-    <Setter Property="HorizontalAlignment" Value="Stretch" />
-    <Setter Property="HorizontalContentAlignment" Value="Center" />
-    <Setter Property="VerticalContentAlignment" Value="Center" />
-    <Setter Property="Cursor" Value="Hand" />
+  <Style Selector="Button.rail-item:pointerover">
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
   </Style>
-  <Style Selector="Button.nav-item-active:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AccentBlueBgBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource AccentBlueTextBrush}" />
+  <Style Selector="Button.rail-item.current">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="Button.rail-item.current TextBlock.rail-label">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="Button.rail-item.current Path">
+    <Setter Property="Fill" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
+  </Style>
+  <Style Selector="Button.rail-item.stop Path">
+    <Setter Property="Fill" Value="{x:Static ui:ThemeInk.LossBrush}" />
+  </Style>
+  <Style Selector="Button.rail-item.stop">
+    <Setter Property="Background" Value="{DynamicResource LossBgBrush}" />
+  </Style>
+  <Style Selector="Button.rail-item.stop TextBlock.rail-label">
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.LossBrush}" />
+  </Style>
+  <Style Selector="Button.rail-item.stop:pointerover">
+    <Setter Property="Background" Value="#32EF596F" />
+  </Style>
+  <Style Selector="Button.rail-item:focus-visible">
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceSelectedBrush}" />
+  </Style>
+  <Style Selector="Button.icon-btn:focus-visible">
+    <Setter Property="BorderBrush" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+  </Style>
+  <Style Selector="Button.rail-item:pressed">
+    <Setter Property="Opacity" Value="0.78" />
   </Style>
 
   <!-- 设置左侧分区项 -->
+  <Style Selector="Button.set-nav-active TextBlock">
+    <Setter Property="Foreground" Value="{DynamicResource AccentBlueTextBrush}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
   <Style Selector="Button.set-nav">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
     <Setter Property="Margin" Value="2,0.5" />
-    <Setter Property="Padding" Value="10,6.5" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>
   <Style Selector="Button.set-nav:pointerover">
-    <Setter Property="Background" Value="{DynamicResource SurfaceElevatedBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
   <Style Selector="Button.set-nav:pressed">
     <Setter Property="Opacity" Value="0.85" />
   </Style>
   <Style Selector="Button.set-nav-active">
-    <Setter Property="Background" Value="{DynamicResource AccentBlueBgBrush}" />
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceSelectedBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
     <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="6" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
     <Setter Property="Margin" Value="2,0.5" />
-    <Setter Property="Padding" Value="10,6.5" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
     <Setter Property="HorizontalAlignment" Value="Stretch" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>
   <Style Selector="Button.set-nav-active:pointerover">
-    <Setter Property="Background" Value="{DynamicResource AccentBlueBgBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceSelectedBrush}" />
   </Style>
 
   <!-- 扁平金融 Tab 按钮 -->
   <Style Selector="Button.flat-tab">
     <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
     <Setter Property="BorderBrush" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0,0,0,2" />
-    <Setter Property="CornerRadius" Value="0" />
-    <Setter Property="Padding" Value="12,8" />
-    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.TabPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
   <Style Selector="Button.flat-tab:pointerover">
-    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceHoverBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
   </Style>
   <Style Selector="Button.flat-tab-active">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="Foreground" Value="{DynamicResource AccentBlueTextBrush}" />
-    <Setter Property="BorderBrush" Value="{DynamicResource AccentBlueBrush}" />
-    <Setter Property="BorderThickness" Value="0,0,0,2" />
-    <Setter Property="CornerRadius" Value="0" />
-    <Setter Property="Padding" Value="12,8" />
-    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceSelectedBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
+    <Setter Property="BorderThickness" Value="0" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.TabPadding}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="Cursor" Value="Hand" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
@@ -586,22 +639,29 @@
   </Style>
 
   <!-- 输入框与高实度下拉框（彻底杜绝透明穿帮与空值显示问题） -->
+  <Style Selector="TextBox, ComboBox">
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceFieldBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+    <Setter Property="Foreground" Value="{x:Static ui:ThemeInk.TextPrimaryBrush}" />
+  </Style>
+
   <Style Selector="TextBox">
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
-    <Setter Property="FontSize" Value="12.5" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="MinHeight" Value="32" />
-    <Setter Property="Padding" Value="10,6" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="MinHeight" Value="{x:Static ui:UiScale.Control}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.ButtonPadding}" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
   </Style>
 
   <Style Selector="ComboBox">
+    <Setter Property="BorderBrush" Value="{DynamicResource PaneOutlineBrush}" />
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
-    <Setter Property="FontSize" Value="12.5" />
-    <Setter Property="CornerRadius" Value="6" />
-    <Setter Property="MinHeight" Value="32" />
-    <Setter Property="Height" Value="32" />
-    <Setter Property="Padding" Value="10,0,8,0" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
+    <Setter Property="MinHeight" Value="{x:Static ui:UiScale.Control}" />
+    <Setter Property="Height" Value="{x:Static ui:UiScale.Control}" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.FieldPadding}" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Cursor" Value="Hand" />
@@ -612,104 +672,158 @@
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
-    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="MinHeight" Value="{x:Static ui:UiScale.CompactControl}" />
   </Style>
   <Style Selector="CheckBox /template/ ContentPresenter#PART_ContentPresenter">
     <Setter Property="VerticalAlignment" Value="Center" />
-    <Setter Property="Margin" Value="6,1.5,0,0" />
+    <Setter Property="Margin" Value="8,0,0,0" />
   </Style>
 
   <!-- 统一开关控件垂直基线（消除与 ComboBox / Button 并排时下沉错位） -->
   <Style Selector="ToggleSwitch">
     <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
-    <Setter Property="FontSize" Value="12.5" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
     <Setter Property="VerticalAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
     <Setter Property="Padding" Value="0" />
     <Setter Property="Margin" Value="0" />
-    <Setter Property="MinHeight" Value="32" />
+    <Setter Property="MinHeight" Value="{x:Static ui:UiScale.Control}" />
     <Setter Property="Cursor" Value="Hand" />
   </Style>
 
-  <!-- 登录框纯净全边框输入框（彻底去除 FluentAvalonia 默认焦点底部 2px 粗蓝线） -->
-  <Style Selector="TextBox.clean-input">
-    <Setter Property="Background" Value="#FFFFFF" />
-    <Setter Property="Foreground" Value="#111827" />
-    <Setter Property="BorderBrush" Value="#D1D5DB" />
+  <Style Selector="TextBox.login-field /template/ Border#PART_BorderElement, TextBox.settings-field /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{x:Static ui:ThemeInk.SurfaceFieldBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
     <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Medium}" />
   </Style>
-  <Style Selector="TextBox.clean-input /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="#FFFFFF" />
-    <Setter Property="BorderBrush" Value="#D1D5DB" />
-    <Setter Property="BorderThickness" Value="1" />
-    <Setter Property="CornerRadius" Value="8" />
+  <Style Selector="TextBox.login-field:pointerover /template/ Border#PART_BorderElement, TextBox.settings-field:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="BorderBrush" Value="{x:Static ui:ThemeInk.BorderHoverBrush}" />
   </Style>
-  <Style Selector="TextBox.clean-input:pointerover /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="#FFFFFF" />
-    <Setter Property="BorderBrush" Value="#9CA3AF" />
-    <Setter Property="BorderThickness" Value="1" />
-  </Style>
-  <Style Selector="TextBox.clean-input:focus /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="#FFFFFF" />
-    <Setter Property="BorderBrush" Value="#374151" />
-    <Setter Property="BorderThickness" Value="1" />
-  </Style>
-  <Style Selector="TextBox.clean-input:focus-within /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="#FFFFFF" />
-    <Setter Property="BorderBrush" Value="#374151" />
-    <Setter Property="BorderThickness" Value="1" />
+  <Style Selector="TextBox:focus /template/ Border#PART_BorderElement, TextBox:focus-within /template/ Border#PART_BorderElement">
+    <Setter Property="Background" Value="{DynamicResource SurfaceDialogBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBlueTextBrush}" />
+    <Setter Property="BorderThickness" Value="2" />
   </Style>
 
-  <!-- 顶部全局搜索框透明内嵌态 -->
-  <Style Selector="TextBox.search-bare">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="MinHeight" Value="24" />
-    <Setter Property="Padding" Value="2,0" />
-    <Setter Property="CornerRadius" Value="0" />
+  <!-- 搜索只保留编辑器与中文合成输入。背景与图标分层绘制，焦点不改变文字位置。 -->
+  <Style Selector="TextBox.terminal-search">
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.SearchPadding}" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Panel>
+          <Border Name="SearchSurface" Background="{x:Static ui:ThemeInk.SurfaceFieldBrush}"
+                  CornerRadius="{x:Static ui:UiScale.Medium}" />
+          <Grid ColumnDefinitions="Auto,*,Auto" Margin="2,0" VerticalAlignment="Stretch">
+            <ContentPresenter Content="{TemplateBinding InnerLeftContent}" VerticalContentAlignment="Center" />
+            <Panel Grid.Column="1" Margin="{TemplateBinding Padding}" ClipToBounds="True" Cursor="Ibeam">
+              <TextBlock Name="SearchHint" Text="{TemplateBinding Watermark}" VerticalAlignment="Center"
+                         FontSize="{TemplateBinding FontSize}" TextTrimming="CharacterEllipsis"
+                         IsHitTestVisible="False" Foreground="{x:Static ui:ThemeInk.TextSecondaryBrush}">
+                <TextBlock.IsVisible>
+                  <MultiBinding Converter="{x:Static BoolConverters.And}">
+                    <Binding RelativeSource="{RelativeSource TemplatedParent}" Path="Text" Converter="{x:Static StringConverters.IsNullOrEmpty}"/>
+                    <Binding ElementName="PART_TextPresenter" Path="PreeditText" Converter="{x:Static StringConverters.IsNullOrEmpty}"/>
+                  </MultiBinding>
+                </TextBlock.IsVisible>
+              </TextBlock>
+              <ScrollViewer Name="PART_ScrollViewer" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+                <TextPresenter Name="PART_TextPresenter" Text="{TemplateBinding Text, Mode=TwoWay}"
+                               VerticalAlignment="Center" TextAlignment="{TemplateBinding TextAlignment}"
+                               CaretIndex="{TemplateBinding CaretIndex}" CaretBlinkInterval="{TemplateBinding CaretBlinkInterval}"
+                               CaretBrush="{x:Static ui:ThemeInk.AccentBlueTextBrush}" SelectionBrush="{TemplateBinding SelectionBrush}"
+                               SelectionForegroundBrush="{TemplateBinding SelectionForegroundBrush}"
+                               SelectionStart="{TemplateBinding SelectionStart}" SelectionEnd="{TemplateBinding SelectionEnd}" />
+              </ScrollViewer>
+            </Panel>
+            <ContentPresenter Grid.Column="2" Content="{TemplateBinding InnerRightContent}" VerticalContentAlignment="Center" />
+          </Grid>
+        </Panel>
+      </ControlTemplate>
+    </Setter>
   </Style>
-  <Style Selector="TextBox.search-bare /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-    <Setter Property="CornerRadius" Value="0" />
+  <Style Selector="TextBox.terminal-search:focus-within /template/ Border#SearchSurface">
+    <Setter Property="Background" Value="{DynamicResource SurfaceDialogBrush}" />
   </Style>
-  <Style Selector="TextBox.search-bare:pointerover /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
+  <Style Selector="TextBox.terminal-search Path.search-lens">
+    <Setter Property="Fill" Value="{x:Static ui:ThemeInk.TextSecondaryBrush}" />
   </Style>
-  <Style Selector="TextBox.search-bare:focus /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
-  </Style>
-  <Style Selector="TextBox.search-bare:focus-within /template/ Border#PART_BorderElement">
-    <Setter Property="Background" Value="Transparent" />
-    <Setter Property="BorderThickness" Value="0" />
+  <Style Selector="TextBox.terminal-search:focus-within Path.search-lens">
+    <Setter Property="Fill" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}" />
   </Style>
 
   <!-- 右键菜单高级圆角阴影 -->
+  <Style Selector="FlyoutPresenter.news">
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="FlyoutPresenter, MenuFlyoutPresenter, ContextMenu">
+    <Setter Property="Background" Value="{DynamicResource SurfacePopupGlassBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PaneOutlineBrush}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Dialog}" />
+  </Style>
+  <Style Selector="MenuItem, ComboBoxItem, ListBoxItem">
+    <Setter Property="MinHeight" Value="{x:Static ui:UiScale.Control}" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Small}" />
+    <Setter Property="FontFamily" Value="{DynamicResource FontUi}" />
+    <Setter Property="FontSize" Value="{x:Static ui:UiScale.Body}" />
+  </Style>
+  <Style Selector="MenuItem:pointerover /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+  </Style>
+  <!-- 整行只画一次底色，勾选和键盘焦点互不覆盖。 -->
+  <Style Selector="ComboBoxItem">
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.SegmentPadding}" />
+    <Setter Property="Margin" Value="0" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="OptionRow" Background="Transparent" Margin="{x:Static ui:UiScale.MenuInset}" Padding="{TemplateBinding Padding}"
+                CornerRadius="{x:Static ui:UiScale.Medium}">
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="{x:Static ui:UiScale.ItemGap}">
+            <Panel Width="{x:Static ui:UiScale.Label}">
+              <Path Name="OptionCheck" IsVisible="False" Data="M1 6 L5 10 L12 2"
+                    Stroke="{DynamicResource AccentBlueTextBrush}" StrokeThickness="2" StrokeLineCap="Round"
+                    StrokeJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Panel>
+            <ContentPresenter Name="PART_ContentPresenter" Grid.Column="1"
+                Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                VerticalContentAlignment="Center" Foreground="{TemplateBinding Foreground}"/>
+          </Grid>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ComboBoxItem:selected /template/ Path#OptionCheck">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="ComboBoxItem:selected /template/ Border#OptionRow, ComboBoxItem:pointerover /template/ Border#OptionRow">
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/>
+  </Style>
+  <Style Selector="ComboBoxItem:focus-visible /template/ Border#OptionRow, ComboBoxItem:pressed /template/ Border#OptionRow">
+    <Setter Property="Background" Value="{DynamicResource SurfaceSelectedBrush}"/>
+  </Style>
+  <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+  </Style>
+  <Style Selector="ListBoxItem:selected /template/ ContentPresenter">
+    <Setter Property="Background" Value="{DynamicResource SurfaceSelectedBrush}" />
+  </Style>
   <Style Selector="ContextMenu">
-    <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="Padding" Value="4" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.CompactPadding}" />
   </Style>
 
-  <!-- ComboBox 下拉菜单 Win11 Fluent 原生平滑滑入淡入（严禁使用 ScaleY 以免破坏 Popup 虚拟化视口导致只显示单行） -->
   <Style Selector="ComboBox /template/ Border#PopupBorder">
-    <Setter Property="CornerRadius" Value="8" />
-    <Setter Property="BoxShadow" Value="0 10 28 0 #55000000" />
+    <Setter Property="Padding" Value="{x:Static ui:UiScale.CompactPadding}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource PaneOutlineBrush}" />
+    <Setter Property="Background" Value="{DynamicResource SurfacePopupGlassBrush}" />
+    <Setter Property="ClipToBounds" Value="True" />
+    <Setter Property="CornerRadius" Value="{x:Static ui:UiScale.Dialog}" />
   </Style>
-  <Style Selector="ComboBox:dropdownopen /template/ Border#PopupBorder">
-    <Style.Animations>
-      <Animation Duration="0:0:0.18" Easing="CubicEaseOut" FillMode="None">
-        <KeyFrame Cue="0%">
-          <Setter Property="Opacity" Value="0.0" />
-          <Setter Property="TranslateTransform.Y" Value="-9" />
-        </KeyFrame>
-        <KeyFrame Cue="100%">
-          <Setter Property="Opacity" Value="1.0" />
-          <Setter Property="TranslateTransform.Y" Value="0" />
-        </KeyFrame>
-      </Animation>
-    </Style.Animations>
+  <Style Selector="Window.strong-focus Button:focus-visible, Window.strong-focus ComboBox:focus-visible, Window.strong-focus TextBox:focus-visible">
+    <Setter Property="BorderBrush" Value="{x:Static ui:ThemeInk.AccentBlueTextBrush}"/>
+    <Setter Property="BorderThickness" Value="{x:Static ui:UiScale.Tight}"/>
   </Style>
 </Styles>

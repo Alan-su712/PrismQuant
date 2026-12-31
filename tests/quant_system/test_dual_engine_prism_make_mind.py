@@ -123,23 +123,9 @@ def test_cross_duration_5m_15m_dominance_arb_with_dynamic_fee() -> None:
 
 def test_causal_maker_backtest_never_fills_on_same_frame() -> None:
     """对抗性零未来函数测试：单帧骤降行情下绝不可当帧自成交，必须滞后 >= 1 帧才撮合。"""
-    frames = []
-    for i in range(25):
-        # 始终处于平稳 48c/52c 盘口，绝不触及宽安全垫挂单 -> 严格应为 0 成交
-        frames.append({
-            "_ts_utc": f"2026-12-01T18:00:{i:02d}+00:00",
-            "market_id": "m-flat",
-            "underlying_symbol": "BTCUSDT",
-            "seconds_to_expiry": 240 - i,
-            "short_interval_sec": 300,
-            "spot_price": 60_000.0,
-            "window_open_price": 60_000.0,
-            "calibrated_prob_yes": 0.50,
-            "market_prob_yes": 0.50,
-            "clob_best_bid_yes": 0.48,
-            "clob_best_ask_yes": 0.52,
-            "sigma_1m_pct": 0.15,
-        })
+    from tests.quant_system.prediction_evidence import maker_frame
+
+    frames = [maker_frame(60+i, mid="m-flat", bid=.48, ask=.52, prob=.50) for i in range(25)]
     res = run_causal_maker_backtest(frames_by_market={"m-flat": frames}, min_frames_per_market=10)
     assert res["zero_lookahead_verified"] is True
     assert res["total_fills"] == 0

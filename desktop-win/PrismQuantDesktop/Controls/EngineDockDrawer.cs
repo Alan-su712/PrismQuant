@@ -4,17 +4,11 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Threading;
 using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Controls;
 
-/// <summary>
-/// 对标 VeighNa BaseMonitor + VS Code Terminal 的全局底部可停靠引擎监控抽屉 (Ctrl+~ 随时展开/收起)：
-/// - 5 大实时监控标签：活动委托 / 实时持仓 / 成交回报 / 引擎与策略日志 / 风控与对账
-/// - 订阅 BackendEventStreamService SSE 实时推送 + 增量拉取 /api/status /api/risk/overview /api/reconcile/status
-/// - 双击任意持仓行立即通过 WorkspaceLinkBroker 同步全屏 K 线与盘口
-/// </summary>
+/// <summary>当前账户的委托、成交与持仓，以及按来源区分的实盘快照。</summary>
 public sealed class EngineDockDrawer : UserControl
 {
     private sealed record OrderRow(string OrderId, string Symbol, string Side, string Qty, string Price, string Status);
@@ -26,6 +20,7 @@ public sealed class EngineDockDrawer : UserControl
     private readonly Border _bodyHost;
     private readonly TextBlock _summaryTxt;
     private readonly Button _btnToggle;
+    private readonly SaltRegion _dock;
     private readonly Dictionary<string, Button> _tabBtns = new(StringComparer.OrdinalIgnoreCase);
 
     private readonly SkiaMarketGrid _ordersGrid;
@@ -34,91 +29,93 @@ public sealed class EngineDockDrawer : UserControl
     private readonly SkiaMarketGrid _fillsGrid;
     private readonly SkiaMarketGrid _logsGrid;
     private readonly TextBlock _riskTxt;
+    private readonly ScrollViewer _riskScroll;
 
     private readonly List<LogRow> _streamLogs = [];
     private string _activeTab = "positions";
     private bool _expanded;
     private double _drawerHeight = 220;
-    private bool _refreshBusy;
+    internal double ExpandedBodyHeight => _drawerHeight;
+    private int _refreshVersion;
 
     public bool IsExpanded => _expanded;
     public event Action<bool>? ExpandedChanged;
 
-    public EngineDockDrawer(WorkstationHost host)
+    public EngineDockDrawer(WorkstationHost host, params Button[] utilities)
     {
         _host = host;
 
         var outer = new Border
         {
             BorderThickness = new Thickness(0, 1, 0, 0),
-            [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderSubtleBrush"),
-            [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceCardBrush"),
+            [!Border.BorderBrushProperty] = UiFactory.DynRes("PaneOutlineBrush"),
+            Classes = { "monitor" },
         };
 
-        var stack = new Grid { RowDefinitions = new RowDefinitions("28,Auto") };
-
-        // ─── 28px 底部抽屉头栏（永远可见，按 Ctrl+~ 或点击标签即可展开） ─────
+        var stack = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto") };
         var header = new Grid
         {
-            Height = 28,
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
-            Margin = new Thickness(10, 0, 10, 0),
+            Height = UiScale.BottomBar, ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
+            Margin = new Thickness(0, 0, UiScale.Inset, 0), ColumnSpacing = UiScale.Gap,
         };
-
-        var tabsSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (key, label) in new[]
+        var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit,
+            VerticalAlignment = VerticalAlignment.Center };
+        foreach (var utility in utilities) tools.Children.Add(utility);
+        Grid.SetColumn(tools, 2);
+        header.Children.Add(tools);
+        var tabsSp = new StackPanel { Orientation = Orientation.Horizontal };
+        _dock = new SaltRegion(tabsSp, "dock") { ClipToBounds = true };
+        foreach (var (key, label, icon) in new[]
         {
-            ("live", "实盘持仓"),
-            ("positions", "模拟持仓"),
-            ("orders", "活动委托"),
-            ("fills", "成交回报"),
-            ("logs", "引擎日志"),
-            ("risk", "风控对账"),
+            ("live", "实盘持仓", "IconBank"),
+            ("positions", "模拟持仓", "IconSector"),
+            ("orders", "活动委托", "IconOrders"),
+            ("fills", "成交回报", "IconContract"),
+            ("logs", "引擎日志", "IconJournal"),
+            ("risk", "风控对账", "IconShield"),
         })
         {
             string cap = key;
             var btn = new Button
             {
-                Content = label,
-                FontSize = 11,
+                Content = label, MinWidth = UiScale.BottomItem, Height = UiScale.BottomBar,
+                FontSize = UiScale.Caption,
                 Classes = { "apple-seg" },
-                Padding = new Thickness(9, 2),
+                Padding = new Thickness(UiScale.Inset, UiScale.Fine),
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
-            btn.Click += (_, _) =>
+            Avalonia.Automation.AutomationProperties.SetName(btn, label);
+            _dock.Bind(btn, () =>
             {
-                bool needExpand = !_expanded || _activeTab != cap;
                 _activeTab = cap;
-                if (needExpand) SetExpanded(true);
-                SwitchTabVisuals();
+                SetExpanded(true);
                 MotionEngine.PlayTactileSpring(btn);
-                _ = RefreshAsync(silent: true);
-            };
+            }, icon);
             _tabBtns[cap] = btn;
             tabsSp.Children.Add(btn);
         }
-        Grid.SetColumn(tabsSp, 0);
-        header.Children.Add(tabsSp);
+        Grid.SetColumn(_dock, 0);
+        header.Children.Add(_dock);
 
         _summaryTxt = new TextBlock
         {
-            Text = "引擎监控台就绪 · 按 Ctrl+~ 展开/收起",
-            FontSize = 11,
+            Text = "账户监控",
+            FontSize = UiScale.Caption,
             Classes = { "muted" },
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 12, 0),
+            Margin = new Thickness(UiScale.Unit, 0),
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         Grid.SetColumn(_summaryTxt, 1);
         header.Children.Add(_summaryTxt);
 
-        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var rightBtns = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, Orientation = Orientation.Horizontal, Spacing = UiScale.Unit, VerticalAlignment = VerticalAlignment.Center };
         var btnRef = new Button
         {
             Content = "刷新",
-            FontSize = 10.5,
+            FontSize = UiScale.Micro,
             Padding = new Thickness(7, 1),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = UiScale.Medium,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Cursor = new Cursor(StandardCursorType.Hand),
@@ -127,18 +124,19 @@ public sealed class EngineDockDrawer : UserControl
 
         _btnToggle = new Button
         {
-            Content = "▲ 展开 (Ctrl+~)",
-            FontSize = 10.5,
+            Content = "展开  ⌄",
+            FontSize = UiScale.Micro,
             Padding = new Thickness(8, 1),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = UiScale.Medium,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Cursor = new Cursor(StandardCursorType.Hand),
         };
+        ToolTip.SetTip(_btnToggle, "展开或收起账户监控  Ctrl + ~");
         _btnToggle.Click += (_, _) => Toggle();
         rightBtns.Children.Add(btnRef);
         rightBtns.Children.Add(_btnToggle);
-        Grid.SetColumn(rightBtns, 2);
+        Grid.SetColumn(rightBtns, 3);
         header.Children.Add(rightBtns);
 
         Grid.SetRow(header, 0);
@@ -166,7 +164,7 @@ public sealed class EngineDockDrawer : UserControl
         {
             if (obj is PosRow p)
             {
-                _host.LinkBroker.PublishSymbol(LinkGroup.Blue, p.Market.ToLowerInvariant(), p.Symbol, "engine_drawer_live");
+                _host.LinkBroker.PublishSymbol(LinkGroup.Blue, "tradfi", p.Symbol, "engine_drawer_live");
                 _host.Navigate("terminal");
             }
         };
@@ -183,7 +181,7 @@ public sealed class EngineDockDrawer : UserControl
         {
             if (obj is PosRow p)
             {
-                _host.LinkBroker.PublishSymbol(LinkGroup.Blue, p.Market, p.Symbol, "engine_drawer");
+                _host.LinkBroker.PublishSymbol(LinkGroup.Blue, "tradfi", p.Symbol, "engine_drawer");
                 _host.Toast($"已通过蓝组联动切换至 {p.Symbol}");
             }
         };
@@ -206,13 +204,14 @@ public sealed class EngineDockDrawer : UserControl
 
         _riskTxt = new TextBlock
         {
-            Text = "加载风控与对账健康态…",
-            FontSize = 11.5,
-            Classes = { "mono" },
+            Text = "正在读取风控状态",
+            FontSize = UiScale.Body,
+            LineHeight = 24,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(12, 8),
         };
 
+        _riskScroll = new ScrollViewer { Content = _riskTxt };
         _bodyHost = new Border
         {
             Height = 0,
@@ -221,13 +220,19 @@ public sealed class EngineDockDrawer : UserControl
             ClipToBounds = true,
             Padding = new Thickness(8, 4, 8, 6),
             BorderThickness = new Thickness(0, 1, 0, 0),
-            [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderSubtleBrush"),
+            [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderGroupBrush"),
         };
         Grid.SetRow(_bodyHost, 1);
         stack.Children.Add(_bodyHost);
 
         outer.Child = stack;
         Content = outer;
+        _host.AccountChanged += ClearDisplay;
+        _host.PrivacyMaskChanged += masked =>
+        {
+            ClearDisplay();
+            if (!masked && _expanded) _ = RefreshAsync();
+        };
         SwitchTabVisuals();
     }
 
@@ -235,8 +240,10 @@ public sealed class EngineDockDrawer : UserControl
 
     public void SetExpanded(bool open)
     {
+        bool animate = open != _expanded;
         _expanded = open;
-        _btnToggle.Content = open ? "▼ 收起 (Ctrl+~)" : "▲ 展开 (Ctrl+~)";
+        if (Content is Border monitor) monitor.Classes.Set("open", open);
+        _btnToggle.Content = open ? "收起  ⌃" : "展开  ⌄";
         if (open)
         {
             SwitchTabVisuals();
@@ -246,175 +253,188 @@ public sealed class EngineDockDrawer : UserControl
         {
             foreach (var (_, b) in _tabBtns) UiFactory.SetExclusiveClass(b, "apple-seg-active", "apple-seg", false);
         }
-        MotionEngine.PlayDrawerHeight(_bodyHost, open, _drawerHeight, durationMs: 210);
+        _dock.Refresh();
+        if (animate) MotionEngine.PlayDrawerHeight(_bodyHost, open, _drawerHeight, durationMs: 190);
+        else if (open && _bodyHost.Child != null) MotionEngine.PlayTabCrossFade(_bodyHost.Child, 0);
         ExpandedChanged?.Invoke(open);
     }
 
     public void AppendStreamEvent(string eventType, JsonElement data)
     {
-        string msg = data.ValueKind == JsonValueKind.Object
-            ? data.GetStr("message", "msg", "status", "detail")
-            : data.ToString();
-        if (string.IsNullOrWhiteSpace(msg))
-            msg = $"status_mtime={data.GetNum("status_mtime_ms", 0):0} kill={data.GetBool("kill_switch", false)}";
-
-        Dispatcher.UIThread.Post(() =>
+        if (_host.PrivacyMasked) return;
+        string label = eventType.ToLowerInvariant() switch
         {
-            _streamLogs.Insert(0, new LogRow(DateTime.Now.ToString("HH:mm:ss"), "SSE", eventType, msg));
-            if (_streamLogs.Count > 150) _streamLogs.RemoveRange(150, _streamLogs.Count - 150);
-            if (_expanded && _activeTab == "logs")
-                _logsGrid.SetRows(_streamLogs, r => [r.Time, r.Level, r.Source, r.Message]);
-        });
+            "fill" => "成交更新", "order" => "委托更新", "kill" => "急停状态更新", "risk" => "风险状态更新",
+            "alert" => "收到预警", _ => "收到引擎事件",
+        };
+        _streamLogs.Insert(0, new LogRow(DisplayClock.Now.ToString("HH:mm:ss"), "推送", eventType, label));
+        if (_streamLogs.Count > 150) _streamLogs.RemoveRange(150, _streamLogs.Count - 150);
+        if (_expanded && _activeTab == "logs") RenderLogs();
+    }
+
+    private void RenderLogs()
+    {
+        if (_host.PrivacyMasked) return;
+        _logsGrid.EmptyText = "等待引擎事件";
+        _logsGrid.SetRows(_streamLogs, r => [r.Time, r.Level, r.Source, r.Message]);
     }
 
     private void SwitchTabVisuals()
     {
+        if (_activeTab == "logs") RenderLogs();
         foreach (var (k, b) in _tabBtns)
             UiFactory.SetExclusiveClass(b, "apple-seg-active", "apple-seg", _expanded && string.Equals(k, _activeTab, StringComparison.OrdinalIgnoreCase));
 
+        _dock.Refresh();
         _bodyHost.Child = _activeTab switch
         {
             "live" => _livePosGrid,
             "orders" => _ordersGrid,
             "fills" => _fillsGrid,
             "logs" => _logsGrid,
-            "risk" => new ScrollViewer { Content = _riskTxt },
+            "risk" => _riskScroll,
             _ => _posGrid,
         };
     }
 
-    public async Task RefreshAsync(bool silent = false)
+    internal void ClearDisplay()
     {
-        if (_refreshBusy) return;
-        _refreshBusy = true;
-        try
+        _refreshVersion++;
+        string label = _host.PrivacyMasked ? "已隐匿" : "待同步";
+        _summaryTxt.Text = label;
+        _riskTxt.Text = label;
+        _streamLogs.Clear();
+        foreach (var grid in new[] { _ordersGrid, _fillsGrid, _posGrid, _livePosGrid, _logsGrid })
         {
-            var stRes = await _host.Api.GetSwrAsync("/api/status", TimeSpan.FromSeconds(3), forceNetwork: !silent, suppressAuthEvent: true, timeoutSec: 8);
-            if (stRes.Ok)
-            {
-                var d = stRes.Data;
-                var st = d.GetObj("status");
-                if (st.ValueKind != JsonValueKind.Object) st = d;
-                var radarAcct = d.GetObj("risk_radar").GetObj("account");
-
-                var posRows = new List<PosRow>();
-                if (st.TryProp("positions", out var posEl))
-                {
-                    if (posEl.ValueKind == JsonValueKind.Object)
-                    {
-                        foreach (var prop in posEl.EnumerateObject())
-                        {
-                            var p = prop.Value;
-                            string sym = prop.Name.ToUpperInvariant();
-                            string mkt = sym.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) ? "CRYPTO" : "TRADFI";
-                            double qty = p.ValueKind == JsonValueKind.Object
-                                ? p.GetNum("qty", p.GetNum("quantity", p.GetNum("shares", 0)))
-                                : (p.ValueKind == JsonValueKind.Number ? p.GetDouble() : 0);
-                            if (Math.Abs(qty) < 1e-9) continue;
-                            double avg = p.ValueKind == JsonValueKind.Object ? p.GetNum("avg_price", p.GetNum("entry_price", 0)) : 0;
-                            double mk = p.ValueKind == JsonValueKind.Object ? p.GetNum("market_price", p.GetNum("last_price", avg)) : avg;
-                            double pnl = p.ValueKind == JsonValueKind.Object ? p.GetNum("unrealized_pnl", p.GetNum("pnl", 0)) : 0;
-                            posRows.Add(new PosRow(mkt, sym, qty.ToString("N3"), avg.ToString("N2"), mk.ToString("N2"), $"{(pnl >= 0 ? "+" : "")}{pnl:N2}"));
-                        }
-                    }
-                    else if (posEl.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var p in posEl.EnumerateArray())
-                        {
-                            string sym = p.GetStr("symbol", "ticker");
-                            string mkt = sym.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) ? "CRYPTO" : "TRADFI";
-                            double qty = p.GetNum("qty", p.GetNum("quantity", p.GetNum("shares", 0)));
-                            double avg = p.GetNum("avg_price", p.GetNum("entry_price", 0));
-                            double mk = p.GetNum("market_price", p.GetNum("last_price", avg));
-                            double pnl = p.GetNum("unrealized_pnl", p.GetNum("pnl", 0));
-                            posRows.Add(new PosRow(mkt, sym, qty.ToString("N3"), avg.ToString("N2"), mk.ToString("N2"), $"{(pnl >= 0 ? "+" : "")}{pnl:N2}"));
-                        }
-                    }
-                }
-
-                var orderRows = new List<OrderRow>();
-                foreach (var o in st.GetArr("open_orders", "active_orders", "orders"))
-                {
-                    orderRows.Add(new OrderRow(
-                        o.GetStr("order_id", "id"),
-                        o.GetStr("symbol"),
-                        o.GetStr("side"),
-                        o.GetNum("qty", o.GetNum("quantity", 0)).ToString("N3"),
-                        o.GetNum("price", o.GetNum("limit_price", 0)).ToString("N2"),
-                        o.GetStr("status")));
-                }
-
-                var fillRows = new List<FillRow>();
-                var rawFills = st.GetArr("recent_trades", "trades", "fills");
-                if (rawFills.Count == 0) rawFills = d.GetArr("recent_trades", "trades", "fills");
-                foreach (var f in rawFills)
-                {
-                    fillRows.Add(new FillRow(
-                        f.GetStr("timestamp", "time", "ts"),
-                        f.GetStr("symbol"),
-                        f.GetStr("side"),
-                        f.GetNum("qty", f.GetNum("quantity", 0)).ToString("N3"),
-                        f.GetNum("price", f.GetNum("fill_price", 0)).ToString("N2"),
-                        f.GetStr("slippage_bps", "note")));
-                }
-
-                var liveRows = new List<PosRow>();
-                var radar = d.GetObj("risk_radar");
-                if (radar.ValueKind == JsonValueKind.Object)
-                {
-                    string vLbl = radar.GetStrOr("venue_label", "SCHWAB");
-                    foreach (var lp in radar.GetArr("positions"))
-                    {
-                        string sym = lp.GetStr("symbol", "ticker");
-                        if (string.IsNullOrWhiteSpace(sym)) continue;
-                        double qty = lp.GetNum("quantity", lp.GetNum("qty", 0));
-                        double avg = lp.GetNum("avg_price", 0);
-                        double mk = lp.GetNum("last_price", avg);
-                        double pnl = lp.GetNum("open_pnl_usd", 0);
-                        liveRows.Add(new PosRow(vLbl, sym.ToUpperInvariant(), qty.ToString("0.####"), avg.ToString("N2"), mk.ToString("N2"), $"{(pnl >= 0 ? "+" : "-")}${Math.Abs(pnl):N2}"));
-                    }
-                }
-
-                double eq = st.GetNum("equity", d.GetNum("equity", 0));
-                double brokerEq = radarAcct.GetNum("liquidation_value_usd", 0);
-                bool kill = d.GetBool(false, "kill_switch") || st.GetBool(false, "kill_switch");
-                string mode = d.GetPathStr("paper", "system", "execution_mode");
-                string eqPart = brokerEq > 0
-                    ? $"模拟:${eq:N2} · 实盘:${brokerEq:N2}"
-                    : $"净值:${eq:N2}";
-                string summary = $"模式:{mode.ToUpperInvariant()} · {_host.MaskAmount(eqPart)} · 实盘:{liveRows.Count} · 模拟:{posRows.Count} · 急停:{(kill ? "已触发" : "正常")}";
-
-                Dispatcher.UIThread.Post(() =>
-                {
-                    _summaryTxt.Text = summary;
-                    _livePosGrid.SetRows(liveRows, r => [r.Market, r.Symbol, r.Qty, r.AvgPx, r.MarkPx, r.PnlTxt]);
-                    _posGrid.SetRows(posRows, r => [r.Market, r.Symbol, r.Qty, r.AvgPx, r.MarkPx, r.PnlTxt]);
-                    _ordersGrid.SetRows(orderRows, r => [r.OrderId, r.Symbol, r.Side, r.Qty, r.Price, r.Status]);
-                    _fillsGrid.SetRows(fillRows, r => [r.Time, r.Symbol, r.Side, r.Qty, r.FillPx, r.Slippage]);
-                });
-            }
-
-            if (_expanded && _activeTab == "risk")
-            {
-                var rk = await _host.Api.GetSwrAsync("/api/risk/overview", TimeSpan.FromSeconds(5), forceNetwork: false, suppressAuthEvent: true, timeoutSec: 8);
-                var rc = await _host.Api.GetSwrAsync("/api/reconcile/status", TimeSpan.FromSeconds(5), forceNetwork: false, suppressAuthEvent: true, timeoutSec: 8);
-                string txt = $"[风控中心]\n{(rk.Ok ? FormatCompactJson(rk.Data) : rk.Error)}\n\n[账本对账]\n{(rc.Ok ? FormatCompactJson(rc.Data) : rc.Error)}";
-                Dispatcher.UIThread.Post(() => _riskTxt.Text = txt);
-            }
-        }
-        finally
-        {
-            _refreshBusy = false;
+            grid.EmptyText = label;
+            grid.Clear();
         }
     }
 
-    private static string FormatCompactJson(JsonElement el)
+    public async Task RefreshAsync(bool silent = false)
     {
-        try
+        if (_host.PrivacyMasked) { ClearDisplay(); return; }
+        int version = ++_refreshVersion;
+        var accounts = _host.Accounts;
+        long session = DesktopCacheService.SessionVersion;
+        bool Current() => !_host.PrivacyMasked && version == _refreshVersion &&
+            session == DesktopCacheService.SessionVersion && accounts == _host.Accounts;
+        Task<ApiResult> Read(string url) => _host.Api.GetSwrAsync(url, TimeSpan.FromSeconds(3),
+            forceNetwork: !silent, suppressAuthEvent: true, timeoutSec: 10);
+        var response = await Read(accounts.StatusUrl());
+        if (!Current()) return;
+        var data = accounts.StockStatus(response);
+        var mode = AccountScope.StockMode(data);
+        if (mode.Length == 0)
         {
-            string raw = JsonSerializer.Serialize(el, new JsonSerializerOptions { WriteIndented = true });
-            return raw.Length > 2600 ? raw[..2600] + "\n... (已截断)" : raw;
+            ClearDisplay();
+            var raw = response.Ok ? response.Data : default;
+            string issue = accounts.StatusIssue(raw);
+            if (accounts.Stock == "schwab" && issue == "无匹配账本")
+                issue = AccountScope.StockIssue(raw) ?? _host.StockReadError ?? issue;
+            if (!_host.PrivacyMasked && HomeLayoutService.Current.StockSource != "paper" &&
+                _host.ReadStock(raw).ValueKind == JsonValueKind.Object)
+                issue = "实盘只读";
+            _summaryTxt.Text = $"{LocaleService.Tr(accounts.StockName)}  ·  {LocaleService.Tr(issue)}";
+            return;
         }
-        catch { return el.ToString(); }
+        bool paper = mode == "paper";
+        var ledger = data.GetObj(paper ? "paper_ledger" : "live_ledger");
+        var status = paper ? data.GetObj("status") : ledger;
+        var radar = accounts.StockRadar(data);
+        string source = accounts.StockName + (paper ? "模拟" : "实盘");
+        string stop = AccountScope.Stopped(data) switch { true => "已急停", false => "急停关闭", _ => "急停状态待核实" };
+        if (AccountScope.Stopped(data) == true) _summaryTxt.Foreground = UiFactory.ResBrush("LossBrush", "#E05260");
+        else _summaryTxt.Foreground = UiFactory.ResBrush("TextSecondaryBrush", "#94A3B8");
+        _summaryTxt.Text = $"{source}  ·  {stop}";
+
+        JsonElement Field(string key)
+        {
+            if (status.TryProp(key, out var value)) return value;
+            return ledger.TryProp(key, out value) ? value : default;
+        }
+        bool Same(JsonElement item, string expected) =>
+            item.GetStrOr("mode", expected) == expected && item.GetStrOr("market", "tradfi") == "tradfi" &&
+            MarketChannel.Normalize(item.GetStrOr("venue", accounts.Stock)) == accounts.Stock;
+
+        void Positions(SkiaMarketGrid grid, JsonElement list, bool real)
+        {
+            var rows = new List<PosRow>();
+            void Add(string name, JsonElement p)
+            {
+                if (name.Length == 0 || name.EndsWith("USDT", StringComparison.OrdinalIgnoreCase) ||
+                    !Same(p, real ? "live" : "paper") || !p.GetStrOr("symbol", name).Equals(name, StringComparison.OrdinalIgnoreCase)) return;
+                double? qty = p.ValueKind == JsonValueKind.Number && p.TryGetDouble(out double n) ? n : p.GetDouble("qty", "quantity", "shares");
+                if (qty is not double q || !double.IsFinite(q) || q == 0) return;
+                double? avg = p.GetDouble("avg_price", "entry_price");
+                double? price = p.GetDouble("market_price", "last_price");
+                double? pnl = p.GetDouble("open_pnl_usd", "unrealized_pnl_usd", "unrealized_pnl", "pnl");
+                rows.Add(new PosRow(real ? accounts.StockName : "美股", name.ToUpperInvariant(), q.ToString("0.########"),
+                    QuoteDisplay.Price(avg), QuoteDisplay.Price(price), pnl?.ToString("+0.00;-0.00;0.00") ?? "—"));
+            }
+            if (list.ValueKind == JsonValueKind.Object)
+                foreach (var item in list.EnumerateObject()) Add(item.Name, item.Value);
+            if (list.ValueKind == JsonValueKind.Array)
+                foreach (var item in list.EnumerateArray()) Add(item.GetStr("symbol", "ticker"), item);
+            grid.EmptyText = list.ValueKind is JsonValueKind.Array or JsonValueKind.Object ?
+                "没有可展示的持仓" : real ? "缺少同渠道实盘快照" : "暂无模拟持仓数据";
+            grid.SetRows(rows, r => [r.Market, r.Symbol, r.Qty, r.AvgPx, r.MarkPx, r.PnlTxt]);
+        }
+        Positions(_posGrid, paper ? Field("positions") : default, false);
+        var live = !paper ? Field("positions") : default;
+        if (radar.TryProp("positions", out var snapshot)) live = snapshot;
+        Positions(_livePosGrid, live, true);
+
+        IEnumerable<JsonElement> Rows(params string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                var list = Field(key);
+                if (list.ValueKind == JsonValueKind.Array) return list.EnumerateArray().Where(row => Same(row, mode));
+            }
+            return [];
+        }
+        static string Side(JsonElement item) => item.GetStr("side").ToUpperInvariant() switch
+        {
+            "BUY" => "买入", "SELL" => "卖出", var side => side.Length > 0 ? side : "—",
+        };
+        _ordersGrid.EmptyText = $"{source}暂无委托记录";
+        _ordersGrid.SetRows(Rows("open_orders", "active_orders", "orders").Select(o =>
+            new OrderRow(o.GetStr("order_id", "id"), o.GetStr("symbol"), Side(o), QuoteDisplay.Quantity(o.GetDouble("qty", "quantity")),
+                QuoteDisplay.Price(o.GetDouble("price", "limit_price")), o.GetStr("status"))).ToList(),
+            r => [r.OrderId, r.Symbol, r.Side, r.Qty, r.Price, r.Status]);
+        _fillsGrid.EmptyText = $"{source}暂无成交记录";
+        _fillsGrid.SetRows(Rows("recent_trades", "trades", "fills").Select(f =>
+            new FillRow(f.GetStr("timestamp", "time", "ts"), f.GetStr("symbol"), Side(f), QuoteDisplay.Quantity(f.GetDouble("qty", "quantity")),
+                QuoteDisplay.Price(f.GetDouble("price", "fill_price")), f.GetStrOr("slippage_bps", "—"))).ToList(),
+            r => [r.Time, r.Symbol, r.Side, r.Qty, r.FillPx, r.Slippage]);
+
+        if (!_expanded || _activeTab != "risk") return;
+        var reports = await Task.WhenAll(Read(accounts.RiskUrl), Read("/api/reconcile/status"));
+        if (!Current()) return;
+        var risk = reports[0].Ok && accounts.MatchesRisk(reports[0].Data) ? reports[0].Data : default;
+        var score = risk.GetObj("overall").GetDouble("score")?.ToString("0.##") ?? "—";
+        var dd = risk.GetObj("meters").GetObj("daily_drawdown").GetDouble("current_pct")?.ToString("0.00") ?? "—";
+        var summary = new List<string> { $"{source}    ·    {stop}", $"风险评分  {score}       日内回撤  {dd} %", "账本对账" };
+        if (reports[1].Ok)
+        {
+            foreach (var row in reports[1].Data.GetArr("rows").Where(r => MarketChannel.Normalize(r.GetStr("venue")) == accounts.Stock))
+            {
+                string label = row.GetStr("domain") switch
+                {
+                    "US Equities (Paper)" => "美股模拟", "US Equities (Live)" => "美股实盘", _ => "",
+                };
+                if (label.Length == 0) continue;
+                string state = row.GetStr("status") switch
+                {
+                    "DRIFT" => "有差异",
+                    "MATCHED" when label == "美股模拟" && row.GetDouble("local_nav_usd").HasValue && row.GetDouble("venue_nav_usd").HasValue => "一致",
+                    "UNAVAILABLE" => "无可用数据", _ => "待核实",
+                };
+                summary.Add($"{label}    {state}");
+            }
+        }
+        if (summary.Count == 3) summary.Add("暂无同渠道记录");
+        _riskTxt.Text = string.Join("\n", summary);
     }
 }

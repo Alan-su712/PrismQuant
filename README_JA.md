@@ -12,7 +12,7 @@
 
 ### ローカルファーストのオープンソース・クオンツ研究＆執行 OS
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 2.0 (`v0.41.0`) 搭載 · 独立系クオンツトレーダーのための機関投資家グレード研究・執行基盤**
+**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 2.0 (`v0.42.0`) 搭載 · 独立系クオンツトレーダーのための機関投資家グレード研究・執行基盤**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · **日本語** · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 

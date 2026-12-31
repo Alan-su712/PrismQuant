@@ -201,7 +201,7 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
     del held
     non_empty = {str(sym).upper(): seq for sym, seq in (bars or {}).items() if seq and str(sym).upper() != "SHY"}
     if len(non_empty) < 2:
-        return {"SHY": 1.0}
+        return {}
 
     panel: dict[str, list[dict[str, float | int]]] = {}
     for sym, seq in non_empty.items():
@@ -227,7 +227,7 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
         if len(rows) >= 35:
             panel[sym] = rows
 
-    if len(panel) < 2:
+    if len(panel) < 2 or len(panel) != len(non_empty):
         return {}
 
     # 默认采用经 OOS 验真的 low_friction_mtf_v1 配方；若研究台影子盘已部署美股配方则自动继承其参数
@@ -247,6 +247,8 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
     try:
         import json as _json
         from quant_system.paths import RUNTIME as _RT
+        from quant_system.research_os.availability import timestamp_ceiling
+        from quant_system.strategy.lab_risk_overlay import _daily_cutoff
 
         sp_file = _RT / "research_os" / "shadow_paper_state.json"
         if sp_file.is_file():
@@ -255,17 +257,22 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
             sp_interval = str(sp_rcp.get("interval") or "").strip().lower() if isinstance(sp_rcp, dict) else ""
             if (
                 isinstance(sp_rcp, dict)
-                and str(sp_rcp.get("market") or "").startswith("tradfi")
+                and sp_data.get("active") is True
+                and str(sp_rcp.get("market") or "") in {"tradfi", "tradfi_50"}
                 and sp_interval == "1d"
+                and timestamp_ceiling(sp_data.get("deployed_utc")) < _daily_cutoff(panel).timestamp()
             ):
+                updated = recipe.copy()
                 for rk in ("top_k", "rebalance_bars"):
                     if rk in sp_rcp:
-                        recipe[rk] = int(sp_rcp[rk])
+                        updated[rk] = int(sp_rcp[rk])
                 for rk in ("w_csmom", "w_tsmom", "w_orderflow", "w_oi_fr", "w_carry", "corr_cluster_threshold", "no_trade_band", "high_vol_scale"):
                     if rk in sp_rcp:
-                        recipe[rk] = float(sp_rcp[rk])
+                        updated[rk] = float(sp_rcp[rk])
                 if "mtf_trend_filter" in sp_rcp:
-                    recipe["mtf_trend_filter"] = bool(sp_rcp["mtf_trend_filter"])
+                    updated["mtf_trend_filter"] = sp_rcp["mtf_trend_filter"]
+                if isinstance(updated["mtf_trend_filter"], bool) and all(math.isfinite(v) for v in updated.values()):
+                    recipe = updated
     except Exception:  # noqa: BLE001
         pass
 
@@ -290,30 +297,30 @@ def _pure_math_cta_target(bars: dict, held: list[str]) -> dict[str, float]:
             high_vol_scale=float(recipe["high_vol_scale"]),
         )
         raw_w: dict[str, float] = {}
-        alloc_rows = res.get("latest_live_allocation") or res.get("latest_sim_allocation") or []
+        if res.get("ok") is not True:
+            return {}
+        alloc_rows = res.get("latest_live_allocation") or []
         for item in alloc_rows:
-            if str(item.get("side") or "").upper() == "LONG":
-                sym_u = str(item.get("symbol") or "").upper()
-                wt = float(item.get("weight_pct") or 0.0) / 100.0
-                if sym_u and wt > 1e-4:
-                    raw_w[sym_u] = wt
+            sym_u = str(item.get("symbol") or "").upper()
+            pct = item.get("weight_pct")
+            if (item.get("side") != "LONG" or sym_u not in panel or sym_u in raw_w
+                    or type(pct) not in (int, float) or not 0.0 < pct <= 100.0):
+                return {}
+            raw_w[sym_u] = pct / 100.0
         if not raw_w:
-            return {"SHY": 1.0}
+            return {}
         capped = _cap_and_normalize_weights(raw_w, max_weight=0.32)
         tot = sum(capped.values())
         if tot > 0.95:
             scale = 0.95 / tot
             capped = {k: round(v * scale, 6) for k, v in capped.items()}
         # 接入实验室纯数学只读风控叠加层（RMT Fisher-Rao 体制阀 × 十维数学流形危机阀 × OPRA GEX / SEC 8-K 避险阀）
-        try:
-            from quant_system.strategy.lab_risk_overlay import apply_tradfi_lab_risk_overlay
+        from quant_system.strategy.lab_risk_overlay import apply_tradfi_lab_risk_overlay
 
-            capped, _ = apply_tradfi_lab_risk_overlay(capped, panel)
-        except Exception:  # noqa: BLE001
-            pass
-        return capped if capped else {"SHY": 1.0}
+        capped, _ = apply_tradfi_lab_risk_overlay(capped, panel)
+        return capped
     except Exception:  # noqa: BLE001
-        return {"SHY": 1.0}
+        return {}
 
 
 def _bars_to_ohlcv_panel(
@@ -367,7 +374,7 @@ def _allweather_hrp_dual_mom_target(bars: dict, held: list[str]) -> dict[str, fl
     降杠保真红线：
     - 若上游已返回低总敞口防御权重（0 < sum(raw) <= 1.0），绝不强行归一拉满 100%；
     - 经由 `apply_tradfi_lab_risk_overlay` 叠加 RMT / 流形 / GEX-8K 纯数学风控保护；
-    - 数据不足返回空权重时优雅降级泊入 `{"SHY": 1.0}`（若 `SHY` 不在输入行情池中则返回 `{}`）。
+    - 缺少行情或有效目标时暂停调仓，只有明确计算出的防御权重才可换入 SHY。
     """
     del held
     non_empty = {
@@ -376,19 +383,14 @@ def _allweather_hrp_dual_mom_target(bars: dict, held: list[str]) -> dict[str, fl
         if str(sym).strip() and seq
     }
     has_shy = "SHY" in non_empty
-    fallback: dict[str, float] = {"SHY": 1.0} if has_shy else {}
-    if len(non_empty) < 2:
-        return fallback
+    if len(non_empty) < 2 or len(non_empty) != len(bars):
+        return {}
 
     try:
         from quant_system.research_os.institutional_portfolio_engine import (
             compute_live_allweather_hrp_target_weights,
         )
         from quant_system.strategy.lab_risk_overlay import apply_tradfi_lab_risk_overlay
-    except Exception:  # noqa: BLE001
-        return fallback
-
-    try:
         raw = compute_live_allweather_hrp_target_weights(
             non_empty,
             vol_target_ann=0.10,
@@ -396,8 +398,10 @@ def _allweather_hrp_dual_mom_target(bars: dict, held: list[str]) -> dict[str, fl
             rebalance_bars=10,
         )
     except Exception:  # noqa: BLE001
-        return fallback
+        return {}
 
+    if not isinstance(raw, dict) or not raw.keys() <= non_empty.keys():
+        return {}
     clean_raw: dict[str, float] = {
         str(k).strip().upper(): float(v)
         for k, v in (raw or {}).items()
@@ -407,36 +411,34 @@ def _allweather_hrp_dual_mom_target(bars: dict, held: list[str]) -> dict[str, fl
         and math.isfinite(float(v))
         and float(v) > 1e-4
     }
-    if not clean_raw:
-        return fallback
+    if not clean_raw or len(clean_raw) != len(raw):
+        return {}
 
     raw_tot = sum(clean_raw.values())
     if raw_tot > 1.0 + 1e-9:
         clean_raw = {k: round(v / raw_tot, 6) for k, v in clean_raw.items() if v / raw_tot > 1e-4}
 
     panel = _bars_to_ohlcv_panel(non_empty, max_bars=120, exclude_symbols={"SHY"})
-    overlaid = dict(clean_raw)
     try:
         ov_weights, _diag = apply_tradfi_lab_risk_overlay(clean_raw, panel)
-        if isinstance(ov_weights, dict) and ov_weights:
-            parsed_ov = {
-                str(k).strip().upper(): float(v)
-                for k, v in ov_weights.items()
-                if str(k).strip()
-                and isinstance(v, (int, float))
-                and not isinstance(v, bool)
-                and math.isfinite(float(v))
-                and float(v) > 1e-4
-            }
-            if parsed_ov:
-                overlaid = parsed_ov
+        overlaid = {
+            str(k).strip().upper(): float(v)
+            for k, v in ov_weights.items()
+            if str(k).strip()
+            and isinstance(v, (int, float))
+            and not isinstance(v, bool)
+            and math.isfinite(float(v))
+            and float(v) > 1e-4
+        }
     except Exception:  # noqa: BLE001
-        overlaid = dict(clean_raw)
+        return {}
 
+    if len(overlaid) != len(ov_weights):
+        return {}
     if not has_shy:
         overlaid.pop("SHY", None)
     if not overlaid:
-        return fallback
+        return {}
 
     # SHY 作为避风港泊车资产允许最高 1.0；其余标的遵守 max_position_pct=0.50；绝不放大低总敞口
     capped: dict[str, float] = {}
@@ -446,7 +448,7 @@ def _allweather_hrp_dual_mom_target(bars: dict, held: list[str]) -> dict[str, fl
         if cw > 1e-4:
             capped[sym] = cw
     if not capped:
-        return fallback
+        return {}
 
     # 若风控叠加层新引入 SHY 导致标的数超过 max_positions=12，则优先保留 SHY 与权重最大的标的，且绝不放大总敞口
     if len(capped) > 12:
@@ -467,7 +469,7 @@ def _allweather_hrp_dual_mom_target(bars: dict, held: list[str]) -> dict[str, fl
             capped[top_sym] = adj
         else:
             capped.pop(top_sym, None)
-    return capped if capped else fallback
+    return capped
 
 
 STRATEGY_REGISTRY: dict[str, StrategySpec] = {
@@ -726,9 +728,9 @@ def save_user_strategy(filename: str, code: str, user_dir=None) -> tuple[int, di
     return _save_custom_strategy(filename, code, STRATEGY_REGISTRY, user_dir=user_dir)
 
 
-def delete_user_strategy(strategy_id: str, user_dir=None) -> tuple[int, dict]:
+def delete_user_strategy(strategy_id: str, user_dir=None, *, expected: dict | None = None) -> tuple[int, dict]:
     """安全删除指定自定义策略并从注册表热卸载。"""
-    return _delete_custom_strategy(strategy_id, STRATEGY_REGISTRY, user_dir=user_dir)
+    return _delete_custom_strategy(strategy_id, STRATEGY_REGISTRY, user_dir=user_dir, expected=expected)
 
 
 def read_user_strategy_source(identifier: str, user_dir=None) -> tuple[int, dict]:

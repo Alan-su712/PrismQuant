@@ -66,21 +66,20 @@ def test_c1_paper_validation_margin_interest_fees_and_mtime_cache(tmp_path: Path
     val_path = tmp_path / "paper_validation.json"
     journal = Journal(logs_dir)
 
-    # 生成 95 个日历日（含 >=60 个交易日）的无崩溃运行日志
-    for offset in range(95):
-        dt = _et(2026, 8, 3, 10, 0) + timedelta(days=offset)
-        journal.record("loop", {"mode": "paper"}, now=dt)
-
-    now = _et(2026, 11, 5, 11, 0)
+    now = _et(2024, 8, 1, 11, 0)
     clock = {"now": now}
     pb = PaperBroker(
         ledger_path,
+        paper_scope=paper_validation.paper_scope("schwab", "core_index"),
         initial_capital=10_000.0,
         clock=lambda: clock["now"],
         max_gross_leverage=1.35,
         margin_rate_annual=0.065,
         fee_bps=5.0,
     )
+    for offset in range(95):
+        dt = _et(2024, 8, 1, 10, 0) + timedelta(days=offset)
+        journal.record("loop", {"mode": "paper", **pb.paper_scope()}, now=dt)
     pb.submit_limit("NVDA", "BUY", 70.0, 100.0)
     pb.submit_limit("AMD", "BUY", 64.0, 100.0)
     q_fill = {
@@ -91,7 +90,7 @@ def test_c1_paper_validation_margin_interest_fees_and_mtime_cache(tmp_path: Path
     assert pb.fees_paid() > 0.0
 
     # 次一交易日计提模拟融资日息
-    clock["now"] = _et(2026, 11, 6, 10, 30)
+    clock["now"] = _et(2024, 8, 2, 10, 30)
     pb.sync(q_fill)
     assert pb.margin_interest_paid() > 0.0
 
@@ -407,6 +406,8 @@ def test_c3_c4_live_config_sell_rounding_multi_order_sync_and_order_id_lookup(tm
 
     class _Raw:
         def place_order(self, _acct, _spec):
+            nonlocal now_utc
+            now_utc += timedelta(seconds=1)
             return _Resp(201, headers={})
 
         def get_orders_for_account(self, _acct, **_kw):
@@ -427,6 +428,10 @@ def test_c3_c4_live_config_sell_rounding_multi_order_sync_and_order_id_lookup(tm
             "orderLegCollection": [{"instruction": "BUY", "quantity": 2.0, "instrument": {"symbol": "SPY"}}],
         }
     )
+    # 同一时间戳无法确认先后，只有发送之后且回查之前的单据可被认领。
+    with pytest.raises(BrokerError):
+        cli.place_limit("H1", "SPY", "BUY", 2.0, 100.0)
+    open_rows[0]["enteredTime"] = (now_utc + timedelta(milliseconds=500)).isoformat()
     assert cli.place_limit("H1", "SPY", "BUY", 2.0, 100.0) == "99887766"
 
     # C-3: LiveBroker 同标的多笔委托在同一 sync 周期全部成交时聚合对账不误锁

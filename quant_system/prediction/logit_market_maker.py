@@ -5,28 +5,34 @@
        x = logit(p) = ln(p / (1 - p))
    所有库存偏斜与最优价差计算均在无界对数几率空间完成，通过 sigmoid 映回合法概率区间 [tick, 1 - tick]，
    彻底根治线性空间 A-S 在边界附近越界与不对称失真。
-2. 精确 Polymarket 2026 动态 Taker 费模型：
+2. 固定系数的模拟吃单费用：
        fee_per_share(p) = fee_rate * p * (1 - p)
-   Post-Only Maker 挂单 0 Taker 费，享买卖点差与流动性返佣。
+   被动挂单模拟不收吃单费用，返佣仅作情景估算。
 3. 毒流撤单保护（Cancel-on-Toxicity）：
    当现货 250ms 脉冲或 OBI 失衡剧烈恶化时，毫秒级撤除受逆向选择威胁的单侧挂单。
 4. 严格零未来函数因果回测（Causal L2 Maker Backtester）：
    在 t 时刻只能使用 frames[<= t]；挂出的买单 b_t 必须至少滞后 >= 1 帧，且在未来 t' > t 的真实市场卖一价
-   a_{t'} <= b_t（卖单被真实买一价 b_{t'} >= a_t 穿透）且未触发毒流撤单时才判定成交。
+   严格穿透且可见对手量足够时才模拟成交。仅报告估值，不推断最终裁决。
 """
 
 from __future__ import annotations
 
 import gzip
-import json
 import math
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from quant_system.paths import PREDICTION_DIR
+from quant_system.engine.paper_validation import evidence_time
+from quant_system.prediction.crypto_short_pricer import verified_short_inputs
+from quant_system.prediction.fee_model import STRESS_COEFFICIENT, per_share_fee
+from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+from quant_system.prediction.l2_tick_recorder import ReplaySeries, append_replay_line, recorded_books
 
-DEFAULT_TAKER_FEE_RATE = 0.0625  # 对应 50c 处约 1.56% (156 bps) 峰值动态费率
+DEFAULT_TAKER_FEE_RATE = STRESS_COEFFICIENT
 DEFAULT_MAKER_REBATE_RATE = 0.0020  # 20 bps 保守 Maker 返佣估算（回测亦同时汇报 0 返佣纯点差净值）
 
 
@@ -41,10 +47,8 @@ def _sigmoid(x: float) -> float:
 
 
 def polymarket_dynamic_taker_fee(price: float, *, fee_rate: float = DEFAULT_TAKER_FEE_RATE) -> float:
-    """计算 Polymarket 5m/15m 加密盘单份合约动态 Taker 手续费（USDC/share）。"""
-    p = max(0.0, min(1.0, float(price)))
-    r = max(0.0, float(fee_rate))
-    return r * p * (1.0 - p)
+    """每份合约的模拟吃单费用，单位美元。"""
+    return per_share_fee(price, fee_rate)
 
 
 def _round_to_tick(price: float, tick_size: float, *, mode: str = "nearest") -> float:
@@ -228,10 +232,10 @@ def detect_cross_duration_arbitrage(
     fee_rate: float = DEFAULT_TAKER_FEE_RATE,
     min_net_roi_pct: float = 0.40,
 ) -> list[dict[str, Any]]:
-    """检测同场 YES+NO 完备集无风险套利，以及 5m vs 15m 同到期时间窗口的跨期价差套利（严格扣除动态 Taker 费）。"""
+    """同场或跨时长价差仅供观察。单份扣费假设不能证明两腿成交、结算或获利。"""
     opps: list[dict[str, Any]] = []
 
-    # 1) 单场 YES + NO 完备集套利（买 1 份 YES + 1 份 NO，到期必兑付 $1.00）
+    # 同一二元事件按两腿合计兑付一元估算。
     for r in rows or []:
         if not isinstance(r, dict):
             continue
@@ -252,9 +256,7 @@ def detect_cross_duration_arbitrage(
                 "market_ids": [str(r.get("market_id") or "")],
                 "leg_summary": f"BUY YES @{ay*100:.1f}c + BUY NO @{an*100:.1f}c (动态费 {(fee_y+fee_n)*100:.2f}c)",
                 "total_cost": round(total_cost, 4),
-                "guaranteed_payout": 1.0,
                 "net_roi_pct": round(roi_pct, 2),
-                "executable": bool(r.get("clob_depth_ok")),
             })
 
     # 2) 5m vs 15m 共享同一到期时刻的跨期监控（同一标的、同一 end_date、不同周期）
@@ -263,7 +265,10 @@ def detect_cross_duration_arbitrage(
         if not isinstance(r, dict) or not r.get("is_crypto_short"):
             continue
         sym = str(r.get("underlying_symbol") or "").upper()
-        ed = str(r.get("end_date") or "")[:19]
+        try:
+            ed = evidence_time(r["end_date"]).astimezone(timezone.utc).isoformat()
+        except (TypeError, ValueError, KeyError, OverflowError):
+            continue
         if sym and ed:
             by_sym_end.setdefault((sym, ed), []).append(r)
 
@@ -272,13 +277,13 @@ def detect_cross_duration_arbitrage(
             continue
         m5 = next((x for x in grp if int(x.get("short_interval_sec") or 0) == 300), None)
         m15 = next((x for x in grp if int(x.get("short_interval_sec") or 0) == 900), None)
-        if not m5 or not m15:
+        if (not m5 or not m15 or not m5.get("market_id") or not m15.get("market_id")
+                or str(m5["market_id"]).strip() == str(m15["market_id"]).strip()):
             continue
-        # 检查跨期隐含波动率/概率显著背离（5m 开盘价 S0_5m 与 15m 开盘价 S0_15m 存在严格单调关系：
-        # 若 S0_5m <= S0_15m，则 {S_T >= S0_15m} 必然推出 {S_T >= S0_5m}，故 P(UP_5m) >= P(UP_15m) 数学恒成立！）
+        # 两个开盘值取自现货代理，不能据此推断两场的官方裁决规则或终值一致。
         s0_5 = float(m5.get("window_open_price") or 0.0)
         s0_15 = float(m15.get("window_open_price") or 0.0)
-        if s0_5 <= 0.0 or s0_15 <= 0.0:
+        if not (0 < s0_5 < math.inf and 0 < s0_15 < math.inf):
             continue
         ay5 = float(m5.get("clob_best_ask_yes") or 0.0)
         an5 = float(m5.get("clob_best_ask_no") or 0.0)
@@ -287,7 +292,6 @@ def detect_cross_duration_arbitrage(
         if not (0.01 <= ay5 <= 0.98 and 0.01 <= an5 <= 0.98 and 0.01 <= ay15 <= 0.98 and 0.01 <= an15 <= 0.98):
             continue
 
-        # 单调支配关系锁利：若 S0_5 <= S0_15，买入 (5m YES + 15m NO) 必至少有一腿兑付 $1.00（两者皆赢时兑付 $2.00！）
         if s0_5 <= s0_15:
             cost = ay5 + an15 + polymarket_dynamic_taker_fee(ay5, fee_rate=fee_rate) + polymarket_dynamic_taker_fee(an15, fee_rate=fee_rate)
             roi = ((1.0 - cost) / cost * 100.0) if cost > 0 else -100.0
@@ -299,12 +303,9 @@ def detect_cross_duration_arbitrage(
                     "market_ids": [str(m5.get("market_id")), str(m15.get("market_id"))],
                     "leg_summary": f"S0_5m({s0_5:.4g})<=S0_15m({s0_15:.4g}) -> 买5m UP @{ay5*100:.1f}c + 15m DOWN @{an15*100:.1f}c",
                     "total_cost": round(cost, 4),
-                    "guaranteed_payout": 1.0,
                     "net_roi_pct": round(roi, 2),
-                    "executable": bool(m5.get("clob_depth_ok") and m15.get("clob_depth_ok")),
                 })
         else:
-            # 反之 S0_5 > S0_15：买入 (15m YES + 5m NO) 数学必至少兑付 $1.00
             cost = ay15 + an5 + polymarket_dynamic_taker_fee(ay15, fee_rate=fee_rate) + polymarket_dynamic_taker_fee(an5, fee_rate=fee_rate)
             roi = ((1.0 - cost) / cost * 100.0) if cost > 0 else -100.0
             if roi >= min_net_roi_pct:
@@ -315,13 +316,64 @@ def detect_cross_duration_arbitrage(
                     "market_ids": [str(m15.get("market_id")), str(m5.get("market_id"))],
                     "leg_summary": f"S0_15m({s0_15:.4g})<S0_5m({s0_5:.4g}) -> 买15m UP @{ay15*100:.1f}c + 5m DOWN @{an5*100:.1f}c",
                     "total_cost": round(cost, 4),
-                    "guaranteed_payout": 1.0,
                     "net_roi_pct": round(roi, 2),
-                    "executable": bool(m5.get("clob_depth_ok") and m15.get("clob_depth_ok")),
                 })
 
+    for item in opps:
+        item.update(assumed_payout=1.0, guaranteed_payout=None, executable=False,
+                    observe_only=True, resolution_verified=False, hypothetical_roi_pct=item["net_roi_pct"])
     opps.sort(key=lambda x: float(x.get("net_roi_pct") or 0.0), reverse=True)
     return opps
+
+
+def _maker_frame(mid, fr, previous, identity):
+    """按采集顺序验证，不重排、不用上一拍的盘口填补当前缺失。"""
+    try:
+        when = evidence_time(fr["_ts_utc"])
+        start, end = evidence_time(fr["event_start_utc"]), evidence_time(fr["end_date"])
+        stamp = when.timestamp()
+        remaining = (end - when).total_seconds()
+        keys = tuple(fr[k] for k in ("event_id", "condition_id", "underlying_symbol", "clob_token_yes", "clob_token_no"))
+        current = (start, end, keys, fr["price_source"], fr["window_open_price"])
+        if (not all(isinstance(x, str) and x and x == x.strip() for x in (*keys, mid)) or fr["market_id"] != mid
+                or fr["venue"] != "polymarket" or fr["book_source"] != "CLOB_L2"
+                or identity is not None and current != identity
+                or not start <= when < end or when > datetime.now(timezone.utc)
+                or not verified_short_inputs(fr, stamp) or fr["decision_ts"] < start.timestamp()
+                or not previous < fr["decision_ts"] <= stamp
+                or fr["short_interval_sec"] not in (300, 900)
+                or start.timestamp() % fr["short_interval_sec"] != 0
+                or (end - start).total_seconds() != fr["short_interval_sec"]
+                or abs(fr["seconds_to_expiry"] - (end.timestamp() - fr["decision_ts"])) > .5
+                or any(type(fr[k]) not in (int, float) or not math.isfinite(fr[k]) for k in
+                       ("calibrated_prob_yes", "spot_price", "window_open_price", "seconds_to_expiry", "sigma_1m_pct"))
+                or not 0 < fr["calibrated_prob_yes"] < 1 or fr["spot_price"] <= 0
+                or fr["window_open_price"] <= 0 or fr["sigma_1m_pct"] <= 0):
+            return None
+        book = (recorded_books(fr, when, short=True) or {}).get("clob_book_yes")
+        if (not book or not book["book_verified"] or not book["asks"] or not book["bids"]
+                or not previous < book["book_ts"] or book.get("book_source") != "CLOB_L2"):
+            return None
+        return current, stamp, remaining, book
+    except (ValueError, TypeError, OverflowError, OSError, KeyError):
+        return None
+
+
+def _penetrated(levels, price, size, *, buy):
+    """同价不能推断排队成交。仅计入严格穿过限价的可见数量。"""
+    quantity = sum(Decimal(str(level["size"])) for level in levels
+                   if (level["price"] < price if buy else level["price"] > price))
+    return quantity >= Decimal(str(size))
+
+
+def _inventory_mark(shares, book):
+    """剩余库存按可见对手档位估值，深度以外采用该方向最不利的二元价格。"""
+    left, value = abs(shares), 0.0
+    for level in book["bids" if shares > 0 else "asks"]:
+        amount = min(left, level["size"])
+        value += amount * level["price"]
+        left -= amount
+    return value if shares >= 0 else -(value + left)
 
 
 def run_causal_maker_backtest(
@@ -332,48 +384,34 @@ def run_causal_maker_backtest(
     max_inventory_shares: float = 30.0,
     risk_aversion_gamma: float = 0.35,
     arrival_kappa: float = 3.2,
-    maker_rebate_rate: float = DEFAULT_MAKER_REBATE_RATE,
+    maker_rebate_rate: float = 0.0,
     min_frames_per_market: int = 20,
 ) -> dict[str, Any]:
-    """严格零未来函数因果 L2 做市回测器（仅使用历史已录真实 L2 快照，绝不当帧自成交）。
-
-    因果撮合铁律：
-    - 帧 t 挂出的买单 bid_t 与卖单 ask_t 存入 pending_quote；
-    - 仅当下一帧 t+1（滞后 >= 1 帧）的真实市场卖一 ask_{t+1} <= bid_t（买单被动成交）
-      或真实市场买一 bid_{t+1} >= ask_t（卖单被动成交）时才判成交；
-    - 成交后按真实最终窗口结算价（或最后一帧 CLOB 中位价）计算库存清算盈亏；
-    - 同时透明汇报「纯点差净盈亏（0 返佣）」与「含 20 bps Maker 返佣净盈亏」。
-    """
-    mkt_series: dict[str, list[dict[str, Any]]] = {}
+    """按到达顺序逐帧模拟。缺证据时撤销挂单，预热结束后才能报价。"""
+    if (type(min_frames_per_market) is not int or min_frames_per_market < 1
+            or any(type(x) not in (int, float) or not 0 < x < math.inf
+                   for x in (order_size_shares, max_inventory_shares, risk_aversion_gamma, arrival_kappa))
+            or type(maker_rebate_rate) not in (int, float) or not 0 <= maker_rebate_rate <= 1):
+        raise ValueError("模拟参数不合法")
+    mkt_series = ReplaySeries()
     files_read = 0
     total_raw_frames = 0
 
-    if frames_by_market is not None:
+    if isinstance(frames_by_market, ReplaySeries):
+        mkt_series = frames_by_market
+        total_raw_frames = sum(len(v) for v in mkt_series.values())
+    elif frames_by_market is not None:
         mkt_series = {k: list(v) for k, v in frames_by_market.items()}
         total_raw_frames = sum(len(v) for v in mkt_series.values())
     else:
         snap_dir = l2_dir or (PREDICTION_DIR / "l2_snapshots")
         if snap_dir.is_dir():
-            for fp in sorted(snap_dir.glob("*.jsonl.gz")):
+            for fp in sorted(snap_dir.glob("l2_ticks_*.jsonl.gz")):
                 files_read += 1
                 with gzip.open(fp, "rt", encoding="utf-8") as fh:
                     for line in fh:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            rec = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
                         total_raw_frames += 1
-                        ts_u = str(rec.get("ts_utc") or "")
-                        for m in rec.get("markets") or []:
-                            mid = str(m.get("market_id") or "")
-                            if not mid:
-                                continue
-                            m_copy = dict(m)
-                            m_copy["_ts_utc"] = ts_u
-                            mkt_series.setdefault(mid, []).append(m_copy)
+                        append_replay_line(mkt_series, line)
 
     markets_tested = 0
     total_fills = 0
@@ -389,12 +427,38 @@ def run_causal_maker_backtest(
     max_dd = 0.0
     per_market_details: list[dict[str, Any]] = []
 
-    for mid, frames in mkt_series.items():
-        if len(frames) < min_frames_per_market:
-            continue
-        # 按时间正序保证严格因果
-        frames.sort(key=lambda x: str(x.get("_ts_utc") or ""))
-        markets_tested += 1
+    rejected = getattr(mkt_series, "bad_lines", 0)
+    limits = sorted(getattr(mkt_series, "limits", ()))
+    changes = {}
+    # 不同周期可共用同一已收盘分钟线。只用最早可得的价格核对其后记录。
+    prices = {}
+
+    def price_key(row):
+        return row["underlying_symbol"], row["price_source"], row["price_close_ms"]
+
+    # 仅按各市场首个可用时点绑定资产归属。同一条件或代币不能重复消费深度。
+    def first_seen(mid):
+        first = math.inf
+        previous, identity, last_close = 0., None, None
+        for row in mkt_series[mid]:
+            if not isinstance(row, dict) or row.get("price_close_ms") == last_close:
+                continue
+            checked = _maker_frame(mid, row, previous, identity)
+            if checked:
+                identity, previous, _, _ = checked
+                first = min(first, previous)
+                last_close = row["price_close_ms"]
+                key = price_key(row)
+                observation = (previous, str(mid))
+                if key not in prices or observation < prices[key][0]:
+                    prices[key] = (observation, row["spot_price"])
+        return first, str(mid)
+
+    owners = {}
+    for mid in sorted(mkt_series, key=first_seen):
+        frames = mkt_series[mid]
+        previous, identity, ready = 0., None, 0
+        last_fr = last_book = None
 
         inv_shares = 0.0
         cash_usd = 0.0
@@ -403,23 +467,41 @@ def run_causal_maker_backtest(
         m_cancels = 0
         prev_quote: LogitASQuote | None = None
         prev_spot = 0.0
+        marked = 0.0
 
-        for idx, fr in enumerate(frames):
-            m_bid = float(fr.get("clob_best_bid_yes") or 0.0)
-            m_ask = float(fr.get("clob_best_ask_yes") or 0.0)
-            spot = float(fr.get("spot_price") or 0.0)
-            sec_rem = float(fr.get("seconds_to_expiry") or 0.0)
-            iv = float(fr.get("short_interval_sec") or 300.0)
+        for fr in frames:
+            checked = _maker_frame(mid, fr, previous, identity)
+            if checked is None or prices.get(price_key(fr), (None, None))[1] != fr["spot_price"]:
+                rejected += 1
+                prev_quote, prev_spot, ready = None, 0., 0
+                continue
+            identity, stamp, sec_rem, book = checked
+            if not previous:
+                keys = (("condition", fr["condition_id"]), ("token", fr["clob_token_yes"]), ("token", fr["clob_token_no"]))
+                if any(k in owners for k in keys):
+                    rejected += 1
+                    break
+                owners.update(dict.fromkeys(keys, mid))
+            if fr.get("_gap_before"):
+                # 整行损坏已计一次，只有单个市场缺席需要额外记录。
+                rejected += int(fr["_gap_before"] != "bad_line")
+                prev_quote, prev_spot, ready = None, 0., 0
+            elif previous and stamp - previous > DEFAULT_MAX_BOOK_AGE_SEC:
+                prev_quote, prev_spot, ready = None, 0., 0
+            previous = stamp
+            ready += 1
+            m_bid, m_ask = book["best_bid"], book["best_ask"]
+            spot, iv = fr["spot_price"], fr["short_interval_sec"]
 
             pulse_bps = ((spot - prev_spot) / prev_spot * 10_000.0) if (prev_spot > 0.0 and spot > 0.0) else 0.0
             prev_spot = spot
 
             # 1) 严格因果撮合：仅检查上一帧 (t-1) 挂出的有效报价是否在本帧 (t) 被真实盘口穿透
-            if prev_quote is not None and idx >= 1:
+            if prev_quote is not None:
                 if (
                     prev_quote.bid_active
                     and prev_quote.bid_price is not None
-                    and 0.0 < m_ask <= prev_quote.bid_price
+                    and _penetrated(book["asks"], prev_quote.bid_price, order_size_shares, buy=True)
                     and inv_shares + order_size_shares <= max_inventory_shares
                 ):
                     fill_px = prev_quote.bid_price
@@ -432,7 +514,7 @@ def run_causal_maker_backtest(
                 if (
                     prev_quote.ask_active
                     and prev_quote.ask_price is not None
-                    and m_bid >= prev_quote.ask_price
+                    and _penetrated(book["bids"], prev_quote.ask_price, order_size_shares, buy=False)
                     and inv_shares - order_size_shares >= -max_inventory_shares
                 ):
                     fill_px = prev_quote.ask_price
@@ -442,11 +524,20 @@ def run_causal_maker_backtest(
                     sell_fills += 1
                     m_vol += order_size_shares * fill_px
 
-            # 1b) 不做盲目割肉清仓（已由宽逆向选择安全垫与小单库存上限保护，自然到期清算）
+            # 重新预热只暂停挂单，已有库存仍按每一帧可见深度盯市。
+            if m_fills:
+                current = cash_usd + _inventory_mark(inv_shares, book)
+                changes[stamp] = changes.get(stamp, 0.) + current - marked
+                marked = current
+            if ready < min_frames_per_market and not m_fills:
+                continue
+            last_fr, last_book = fr, book
+            if ready < min_frames_per_market:
+                continue
 
             # 2) 用当前帧 t 的因果信息计算下一帧挂单（绝不使用 t+1 任何信息）
-            fair_p = float(fr.get("calibrated_prob_yes") or fr.get("market_prob_yes") or 0.5)
-            sigma_1m = float(fr.get("sigma_1m_pct") or 0.15)
+            fair_p = fr["calibrated_prob_yes"]
+            sigma_1m = fr["sigma_1m_pct"]
             belief_vol = max(0.25, min(1.20, sigma_1m * 2.4))
             q = compute_logit_as_quotes(
                 fair_prob=fair_p,
@@ -465,21 +556,10 @@ def run_causal_maker_backtest(
                 m_cancels += 1
             prev_quote = q
 
-        # 到期清算（诚实核算铁律：严禁使用币安单点 st_end>=s0 冒充 Chainlink 60s TWAP 结算！
-        # 严格使用该市场最后一帧的真实 CLOB 终盘收敛价，与官方 Gamma 结算 100% 对齐）
-        last_fr = frames[-1]
-        rem_end = float(last_fr.get("seconds_to_expiry") if last_fr.get("seconds_to_expiry") is not None else 999.0)
-        lb = float(last_fr.get("clob_best_bid_yes") or 0.0)
-        la = float(last_fr.get("clob_best_ask_yes") or 0.0)
-        mid_end = 0.5 * (lb + la) if (lb > 0.0 and la > 0.0) else float(last_fr.get("market_prob_yes") or 0.5)
-        if rem_end <= 15.0 and mid_end >= 0.92:
-            settle_px = 1.0
-        elif rem_end <= 15.0 and mid_end <= 0.08:
-            settle_px = 0.0
-        else:
-            settle_px = max(0.01, min(0.99, mid_end))
-
-        pure_pnl = cash_usd + inv_shares * settle_px
+        if last_fr is None:
+            continue
+        markets_tested += 1
+        pure_pnl = cash_usd + _inventory_mark(inv_shares, last_book)
         rebate = m_vol * max(0.0, float(maker_rebate_rate))
         total_fills += m_fills
         toxic_cancels += m_cancels
@@ -488,9 +568,6 @@ def run_causal_maker_backtest(
         total_rebate_usd += rebate
         if m_fills > 0:
             per_market_pnls.append(pure_pnl)
-            cur_eq += pure_pnl
-            peak_eq = max(peak_eq, cur_eq)
-            max_dd = min(max_dd, cur_eq - peak_eq)
             per_market_details.append({
                 "market_id": mid,
                 "symbol": str(last_fr.get("underlying_symbol") or ""),
@@ -501,25 +578,30 @@ def run_causal_maker_backtest(
                 "rebate_usd": round(rebate, 2),
             })
 
+    # 同时刻按组合净变动记账，不能让输入字典的插入次序决定回撤。
+    for stamp in sorted(changes):
+        cur_eq += changes[stamp]
+        peak_eq = max(peak_eq, cur_eq)
+        max_dd = min(max_dd, cur_eq - peak_eq)
     active_mkts = len(per_market_pnls)
-    win_mkts = sum(1 for x in per_market_pnls if x >= 0.0)
+    win_mkts = sum(1 for x in per_market_pnls if round(x, 2) > 0.0)
     mean_p = (sum(per_market_pnls) / active_mkts) if active_mkts else 0.0
     var_p = (sum((x - mean_p) ** 2 for x in per_market_pnls) / max(1, active_mkts - 1)) if active_mkts > 1 else 0.0
     sharpe_like = (mean_p / math.sqrt(var_p) * math.sqrt(active_mkts)) if var_p > 1e-9 else 0.0
-    split_idx = active_mkts // 2
-    is_pnl = sum(per_market_pnls[:split_idx]) if split_idx > 0 else 0.0
-    oos_pnl = sum(per_market_pnls[split_idx:]) if active_mkts > split_idx else 0.0
+    verified = markets_tested > 0 and rejected == 0 and not limits
 
     return {
         "ok": True,
-        "zero_lookahead_verified": True,
-        "settlement_source": "TRUE_CLOB_CONVERGENCE",
-        "honest_verdict": (
-            "5m/15m 盘口 2s REST 滞后被动挂单遭遇 HFT 逆向选择（建议转战 Route A 慢盘 LP 做市与 Deribit 期权曲面）"
-            if total_pure_pnl < 0.0
-            else "真实 CLOB 收敛清算下录得正点差"
-        ),
-        "fill_model": "STRICT_PENETRATION_LOWER_BOUND (lag>=1 frame, no mid-price fantasy fills)",
+        "zero_lookahead_verified": verified,
+        "rejected_frames": rejected,
+        "truncated": bool(limits),
+        "truncation_reasons": limits,
+        "research_only": True,
+        "live_execution_enabled": False,
+        "settlement_source": "CLOB_MARK_TO_MARKET",
+        "resolution_verified": False,
+        "honest_verdict": "仅为逐档模拟与持仓估值，未验证成交或正式结算" if verified else "证据不足，仅供诊断",
+        "fill_model": "NEXT_BOOK_STRICT_CROSS_AND_DEPTH",
         "files_read": files_read,
         "total_raw_frames": total_raw_frames,
         "markets_tested": markets_tested,
@@ -531,9 +613,10 @@ def run_causal_maker_backtest(
         "total_volume_usd": round(total_volume_usd, 2),
         "pure_spread_pnl_usd": round(total_pure_pnl, 2),
         "est_maker_rebate_usd": round(total_rebate_usd, 2),
+        "rebate_verified": False,
         "total_pnl_with_rebate_usd": round(total_pure_pnl + total_rebate_usd, 2),
-        "is_half_pnl_usd": round(is_pnl, 2),
-        "oos_half_pnl_usd": round(oos_pnl, 2),
+        "is_half_pnl_usd": None,
+        "oos_half_pnl_usd": None,
         "market_win_rate_pct": round((win_mkts / active_mkts * 100.0) if active_mkts else 0.0, 1),
         "max_drawdown_usd": round(max_dd, 2),
         "per_market_t_stat": round(sharpe_like, 2),

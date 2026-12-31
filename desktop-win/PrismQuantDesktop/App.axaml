@@ -11,7 +11,8 @@
     </ResourceDictionary>
   </Application.Resources>
   <Application.Styles>
-    <sty:FluentAvaloniaTheme PreferUserAccentColor="False" CustomAccentColor="#3B82F6" />
+    <sty:FluentAvaloniaTheme PreferUserAccentColor="False" CustomAccentColor="#0470E6" />
     <StyleInclude Source="avares://PrismQuant/Themes/WorkstationStyles.axaml" />
+    <StyleInclude Source="avares://PrismQuant/Themes/SaltControls.axaml" />
   </Application.Styles>
 </Application>

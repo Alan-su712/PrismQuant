@@ -4592,6 +4592,20 @@ html[lang="en"] .omni-controls-right {
   border-radius: var(--r-md);
   padding: 2px 4px;
 }
+#cryptoLockStrip > b { color: var(--ink); }
+#cryptoLevBar, #cryptoScopeBar {
+  max-width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+  white-space: nowrap;
+}
+@media (max-width: 599px) {
+  #cryptoLevBar, #cryptoScopeBar {
+    width: 100%;
+    border-radius: var(--r-md);
+  }
+  #cryptoLevBar > span, #cryptoScopeBar > span { flex-basis: 100%; }
+}
 .omni-lev-btn {
   border: none;
   background: transparent;
@@ -8272,6 +8286,63 @@ html[data-theme="light"] #settingsDrawer .ah-plugin-card .pill-info {
   font-size: 12px;
   resize: vertical;
 }
+#rosLab {
+  --lab-gap: 8px;
+  --lab-inset: 12px;
+  --lab-control: 40px;
+  min-width: 0;
+  padding: var(--lab-gap) var(--lab-inset);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+#rosLab summary {
+  cursor: pointer;
+  align-content: center;
+  min-height: var(--lab-control);
+  padding-block: var(--lab-gap);
+  font-weight: 600;
+}
+#rosLab :focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+#rosLab button {
+  min-height: var(--lab-control);
+  font: inherit;
+}
+#rosLab [aria-pressed="true"] {
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--brand);
+  background: var(--brand-bg);
+}
+#rosLab p {
+  margin: var(--lab-gap) 0;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+#rosLabStudies > details {
+  border-top: 1px solid var(--divider);
+}
+#rosLabStudies details details {
+  margin-block: var(--lab-gap);
+  padding: 0 var(--lab-inset);
+  background: var(--sub-bg);
+  border-radius: var(--r-sm);
+}
+#rosLab .ros-table th, #rosLab .ros-table td {
+  white-space: nowrap;
+  font-size: inherit;
+  color: var(--ink);
+}
+#rosLab .ros-table :is(th,td):first-child {
+  position: sticky;
+  left: 0;
+  background: var(--sub-bg);
+  min-width: min(32vw, 12em);
+  max-width: min(40vw, 16em);
+  white-space: normal;
+}
 .ros-corr-wrap, .ros-table-wrap {
   overflow-x: auto;
 }
@@ -8704,6 +8775,31 @@ html[data-theme="light"] #settingsDrawer .ah-plugin-card .pill-info {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+#rosAiDispatcherCard.is-unverified .ros-ai-hub-actions > :not([data-i18n="ros_disp_collapse"]),
+#rosAiDispatcherCard.is-unverified label.ros-m3-ctrl-tile,
+#rosAiDispatcherCard.is-unverified #rosDispEvidence { display: none; }
+#rosAiDispatcherCard.is-unverified .ros-m3-guard-tile { grid-column: 1 / -1; }
+#rosAiDispatcherCard .ros-m3-ctrl-tile:focus-within { outline: 2px solid var(--brand); }
+#rosDispEvidence {
+  display: grid;
+  grid-template-columns: max-content max-content 1fr;
+  column-gap: inherit;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+#rosDispEvidence strong { color: var(--ink); }
+#rosDispEvidence time { font-family: var(--font-code); }
+#rosDispEvidence .is-warn { color: var(--warn); }
+#rosAiDispatcherCard .ros-ai-kpi-sub { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 768px) {
+  #rosDispEvidence { grid-template-columns: auto 1fr; }
+  #rosDispEvidence > span { grid-column: 1 / -1; }
+  #rosDispEvidence > span:not(:last-child) { margin-bottom: 8px; }
+  #rosAiDispatcherCard .ros-ai-hub-actions button,
+  #rosAiDispStages button { min-height: 48px; }
+  #rosAiDispStages .ros-rail-step { padding-inline: 0; }
+  #rosAiDispatcherCard .ros-rail-name { white-space: normal; overflow-wrap: anywhere; }
 }
 .ros-ai-rail {
   display: grid;
@@ -16646,6 +16742,9 @@ html[data-theme="dark"] .pq-m3-seg button.active {
   .pq-split-portal.ob-backdrop {
     grid-template-columns: 1fr;
     overflow-y: auto;
+  }
+  #pqAuthLockOverlay .pq-split-hero {
+    display: none;
   }
   .pq-split-hero {
     padding: 26px 24px;

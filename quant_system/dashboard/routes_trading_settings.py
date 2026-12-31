@@ -27,6 +27,7 @@ from quant_system.dashboard.status_builder import (
     _read_json,
     _read_json_cached,
     _safe_float,
+    _tradfi_paper_snapshot,
     build_status_payload,
 )
 from quant_system.engine.journal import sanitize_text
@@ -40,9 +41,11 @@ from quant_system.paths import (
 )
 from quant_system.runtime_config import (
     LLM_PROVIDER_PRESETS,
+    RuntimeConfigConflict,
     VENUE_PRESETS,
     UserRuntimeConfig,
     load_runtime_config,
+    read_strict_settings_json,
     update_runtime_config_atomic,
 )
 from quant_system.secrets_store import (
@@ -102,6 +105,7 @@ TRADING_GET_PATHS: frozenset[str] = frozenset(
 TRADING_POST_PATHS: frozenset[str] = frozenset(
     {
         "/api/settings",
+        "/api/strategies/custom/check",
         "/api/strategies/custom/upload",
         "/api/strategies/custom/reload",
         "/api/strategies/custom/delete",
@@ -123,18 +127,15 @@ TRADING_POST_PATHS: frozenset[str] = frozenset(
 
 
 def _parse_iso_utc_safe(raw: Any) -> datetime | None:
+    from quant_system.engine.paper_validation import evidence_time
+
     txt = str(raw or "").strip()
     if not txt:
         return None
-    if txt.endswith("Z"):
-        txt = txt[:-1] + "+00:00"
     try:
-        dt = datetime.fromisoformat(txt)
-    except ValueError:
+        return evidence_time(txt).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
 
 
 _PAPER_COST_ZERO_GUARD_KEYS: frozenset[str] = frozenset(
@@ -168,12 +169,21 @@ def _check_left_track_freeze_guard(
     baseline_path = rt_dir / "paper_freeze_baseline.json"
     if not baseline_path.is_file():
         return True, ""
+
+    def uncertain() -> tuple[bool, str]:
+        # 不能证明已解冻时只阻断受保护的操作，不影响关闭实盘和普通设置。
+        if ("strategy_mode" in cfg_patch or "crypto_strategy_mode" in cfg_patch
+                or str(cfg_patch.get("execution_mode") or "").strip().lower() == "live"
+                or cfg_patch.get("live_auto_trade_enabled") or cfg_patch.get("prediction_live_enabled")):
+            return False, "冻结基线损坏或时间不明确，无法确认解冻"
+        return True, ""
+
     try:
-        doc = json.loads(baseline_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return True, ""
+        doc = read_strict_settings_json(baseline_path)
+    except (OSError, ValueError, RecursionError):
+        return uncertain()
     if not isinstance(doc, dict):
-        return True, ""
+        return uncertain()
 
     now_dt = now_utc if now_utc is not None else datetime.now(timezone.utc)
     if now_dt.tzinfo is None:
@@ -182,16 +192,24 @@ def _check_left_track_freeze_guard(
         now_dt = now_dt.astimezone(timezone.utc)
 
     frozen_dt = _parse_iso_utc_safe(doc.get("frozen_utc"))
-    target_dt = _parse_iso_utc_safe(doc.get("gate_90d_target_utc"))
-    if target_dt is None and frozen_dt is not None:
+    targets = [_parse_iso_utc_safe(doc[key]) for key in ("gate_90d_target_utc", "gate_target_utc") if key in doc]
+    if any(value is None for value in targets) or ("frozen_utc" in doc and frozen_dt is None):
+        return uncertain()
+    if frozen_dt is not None:
         from datetime import timedelta
 
-        target_dt = frozen_dt + timedelta(days=90)
-    if target_dt is None or now_dt >= target_dt:
+        try:
+            targets.append(frozen_dt + timedelta(days=90))
+        except OverflowError:
+            return uncertain()
+    if not targets:
+        return (True, "") if doc.get("frozen") is False else uncertain()
+    target_dt = max(targets)
+    if now_dt >= target_dt:
         return True, ""
 
     rem_days = max(1, int(math.ceil((target_dt - now_dt).total_seconds() / 86400.0)))
-    target_txt = str(doc.get("gate_90d_target_utc") or target_dt.isoformat(timespec="seconds"))
+    target_txt = target_dt.isoformat(timespec="seconds")
 
     # 1) 禁止 paper -> live 或开启实盘自动交易
     req_exec = str(cfg_patch.get("execution_mode") or "").strip().lower()
@@ -203,6 +221,8 @@ def _check_left_track_freeze_guard(
 
     # 2) 禁止修改被锁定的美股/加密左轨策略
     tradfi_locked = str(doc.get("tradfi_strategy_locked") or "").strip()
+    if "strategy_mode" in cfg_patch and not tradfi_locked and not str(doc.get("crypto_strategy_locked") or "").strip():
+        return uncertain()
     if tradfi_locked and "strategy_mode" in cfg_patch:
         req_strat = str(cfg_patch.get("strategy_mode") or "").strip()
         if req_strat and req_strat != tradfi_locked:
@@ -274,7 +294,19 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 
     if path in {"/api/status", "/api/state"}:
         try:
-            req_venue = str((qs.get("venue") or [""])[0] or "").strip().lower() or None
+            from quant_system.trading_terminal.market_sources import query_venue, request_parameters
+
+            try:
+                params = request_parameters(handler, qs)
+                req_venue = query_venue(params) or None
+                if params.get("fresh", ["0"]) not in (["1"], ["0"]):
+                    raise ValueError("刷新标记无效或重复")
+                fresh = params.get("fresh") == ["1"]
+                if req_venue and req_venue not in VENUE_PRESETS:
+                    raise ValueError("未识别的状态渠道")
+            except ValueError as err:
+                handler._send_json({"ok": False, "error": str(err)}, 400)
+                return True
 
             def _build_fresh_status() -> dict[str, Any]:
                 return build_status_payload(
@@ -295,15 +327,18 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                     security_vault=srv.security_vault,
                     auto_start_feeds=bg_feeds,
                     venue_override=req_venue,
+                    fresh=fresh,
                 )
 
             if bg_feeds:
-                swr_key = (id(srv), req_venue or "")
-                now_mono = time.monotonic()
+                # 设置切换后，即使请求中的渠道相同，共享账户目录的归属也可能变化。
+                configured_venue = load_runtime_config(srv.runtime_config_path).venue
+                swr_key = (id(srv), f"{configured_venue}:{req_venue or ''}")
+                now_mono = time.perf_counter()
                 cached_payload: dict[str, Any] | None = None
                 needs_refresh = False
                 with _STATUS_SWR_LOCK:
-                    hit = _STATUS_SWR_CACHE.get(swr_key)
+                    hit = None if fresh else _STATUS_SWR_CACHE.get(swr_key)
                     if hit is not None:
                         _STATUS_SWR_CACHE.move_to_end(swr_key)
                         age = now_mono - hit[0]
@@ -317,9 +352,11 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 
                         def _bg_refresh_status(k: tuple[int, str] = swr_key) -> None:
                             try:
-                                fresh = _build_fresh_status()
+                                refreshed = _build_fresh_status()
                                 with _STATUS_SWR_LOCK:
-                                    _set_status_swr_cache_locked(k, (time.monotonic(), fresh))
+                                    # 较早开始的后台读取不得覆盖随后强制刷新的结果。
+                                    if _STATUS_SWR_CACHE.get(k) is hit:
+                                        _set_status_swr_cache_locked(k, (now_mono, refreshed))
                             except Exception:  # noqa: BLE001
                                 pass
                             finally:
@@ -332,11 +369,13 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
 
                 payload = _build_fresh_status()
                 with _STATUS_SWR_LOCK:
-                    _set_status_swr_cache_locked(swr_key, (time.monotonic(), payload))
+                    current = _STATUS_SWR_CACHE.get(swr_key)
+                    if current is None or current[0] <= now_mono:
+                        _set_status_swr_cache_locked(swr_key, (now_mono, payload))
             else:
                 payload = _build_fresh_status()
 
-            handler._send_json(payload, 200, enable_etag=True, ignore_clock_in_etag=True)
+            handler._send_json(payload, 200, enable_etag=not fresh, ignore_clock_in_etag=True)
         except Exception as err:  # noqa: BLE001
             handler._send_json({"error": sanitize_text(f"读取状态异常：{type(err).__name__}: {err}")}, 500)
         return True
@@ -659,7 +698,21 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
             )
 
             rt_cfg = load_runtime_config(srv.runtime_config_path)
-            domain = str((qs.get("domain") or [""])[0] or rt_cfg.active_domain or "tradfi").strip().lower()
+            from quant_system.trading_terminal.market_sources import query_venue, request_parameters
+            from quant_system.runtime_config import is_crypto_venue, is_tradfi_venue
+
+            try:
+                params = request_parameters(handler, qs)
+                requested = query_venue(params)
+                inferred = ("crypto" if is_crypto_venue(requested) else "tradfi") if requested else rt_cfg.active_domain
+                domains = params.get("domain", [inferred])
+                domain = str(domains[0]).strip().lower() if len(domains) == 1 else ""
+                if domain not in ("tradfi", "crypto") or (requested and (
+                        not is_tradfi_venue(requested) if domain == "tradfi" else not is_crypto_venue(requested))):
+                    raise ValueError("行情市场和渠道不一致")
+            except ValueError as err:
+                handler._send_json({"ok": False, "error": str(err)}, 400)
+                return True
             raw_kline_sym = str((qs.get("kline_sym") or [""])[0] or "").strip().upper()
             kline_sym = raw_kline_sym if (raw_kline_sym and all(ch.isalnum() or ch in "._-" for ch in raw_kline_sym) and len(raw_kline_sym) <= 24) else ""
             raw_extra_syms = str((qs.get("symbols") or [""])[0] or "").strip()
@@ -677,7 +730,7 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                 from quant_system.prism_core.realtime.ws_stream import get_realtime_feed
                 from quant_system.runtime_config import is_crypto_venue
 
-                vid = str((qs.get("venue") or [""])[0] or rt_cfg.venue or "binance").strip().lower()
+                vid = requested or rt_cfg.venue
                 if not is_crypto_venue(vid):
                     vid = "binance"
                 req_pool = str((qs.get("pool") or [""])[0] or rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
@@ -735,26 +788,35 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                     200,
                 )
             else:
-                from quant_system.runtime_config import is_tradfi_venue
-
-                vid = rt_cfg.venue if is_tradfi_venue(rt_cfg.venue) else "schwab"
+                vid = requested or (rt_cfg.venue if is_tradfi_venue(rt_cfg.venue) else "schwab")
                 eff_status_p = Path(srv.status_path or STATUS_PATH)
-                eff_ledger_p = Path(srv.paper_ledger_path or PAPER_LEDGER_PATH)
-                status_data = _read_json_cached(eff_status_p)
-                paper_ledger = _read_json_cached(eff_ledger_p)
+                if eff_status_p.parent.name.startswith("crypto_") and eff_status_p.parent.name[7:] in VENUE_PRESETS:
+                    root = eff_status_p.parent.parent
+                    eff_status_p = root / "status.json"
+                raw_status = _read_json_cached(eff_status_p)
+                status_data = _tradfi_paper_snapshot(raw_status, vid)
+                # 旧嘉信同渠道状态允许没有归属字段，但不得借用其他渠道或实盘的数据。
+                if vid == rt_cfg.venue == "schwab" and isinstance(raw_status, dict) and not raw_status.get("venue"):
+                    from quant_system.dashboard.routes_institutional import _account_source_matches
+
+                    if (raw_status.get("domain", "tradfi") == "tradfi" and not raw_status.get("paper_scope")
+                            and _account_source_matches(raw_status, "tradfi", paper_venue=vid)):
+                        status_data = raw_status
+                account_source = "paper_snapshot" if status_data else "unavailable"
                 pos_syms: list[str] = []
                 if isinstance(status_data, dict) and isinstance(status_data.get("positions"), dict):
                     pos_syms.extend(str(k).upper() for k in status_data["positions"].keys())
-                if isinstance(paper_ledger, dict) and isinstance(paper_ledger.get("positions"), dict):
-                    pos_syms.extend(str(k).upper() for k in paper_ledger["positions"].keys())
                 sig_syms: list[str] = []
                 if isinstance(status_data, dict) and isinstance(status_data.get("signals"), dict):
-                    sig_syms.extend(str(k).upper() for k in list(status_data["signals"].keys())[:12])
+                    sig_syms.extend(str(k).upper() for k in list(status_data["signals"])[:12] if not str(k).startswith("_"))
                 lead_syms = [kline_sym] if kline_sym else []
                 watch_syms = list(dict.fromkeys([*lead_syms, *extra_syms, *pos_syms, *sig_syms, *DEFAULT_TRADFI_WATCH_SYMBOLS]))[:200]
                 t_feed = get_tradfi_realtime_feed(vid, symbols=watch_syms, auto_start=bg_feeds)
-                t_ticks = t_feed.all_snapshots()
-                _, mtm = overlay_tradfi_realtime_mtm(status_data, paper_ledger, t_ticks)
+                t_ticks = {sym: row for sym, row in t_feed.all_snapshots().items()
+                           if isinstance(row, dict) and row.get("venue", vid) == vid and row.get("symbol", sym) == sym}
+                _, mtm = overlay_tradfi_realtime_mtm(status_data, None, t_ticks)
+                if not status_data:
+                    mtm = {k: mtm[k] for k in ("indices", "sectors", "quotes", "market_session")}
                 live_quotes = {}
                 for qsym, qsnap in (t_ticks or {}).items():
                     if isinstance(qsnap, dict):
@@ -762,7 +824,11 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                         if qpx > 0.0:
                             live_quotes[str(qsym).upper()] = {
                                 "price": qpx,
-                                "ts_ms": int(qsnap.get("updated_ms") or 0),
+                                "ts_ms": int(qsnap.get("quote_time_ms") or 0),
+                                "received_ms": int(qsnap.get("updated_ms") or 0),
+                                "source": qsnap.get("source"),
+                                "prev_close": qsnap.get("prev_close"),
+                                "change_pct": qsnap.get("change_pct"),
                             }
                 handler._send_json(
                     {
@@ -770,6 +836,8 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
                         "domain": "tradfi",
                         "venue": vid,
                         "server_utc": now_iso,
+                        "account_source": account_source,
+                        "account_updated_at": (status_data or {}).get("updated_at"),
                         "feed_status": t_feed.status(),
                         "mtm": mtm,
                         "quotes": live_quotes,
@@ -854,20 +922,31 @@ def handle_trading_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str
     return False
 
 
+class _SettingsBlocked(Exception):
+    """本机急停或冻结期禁止本次配置变更。"""
+
+
 def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any]) -> bool:
     if path == "/api/settings":
         try:
-            # 0) 90 天左轨冻结期只读守卫：禁止篡改锁定策略、paper -> live 或将模拟盘成本归零
-            freeze_ok, freeze_reason = _check_left_track_freeze_guard(
-                body,
-                config_path=srv.runtime_config_path,
-            )
-            if not freeze_ok:
-                handler._send_json(
-                    {"ok": False, "code": "LEFT_TRACK_FROZEN", "error": sanitize_text(freeze_reason)},
-                    403,
-                )
-                return True
+            patch = body["config"] if isinstance(body.get("config"), dict) else body
+            strategy_request = "expected" in body or "expected_settings" in body or "strategy_mode" in patch
+
+            def check_guards(*, check_kill: bool = True) -> None:
+                if check_kill:
+                    from quant_system.engine.runner import is_kill_switch_active
+
+                    if is_kill_switch_active(srv.kill_switch_path):
+                        raise _SettingsBlocked("KILL_SWITCH_ACTIVE", "本机急停生效中，禁止本次设置变更")
+                # 旧设置页面会连同未变的策略一起提交。实际切换时由配置更新回调复查。
+                checked = body if check_kill else {"config": {k: v for k, v in patch.items() if k != "strategy_mode"}}
+                freeze_ok, reason = _check_left_track_freeze_guard(checked, config_path=srv.runtime_config_path)
+                if not freeze_ok:
+                    raise _SettingsBlocked("LEFT_TRACK_FROZEN", reason)
+
+            # 条件切换在配置锁内检查，避免排队期间急停或冻结已经生效。
+            if "expected" not in body and "expected_settings" not in body:
+                check_guards(check_kill=False)
 
             # 安全金库 MFA 改为自愿可选增强：
             # - 未注册金库时，实盘凭据通过本机 OS 硬件加密（DPAPI）保存；
@@ -876,9 +955,15 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                 body,
                 config_path=srv.runtime_config_path,
                 secrets_path=srv.secrets_path,
+                **({"strategy_guard": check_guards} if strategy_request else {}),
             )
             snap["security_vault"] = srv.security_vault.status()
             handler._send_json({"ok": True, "settings": snap}, 200)
+        except _SettingsBlocked as err:
+            code, reason = err.args
+            handler._send_json({"ok": False, "code": code, "error": sanitize_text(reason)}, 403)
+        except RuntimeConfigConflict:
+            handler._send_json({"ok": False, "code": "SETTINGS_CONFLICT", "error": "当前设置与预期不符，请刷新后重试"}, 409)
         except SecretStoreError as err:
             handler._send_json(
                 {"ok": False, "code": "VAULT_SEALED", "error": sanitize_text(str(err))},
@@ -1011,10 +1096,22 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             saved_cfg = load_runtime_config(srv.runtime_config_path)
             merged = saved_cfg.to_dict()
             cfg_in = body.get("config") if isinstance(body.get("config"), dict) else body
+            if (cfg_in is not body and any(
+                field in body and body[field] != cfg_in.get(field)
+                for field in ("ibkr_gateway_url", "ibkr_verify_ssl", "venue_base_url")
+            )):
+                handler._send_json({"ok": False, "message": "网关配置位置冲突，请核实渠道"}, 400)
+                return True
+            venues = {str(src["venue"]).strip().lower() for src in (body, cfg_in) if "venue" in src}
+            venue_id = next(iter(venues), saved_cfg.venue)
+            if len(venues) > 1 or venue_id not in VENUE_PRESETS:
+                handler._send_json({"ok": False, "message": "交易渠道无效或冲突"}, 400)
+                return True
+            if venue_id != saved_cfg.venue:
+                merged["venue_base_url"] = ""
             for k in ("venue", "ibkr_gateway_url", "ibkr_verify_ssl", "venue_base_url"):
                 if k in cfg_in:
                     merged[k] = cfg_in[k]
-            venue_id = str(body.get("venue") or cfg_in.get("venue") or merged.get("venue") or "schwab").strip().lower()
             merged["venue"] = venue_id
             tmp_cfg = UserRuntimeConfig.from_dict(merged)
 
@@ -1104,9 +1201,20 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                     handler._send_json({"ok": False, "message": "安全拦截：Webhook URL 禁止指向本机回环或内网保留地址"}, 400)
                     return True
                 try:
-                    infos = socket.getaddrinfo(wh_host, parsed_wh.port or 443, proto=socket.IPPROTO_TCP)
-                    for info in infos:
-                        ip_obj = ipaddress.ip_address(info[4][0])
+                    try:
+                        addresses = [ipaddress.ip_address(wh_host)]
+                    except ValueError:
+                        # 虚拟网卡模式由同一隧道解析并检查实际目标，禁止额外的系统解析。
+                        from quant_system.net.market_proxy import read_pin, tunnel_port
+                        try:
+                            tunnel = tunnel_port(read_pin())
+                        except ConnectionError:
+                            tunnel = 0
+                        addresses = [] if tunnel else [
+                            ipaddress.ip_address(info[4][0])
+                            for info in socket.getaddrinfo(wh_host, parsed_wh.port or 443, proto=socket.IPPROTO_TCP)
+                        ]
+                    for ip_obj in addresses:
                         if ip_obj.is_loopback or ip_obj.is_private or ip_obj.is_link_local or ip_obj.is_reserved:
                             handler._send_json(
                                 {"ok": False, "message": "安全拦截：Webhook 目标解析到内网/链路本地保留网段（SSRF 防护）"},
@@ -1303,26 +1411,34 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
 
     if path == "/api/refresh-radar":
         try:
+            from quant_system.risk_radar import build_risk_radar_report, radar_path_for_venue, radar_source_matches
+
             req_venue_raw = str(body.get("venue") or "").strip().lower()
+            cur_cfg = load_runtime_config(srv.runtime_config_path)
+            target_venue = req_venue_raw if "venue" in body else cur_cfg.venue
+            target_track = VENUE_PRESETS.get(target_venue, {}).get("market_track", "")
+            if not radar_source_matches(body, target_venue, target_track, request=True):
+                handler._send_json({"ok": False, "error": "不支持的雷达渠道或产品不匹配"}, 400)
+                return True
             include_8k_flag = bool(body.get("include_8k", False))
             if srv.radar_refresher is not None and not req_venue_raw:
                 report = srv.radar_refresher()
             else:
-                from quant_system.risk_radar import build_risk_radar_report, radar_path_for_venue
-
-                cur_cfg = load_runtime_config(srv.runtime_config_path)
-                target_venue = req_venue_raw if req_venue_raw in VENUE_PRESETS else str(cur_cfg.venue or "schwab").strip().lower()
                 # 按目标券商独立落盘，杜绝加密/美股双通道互相串台覆盖
                 base_override = srv.risk_radar_path if (srv.risk_radar_path is not None and not req_venue_raw) else None
                 target_radar_p = radar_path_for_venue(target_venue, base_override)
                 report = build_risk_radar_report(
                     include_8k=include_8k_flag,
+                    account_only=req_venue_raw == "schwab" and body.get("account_only") is True and not include_8k_flag,
                     use_deepseek=False,
                     save_path=target_radar_p,
                     venue=target_venue,
                     runtime_config_path=srv.runtime_config_path,
                     secrets_path=srv.secrets_path,
                 )
+            if not radar_source_matches(report, target_venue, target_track):
+                handler._send_json({"ok": False, "error": "雷达快照来源不可核实"}, 502)
+                return True
             # 实盘快照刷新完成后立即失效 /api/status SWR 缓存，确保紧随查询 100% 返回最新净值与持仓
             with _STATUS_SWR_LOCK:
                 _STATUS_SWR_CACHE.clear()
@@ -1362,7 +1478,7 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
         try:
             from quant_system.github_updater import apply_github_update
 
-            if not bool(body.get("confirm", False)):
+            if body.get("confirm") is not True:
                 handler._send_json({"ok": False, "error": "缺少用户确认标记 (confirm=true)，已拒绝执行代码更新"}, 400)
                 return True
             res = apply_github_update(
@@ -1370,11 +1486,8 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
                 secrets_path=srv.secrets_path,
             )
             handler._send_json(res, 200 if res.get("ok") else 409)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"执行 GitHub 安全更新失败：{type(err).__name__}: {err}")},
-                500,
-            )
+        except Exception:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": "执行 GitHub 安全更新失败，请核查本地状态"}, 500)
         return True
 
     if path == "/api/survival/observation":
@@ -1410,6 +1523,18 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
             )
         return True
 
+    if path == "/api/strategies/custom/check":
+        from quant_system.strategy.custom_loader import audit_custom_strategy_source, sanitize_strategy_filename
+
+        report = audit_custom_strategy_source(body.get("code", ""))
+        handler._send_json({
+            "ok": report["ok"],
+            "file": sanitize_strategy_filename(body.get("filename") or ""),
+            "checks": report["checks"],
+            "violations": report["violations"][:10],
+        })
+        return True
+
     if path == "/api/strategies/custom/upload":
         from quant_system.strategy.registry import save_user_strategy
 
@@ -1435,10 +1560,14 @@ def handle_trading_post(handler: Any, srv: Any, path: str, body: dict[str, Any])
     if path == "/api/strategies/custom/delete":
         from quant_system.strategy.registry import delete_user_strategy
 
+        if "expected" in body and not isinstance(body["expected"], dict):
+            handler._send_json({"ok": False, "error": "删除条件必须包含文件名和版本"}, 400)
+            return True
         sid = str(body.get("strategy_id") or body.get("id") or "").strip()
         code_status, res = delete_user_strategy(
             sid,
             user_dir=_custom_strategies_dir_for_server(srv),
+            expected=body.get("expected"),
         )
         if code_status == 200:
             res["strategies"] = build_strategy_catalog()

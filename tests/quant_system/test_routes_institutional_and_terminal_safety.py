@@ -206,11 +206,10 @@ def test_p0_3_shadow_decide_candidate_requires_confirm_and_gate_passed(tmp_path:
     r3 = bridge.decide_live_candidate(candidate_id="cand-unready", decision="reject", note="样本不足")
     assert r3["ok"] is True and r3["candidate"]["status"] == "rejected"
 
-    # 达标 + 二次确认 → 仅做纸面审批留痕，live_execution_enabled 恒为 False
+    # 旧版候选即使标记已达标，仍不可跳过逐步凭证。
     r4 = bridge.decide_live_candidate(candidate_id="cand-ready", decision="approve", confirm_approval=True, note="人工审核通过")
-    assert r4["ok"] is True
-    assert r4["candidate"]["status"] == "approved"
-    assert r4["candidate"]["live_execution_enabled"] is False
+    assert not r4["ok"] and r4["code"] == "GATE_NOT_PASSED"
+    assert bridge.list_live_candidates()[1]["status"] == "pending_human_approval"
 
 
 # ──────────────────── P1-4: Deribit 僵尸过滤器不误杀有 OI/买盘的远月合约 ────────────────────

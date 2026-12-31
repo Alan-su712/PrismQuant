@@ -62,7 +62,7 @@
   }
 
   function _setFb(id, ok, msg) {
-    const el = document.getElementById(id);
+    const el = $(id);
     if (!el) return;
     el.textContent = msg || '';
     el.className = 'cfg-feedback' + (msg ? (ok ? ' ok' : ' err') : '');
@@ -72,8 +72,8 @@
   const _PRISM_ENGINES = {};
 
   function _mountPrism3D(canvasId, stageId) {
-    const cv = document.getElementById(canvasId);
-    const stage = document.getElementById(stageId);
+    const cv = $(canvasId);
+    const stage = $(stageId);
     if (!cv || !stage) return;
     let eng = _PRISM_ENGINES[canvasId];
     if (eng && eng.running) return;
@@ -410,11 +410,11 @@
   function _applyAuthHeroQuote(idx, animated) {
     const q = _AUTH_HERO_QUOTES[idx] || _AUTH_HERO_QUOTES[0];
     _curAuthHeroQuoteIdx = idx;
-    const copyEl = document.getElementById('pqAuthHeroCopy');
-    const badgeEl = document.getElementById('pqAuthHeroBadgeText');
-    const titleEl = document.getElementById('pqAuthHeroTagline');
-    const descEl = document.getElementById('pqAuthHeroDesc');
-    const nextLbl = document.getElementById('pqHeroNextQuoteLbl');
+    const copyEl = $('pqAuthHeroCopy');
+    const badgeEl = $('pqAuthHeroBadgeText');
+    const titleEl = $('pqAuthHeroTagline');
+    const descEl = $('pqAuthHeroDesc');
+    const nextLbl = $('pqHeroNextQuoteLbl');
     if (nextLbl) nextLbl.textContent = _L('换一句', 'Another');
 
     const writeText = () => {
@@ -438,7 +438,7 @@
   }
 
   window.pqCycleAuthHeroQuote = function pqCycleAuthHeroQuote(animated) {
-    const btn = document.getElementById('btnPqHeroNextQuote');
+    const btn = $('btnPqHeroNextQuote');
     if (btn && animated) {
       btn.classList.remove('is-spinning');
       void btn.offsetWidth;
@@ -505,14 +505,14 @@
     _OB.authStatus = st || null;
     const enabled = Boolean(st && st.enabled);
     const authed = !enabled || Boolean(st && st.authenticated);
-    const overlay = document.getElementById('pqAuthLockOverlay');
-    const lockBtn = document.getElementById('btnAdminLock');
-    const pill = document.getElementById('adminAuthStatusPill');
-    const userInp = document.getElementById('cfgAdminUsername');
-    const dispInp = document.getElementById('cfgAdminDisplayName');
-    const enChk = document.getElementById('cfgAdminAuthEnabled');
-    const curPwdRow = document.getElementById('adminCurPwdRow');
-    const lockUserEl = document.getElementById('pqAuthLockUserHint');
+    const overlay = $('pqAuthLockOverlay');
+    const lockBtn = $('btnAdminLock');
+    const pill = $('adminAuthStatusPill');
+    const userInp = $('cfgAdminUsername');
+    const dispInp = $('cfgAdminDisplayName');
+    const enChk = $('cfgAdminAuthEnabled');
+    const curPwdRow = $('adminCurPwdRow');
+    const lockUserEl = $('pqAuthLockUserHint');
 
     if (overlay) {
       const shouldShow = enabled && !authed;
@@ -528,11 +528,11 @@
       } else {
         overlay.classList.remove('open', 'is-leaving');
       }
-      const tamperBanner = document.getElementById('pqAuthTamperBanner');
+      const tamperBanner = $('pqAuthTamperBanner');
       if (tamperBanner) tamperBanner.style.display = (st && st.tamper_locked) ? 'flex' : 'none';
       if (shouldShow) {
-        const uInput = document.getElementById('pqAuthLoginUser');
-        const rUser = document.getElementById('pqRecUser');
+        const uInput = $('pqAuthLoginUser');
+        const rUser = $('pqRecUser');
         if (uInput && !uInput.value && st && st.username) uInput.value = st.username;
         if (rUser && !rUser.value && st && st.username) rUser.value = st.username;
         if (lockUserEl) {
@@ -542,7 +542,7 @@
           );
         }
         if (!wasOpen) {
-          const greetEl = document.getElementById('pqAuthGreetingTitle');
+          const greetEl = $('pqAuthGreetingTitle');
           if (greetEl) greetEl.textContent = _pickRandomAuthGreeting();
           _applyAuthHeroQuote(_pickNextAuthQuoteIdx(-1), false);
         }
@@ -646,8 +646,8 @@
     if (typeof setLanguage === 'function') setLanguage(next, true);
     _syncPortalBadges();
     if (_curAuthHeroQuoteIdx >= 0) _applyAuthHeroQuote(_curAuthHeroQuoteIdx, false);
-    const greetEl = document.getElementById('pqAuthGreetingTitle');
-    if (greetEl && document.getElementById('pqAuthLockOverlay')?.classList.contains('open')) {
+    const greetEl = $('pqAuthGreetingTitle');
+    if (greetEl && $('pqAuthLockOverlay')?.classList.contains('open')) {
       greetEl.textContent = _pickRandomAuthGreeting();
     }
     _renderOnboardingStep();
@@ -658,25 +658,32 @@
     document.querySelectorAll('#pqAuthModeSeg button').forEach((b) => {
       b.classList.toggle('active', b.dataset.authtab === clean);
     });
-    const pLogin = document.getElementById('pqAuthPaneLogin');
-    const pRec = document.getElementById('pqAuthPaneRecovery');
+    const pLogin = $('pqAuthPaneLogin');
+    const pRec = $('pqAuthPaneRecovery');
+    if (pLogin?.classList.contains('active') !== (clean === 'login')) {
+      for (const id of ['pqAuthLoginPwd', 'pqRecTotpCode', 'pqRecNewPwd', 'pqRecNewPwd2']) {
+        const field = $(id);
+        if (field) field.value = '';
+      }
+    }
     if (pLogin) pLogin.classList.toggle('active', clean === 'login');
     if (pRec) pRec.classList.toggle('active', clean === 'recovery');
   };
 
   window.pqToggleAuthDisclaimer = function pqToggleAuthDisclaimer() {
-    const box = document.getElementById('pqAuthDisclaimerBox');
+    const box = $('pqAuthDisclaimerBox');
     if (!box) return;
     box.style.display = box.style.display === 'none' ? 'block' : 'none';
   };
 
   window.pqSubmitTotpReset = async function pqSubmitTotpReset() {
-    const u = (document.getElementById('pqRecUser')?.value || '').trim();
-    const code = (document.getElementById('pqRecTotpCode')?.value || '').trim();
-    const newPwd = document.getElementById('pqRecNewPwd')?.value || '';
-    const newPwd2 = document.getElementById('pqRecNewPwd2')?.value || '';
-    const fb = document.getElementById('pqRecFeedback');
-    const btn = document.getElementById('btnPqRecTotp');
+    const u = ($('pqRecUser')?.value || '').trim();
+    const code = ($('pqRecTotpCode')?.value || '').trim();
+    const newPwd = $('pqRecNewPwd')?.value || '';
+    const newPwd2 = $('pqRecNewPwd2')?.value || '';
+    const fb = $('pqRecFeedback');
+    const btn = $('btnPqRecTotp');
+    if (btn?.disabled) return;
     if (!u || !/^\d{6}$/.test(code) || newPwd.length < 6) {
       if (fb) fb.textContent = _L('请填写管理员账号、6 位动态验证码与至少 6 位新密码', 'Enter username, 6-digit Authenticator code, and new password (6+ chars)');
       return;
@@ -697,10 +704,6 @@
         if (fb) fb.textContent = data.error || _L('验证器校验失败', 'Authenticator verification failed');
         return;
       }
-      ['pqRecTotpCode', 'pqRecNewPwd', 'pqRecNewPwd2'].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) el.value = '';
-      });
       window.pqSwitchAuthTab('login');
       await window.pqRefreshAdminAuthStatus(false);
       if (typeof fetchDashboardData === 'function') fetchDashboardData();
@@ -715,9 +718,9 @@
   };
 
   window.pqSubmitFactoryReset = async function pqSubmitFactoryReset() {
-    const phrase = (document.getElementById('pqFactoryPhrase')?.value || '').trim();
-    const fb = document.getElementById('pqFactoryFeedback');
-    const btn = document.getElementById('btnPqFactoryReset');
+    const phrase = ($('pqFactoryPhrase')?.value || '').trim();
+    const fb = $('pqFactoryFeedback');
+    const btn = $('btnPqFactoryReset');
     if (phrase.toUpperCase() !== 'RESET-PRISMQUANT') {
       if (fb) fb.textContent = _L('请准确输入 RESET-PRISMQUANT 以确认恢复出厂设置', 'Please type RESET-PRISMQUANT to confirm factory reset');
       return;
@@ -743,11 +746,16 @@
 
   window.pqSubmitAdminLogin = async function pqSubmitAdminLogin(ev) {
     if (ev && typeof ev.preventDefault === 'function') ev.preventDefault();
-    const u = (document.getElementById('pqAuthLoginUser')?.value || '').trim();
-    const p = document.getElementById('pqAuthLoginPwd')?.value || '';
-    const ack = document.getElementById('pqAuthDisclaimerAck');
-    const errEl = document.getElementById('pqAuthLoginError');
-    const btn = document.getElementById('btnPqAuthLogin');
+    if ($('pqAuthPaneRecovery')?.classList.contains('active')) return;
+    const u = ($('pqAuthLoginUser')?.value || '').trim();
+    const p = $('pqAuthLoginPwd')?.value || '';
+    const ack = $('pqAuthDisclaimerAck');
+    const errEl = $('pqAuthLoginError');
+    const btn = $('btnPqAuthLogin');
+    if (_OB.authStatus?.login_mfa_required === true) {
+      if (errEl) errEl.textContent = _L('请先更新本地引擎', 'Update the local engine first');
+      return;
+    }
     if (ack && !ack.checked) {
       if (errEl) errEl.textContent = _L('请先勾选确认法律风险与免责声明', 'Please acknowledge the legal risk & disclaimer first');
       return;
@@ -764,7 +772,7 @@
         if (errEl) errEl.textContent = data.error || _L('账号或密码错误', 'Invalid username or password');
         return;
       }
-      const pwdEl = document.getElementById('pqAuthLoginPwd');
+      const pwdEl = $('pqAuthLoginPwd');
       if (pwdEl) pwdEl.value = '';
       await window.pqRefreshAdminAuthStatus(false);
       if (typeof fetchDashboardData === 'function') fetchDashboardData();
@@ -787,12 +795,12 @@
   };
 
   window.pqSaveAdminAccountSettings = async function pqSaveAdminAccountSettings() {
-    const enabled = Boolean(document.getElementById('cfgAdminAuthEnabled')?.checked);
-    const username = (document.getElementById('cfgAdminUsername')?.value || '').trim();
-    const displayName = (document.getElementById('cfgAdminDisplayName')?.value || '').trim();
-    const newPwd = document.getElementById('cfgAdminNewPwd')?.value || '';
-    const newPwd2 = document.getElementById('cfgAdminNewPwd2')?.value || '';
-    const curPwd = document.getElementById('cfgAdminCurPwd')?.value || '';
+    const enabled = Boolean($('cfgAdminAuthEnabled')?.checked);
+    const username = ($('cfgAdminUsername')?.value || '').trim();
+    const displayName = ($('cfgAdminDisplayName')?.value || '').trim();
+    const newPwd = $('cfgAdminNewPwd')?.value || '';
+    const newPwd2 = $('cfgAdminNewPwd2')?.value || '';
+    const curPwd = $('cfgAdminCurPwd')?.value || '';
 
     if (newPwd && newPwd !== newPwd2) {
       _setFb('adminAuthFeedback', false, _L('两次输入的新密码不一致', 'New passwords do not match'));
@@ -817,7 +825,7 @@
         return;
       }
       ['cfgAdminNewPwd', 'cfgAdminNewPwd2', 'cfgAdminCurPwd'].forEach((id) => {
-        const el = document.getElementById(id);
+        const el = $(id);
         if (el) el.value = '';
       });
       _setFb('adminAuthFeedback', true, data.message || _L('管理员账户配置已保存', 'Admin account saved'));
@@ -840,23 +848,23 @@
       pane.classList.toggle('active', Number(pane.dataset.step || 0) === step);
     });
     const hero = OB_HERO_COPY[step] || OB_HERO_COPY[1];
-    const hEy = document.getElementById('obHeroEyebrow');
-    const hTi = document.getElementById('obHeroTitle');
-    const hDe = document.getElementById('obHeroDesc');
+    const hEy = $('obHeroEyebrow');
+    const hTi = $('obHeroTitle');
+    const hDe = $('obHeroDesc');
     if (hEy) hEy.textContent = _L(hero.eyebrow[0], hero.eyebrow[1]);
     if (hTi) hTi.textContent = _L(hero.title[0], hero.title[1]);
     if (hDe) hDe.textContent = _L(hero.desc[0], hero.desc[1]);
 
-    const prevBtn = document.getElementById('btnObPrev');
-    const nextBtn = document.getElementById('btnObNext');
-    const finishBtn = document.getElementById('btnObFinish');
+    const prevBtn = $('btnObPrev');
+    const nextBtn = $('btnObNext');
+    const finishBtn = $('btnObFinish');
     if (prevBtn) prevBtn.style.display = step > 1 ? 'inline-flex' : 'none';
     if (nextBtn) nextBtn.style.display = step < _OB.totalSteps ? 'inline-flex' : 'none';
     if (finishBtn) finishBtn.style.display = step === _OB.totalSteps ? 'inline-flex' : 'none';
 
     // Step 3 依据启动模式自动展示零 API 提示或券商 API 快捷入口
-    const zBox = document.getElementById('obApiZeroHint');
-    const bBox = document.getElementById('obApiBrokerBox');
+    const zBox = $('obApiZeroHint');
+    const bBox = $('obApiBrokerBox');
     if (zBox) zBox.style.display = _OB.launchMode === 'zero_api' ? 'block' : 'none';
     if (bBox) bBox.style.display = _OB.launchMode === 'broker_live' ? 'block' : 'none';
     _syncPortalBadges();
@@ -871,7 +879,7 @@
 
   window.openOnboardingWizard = function openOnboardingWizard(startStep) {
     _OB.step = Math.max(1, Math.min(_OB.totalSteps, Number(startStep) || 1));
-    const bd = document.getElementById('pqOnboardingBackdrop');
+    const bd = $('pqOnboardingBackdrop');
     if (bd) bd.classList.add('open');
     window.obSelectLaunchMode(_OB.launchMode);
     window.obSelectCtaProfile(_OB.ctaProfile);
@@ -880,7 +888,7 @@
   };
 
   window.closeOnboardingWizard = function closeOnboardingWizard(markSkipped) {
-    const bd = document.getElementById('pqOnboardingBackdrop');
+    const bd = $('pqOnboardingBackdrop');
     if (bd) bd.classList.remove('open');
     _stopPrism3D('pqObPrismCanvas');
     if (markSkipped) {
@@ -902,7 +910,7 @@
     document.querySelectorAll('#obAuthModeGrid .ob-choice-card').forEach((card) => {
       card.classList.toggle('active', (card.dataset.auth === 'enable') === _OB.enableAuth);
     });
-    const form = document.getElementById('obAuthFormBox');
+    const form = $('obAuthFormBox');
     if (form) form.style.display = _OB.enableAuth ? 'grid' : 'none';
   };
 
@@ -912,10 +920,10 @@
     document.querySelectorAll('#obCtaProfileGrid .ob-choice-card').forEach((card) => {
       card.classList.toggle('active', card.dataset.profile === _OB.ctaProfile);
     });
-    const uniEl = document.getElementById('obCtaUniverseInput');
-    const lbEl = document.getElementById('obCtaLookbackInput');
-    const volEl = document.getElementById('obCtaTargetVolInput');
-    const slEl = document.getElementById('obCtaStopLossInput');
+    const uniEl = $('obCtaUniverseInput');
+    const lbEl = $('obCtaLookbackInput');
+    const volEl = $('obCtaTargetVolInput');
+    const slEl = $('obCtaStopLossInput');
     if (uniEl) uniEl.value = preset.universe;
     if (lbEl) lbEl.value = String(preset.cta_lookback_days);
     if (volEl) volEl.value = String(preset.cta_target_vol_pct);
@@ -926,10 +934,10 @@
     const next = _OB.step + Number(delta || 0);
     // Step 2 若用户勾选开启管理员账户，在点「下一步」时立即校验并落盘
     if (_OB.step === 2 && delta > 0 && _OB.enableAuth) {
-      const u = (document.getElementById('obAdminUser')?.value || '').trim();
-      const d = (document.getElementById('obAdminDisplay')?.value || '').trim();
-      const p1 = document.getElementById('obAdminPwd')?.value || '';
-      const p2 = document.getElementById('obAdminPwd2')?.value || '';
+      const u = ($('obAdminUser')?.value || '').trim();
+      const d = ($('obAdminDisplay')?.value || '').trim();
+      const p1 = $('obAdminPwd')?.value || '';
+      const p2 = $('obAdminPwd2')?.value || '';
       if (!u || p1.length < 6) {
         _setFb('obStepFeedback', false, _L('请填写管理员用户名与至少 6 位密码', 'Enter admin username and a password of at least 6 characters'));
         return;
@@ -960,13 +968,13 @@
 
   window.obFinishWizard = async function obFinishWizard(openAcademyAfter) {
     const preset = CTA_PRESETS[_OB.ctaProfile] || CTA_PRESETS.balanced;
-    const rawUni = (document.getElementById('obCtaUniverseInput')?.value || '').trim();
+    const rawUni = ($('obCtaUniverseInput')?.value || '').trim();
     const syms = rawUni
       ? rawUni.split(/[,，\s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean)
       : [];
-    const lookback = Number(document.getElementById('obCtaLookbackInput')?.value || preset.cta_lookback_days);
-    const targetVol = Number(document.getElementById('obCtaTargetVolInput')?.value || preset.cta_target_vol_pct);
-    const stopLossPct = Number(document.getElementById('obCtaStopLossInput')?.value || (preset.intraday_stop_loss_pct * 100)) / 100;
+    const lookback = Number($('obCtaLookbackInput')?.value || preset.cta_lookback_days);
+    const targetVol = Number($('obCtaTargetVolInput')?.value || preset.cta_target_vol_pct);
+    const stopLossPct = Number($('obCtaStopLossInput')?.value || (preset.intraday_stop_loss_pct * 100)) / 100;
 
     try {
       await postJsonApi('/api/settings', {
@@ -1034,7 +1042,7 @@
       card.classList.toggle('active', card.dataset.ctaPreset === prof);
     });
     const setVal = (id, val) => {
-      const el = document.getElementById(id);
+      const el = $(id);
       if (el && val != null) el.value = String(val);
     };
     setVal('cfgCtaLookbackDays', so.cta_lookback_days ?? 20);
@@ -1042,7 +1050,7 @@
     setVal('cfgCtaRebalanceBars', so.cta_rebalance_bars ?? 8);
     setVal('cfgCtaTurnoverBuffer', so.cta_turnover_buffer ?? 0.30);
     setVal('cfgCtaCorrDamping', so.cta_corr_cluster_damping ?? 0.65);
-    if (typeof pqSelectInit === 'function' && document.getElementById('pqCtaMainStrat')) {
+    if (typeof pqSelectInit === 'function' && $('pqCtaMainStrat')) {
       const opts = [
         { value: 'pure_math_cta', label: _L('纯数学 CTA 动量风控 (推荐)', 'Pure Math CTA Momentum (Rec)') },
         { value: 'core_index', label: _L('核心指数多周期趋势', 'Core Index Trend') },
@@ -1065,7 +1073,7 @@
       card.classList.toggle('active', card.dataset.ctaPreset === profile);
     });
     const setVal = (id, val) => {
-      const el = document.getElementById(id);
+      const el = $(id);
       if (el) el.value = String(val);
     };
     setVal('cfgCtaLookbackDays', preset.cta_lookback_days);
@@ -1094,11 +1102,11 @@
         strategy_mode: stratMode,
         strategy_overrides: {
           cta_profile: profile,
-          cta_lookback_days: Number(document.getElementById('cfgCtaLookbackDays')?.value || 20),
-          cta_target_vol_pct: Number(document.getElementById('cfgCtaTargetVolPct')?.value || 15),
-          cta_rebalance_bars: Number(document.getElementById('cfgCtaRebalanceBars')?.value || 8),
-          cta_turnover_buffer: Number(document.getElementById('cfgCtaTurnoverBuffer')?.value || 0.3),
-          cta_corr_cluster_damping: Number(document.getElementById('cfgCtaCorrDamping')?.value || 0.65),
+          cta_lookback_days: Number($('cfgCtaLookbackDays')?.value || 20),
+          cta_target_vol_pct: Number($('cfgCtaTargetVolPct')?.value || 15),
+          cta_rebalance_bars: Number($('cfgCtaRebalanceBars')?.value || 8),
+          cta_turnover_buffer: Number($('cfgCtaTurnoverBuffer')?.value || 0.3),
+          cta_corr_cluster_damping: Number($('cfgCtaCorrDamping')?.value || 0.65),
         },
       },
     };

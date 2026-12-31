@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import ALPHA_X_CARRY_SHADOW_PATH
@@ -87,6 +87,7 @@ def step_carry_shadow_ledger(
     capital_multiplier: float = DEFAULT_CAPITAL_MULTIPLIER,
     persist: bool = True,
     now: datetime | None = None,
+    commit_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """推进一轮期现 Carry 影子账本（只记账、不发任何交易所订单）。"""
     ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -247,7 +248,7 @@ def step_carry_shadow_ledger(
         state["risk_free_hurdle_apy_pct"] = round(hurdle_apy, 2)
 
         if persist:
-            atomic_write_json(target, state)
+            atomic_write_json(target, state, before_replace=commit_guard)
 
         return {
             "ok": True,

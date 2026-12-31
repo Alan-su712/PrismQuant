@@ -4,7 +4,7 @@ function switchSettingsTab(tab) {
   const effTab = tab === 'updates' ? 'about' : tab;
   document.querySelectorAll('#drawerTabs .snav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === effTab));
   ['overview', 'general', 'venue', 'llm', 'strategy', 'risk', 'crypto-ops', 'prediction', 'alerts', 'engine', 'agent-hub', 'developer', 'security-vault', 'manuals', 'about'].forEach(tId => {
-    const p = document.getElementById('pane-' + tId);
+    const p = $('pane-' + tId);
     if (p) p.classList.toggle('active', tId === effTab);
   });
   if (effTab === 'overview') {
@@ -25,7 +25,7 @@ function switchSettingsTab(tab) {
 }
 
 function renderSettingsOverviewHub(snap) {
-  const box = document.getElementById('settingsOverviewHub');
+  const box = $('settingsOverviewHub');
   if (!box) return;
   const s = snap || _settingsSnap || {};
   const cfg = s.config || {};
@@ -140,8 +140,8 @@ function renderSettingsOverviewHub(snap) {
 }
 
 function toggleAboutUpdateConfig() {
-  const panel = document.getElementById('aboutUpdateConfigPanel');
-  const btn = document.getElementById('btnAboutUpdCfgToggle');
+  const panel = $('aboutUpdateConfigPanel');
+  const btn = $('btnAboutUpdCfgToggle');
   if (!panel) return;
   const open = panel.style.display === 'none';
   panel.style.display = open ? 'flex' : 'none';
@@ -170,8 +170,8 @@ async function openSettingsDrawer(tab = 'overview') {
   if (tab === 'security-vault') {
     renderSecurityVaultPane(_lastSecurityStatus || (_lastData && _lastData.system) || {});
   }
-  document.getElementById('settingsBackdrop').classList.add('open');
-  document.getElementById('settingsDrawer').classList.add('open');
+  $('settingsBackdrop').classList.add('open');
+  $('settingsDrawer').classList.add('open');
   await loadSettingsIntoDrawer();
   if (tab === 'security-vault') {
     await loadSecurityVaultStatus();
@@ -180,34 +180,34 @@ async function openSettingsDrawer(tab = 'overview') {
 
 function closeSettingsDrawer() {
   pqSelectCloseAll();
-  document.getElementById('settingsBackdrop').classList.remove('open');
-  document.getElementById('settingsDrawer').classList.remove('open');
+  $('settingsBackdrop').classList.remove('open');
+  $('settingsDrawer').classList.remove('open');
 }
 
 document.addEventListener('keydown', (ev) => {
-  const drawerOpen = document.getElementById('settingsDrawer')?.classList.contains('open');
+  const drawerOpen = $('settingsDrawer')?.classList.contains('open');
   if (drawerOpen && ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k')) {
     ev.preventDefault();
-    const inp = document.getElementById('settingsSearchInput');
+    const inp = $('settingsSearchInput');
     if (inp) { inp.focus(); inp.select(); }
     return;
   }
   if (ev.key === 'Escape') {
-    const drop = document.getElementById('settingsSearchDrop');
+    const drop = $('settingsSearchDrop');
     if (drawerOpen && drop && drop.style.display !== 'none') {
       closeSettingsSearchDrop();
       return;
     }
-    if (typeof closeNotifPopover === 'function' && document.getElementById('notifPopover')?.classList.contains('open')) closeNotifPopover();
-    else if (document.getElementById('customStratViewerModalBackdrop')?.classList.contains('open')) closeCustomStrategyViewerModal();
-    else if (document.getElementById('customStratAuditModalBackdrop')?.classList.contains('open')) closeCustomStrategyAuditModal();
-    else if (document.getElementById('autopilotModalBackdrop')?.classList.contains('open')) closeAutopilotModal();
+    if (typeof closeNotifPopover === 'function' && $('notifPopover')?.classList.contains('open')) closeNotifPopover();
+    else if ($('customStratViewerModalBackdrop')?.classList.contains('open')) closeCustomStrategyViewerModal();
+    else if ($('customStratAuditModalBackdrop')?.classList.contains('open')) closeCustomStrategyAuditModal();
+    else if ($('autopilotModalBackdrop')?.classList.contains('open')) closeAutopilotModal();
     else if (document.querySelector('.pq-select.open')) pqSelectCloseAll();
-    else if (document.getElementById('liveManualBackdrop')?.classList.contains('open')) closeLiveManualModal();
-    else if (document.getElementById('levRiskConfirmBackdrop')?.classList.contains('open')) closeLeverageRiskModal();
-    else if (document.getElementById('killConfirmModalBackdrop')?.classList.contains('open')) closeKillConfirmModal();
-    else if (document.getElementById('killResumeModalBackdrop')?.classList.contains('open')) closeKillResumeModal();
-    else if (document.getElementById('liveArmBackdrop')?.classList.contains('open')) closeLiveArmModal();
+    else if ($('liveManualBackdrop')?.classList.contains('open')) closeLiveManualModal();
+    else if ($('levRiskConfirmBackdrop')?.classList.contains('open')) closeLeverageRiskModal();
+    else if ($('killConfirmModalBackdrop')?.classList.contains('open')) closeKillConfirmModal();
+    else if ($('killResumeModalBackdrop')?.classList.contains('open')) closeKillResumeModal();
+    else if ($('liveArmBackdrop')?.classList.contains('open')) closeLiveArmModal();
     else closeSettingsDrawer();
   }
 });
@@ -314,7 +314,7 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'UTC', label: loc('世界协调时 (UTC)', 'UTC') },
   ], tzVal, () => saveGeneralSettings());
 
-  const cbCompact = document.getElementById('cfgCompactTables');
+  const cbCompact = $('cfgCompactTables');
   if (cbCompact) cbCompact.checked = Boolean(cfg.compact_tables);
 
   if (typeof window.populateCtaStrategyGuide === 'function') {
@@ -339,18 +339,18 @@ function populateSettingsDrawer(snap, opts = {}) {
   });
   pqSelectInit('pqLlmProvider', llmOpts, cfg.llm_provider || 'deepseek', () => onLlmProviderChange());
 
-  document.getElementById('cfgLlmEnabled').checked = cfg.llm_enabled !== false;
-  document.getElementById('cfgLlmModel').value = cfg.llm_model || '';
-  document.getElementById('cfgLlmBaseUrl').value = cfg.llm_base_url || '';
-  document.getElementById('cfgLlmCapUsd').value = Number(cfg.llm_cost_cap_usd ?? 10);
-  document.getElementById('cfgLlmTemp').value = Number(cfg.llm_temperature ?? 0.1);
-  document.getElementById('cfgLlmMaxTokens').value = Number(cfg.llm_max_tokens ?? 1024);
-  document.getElementById('cfgLlmRefreshMin').value = Number(cfg.llm_refresh_minutes ?? 30);
-  document.getElementById('cfgLlmMaxAgeMin').value = Number(cfg.llm_max_age_minutes ?? 60);
-  document.getElementById('cfgLlmTimeout').value = Number(cfg.llm_timeout_seconds ?? 30);
-  document.getElementById('cfgLlmLookback').value = Number(cfg.llm_news_lookback_hours ?? 48);
-  document.getElementById('cfgLlmJsonFallback').checked = cfg.llm_json_fallback !== false;
-  document.getElementById('cfgLlmApiKey').value = '';
+  $('cfgLlmEnabled').checked = cfg.llm_enabled !== false;
+  $('cfgLlmModel').value = cfg.llm_model || '';
+  $('cfgLlmBaseUrl').value = cfg.llm_base_url || '';
+  $('cfgLlmCapUsd').value = Number(cfg.llm_cost_cap_usd ?? 10);
+  $('cfgLlmTemp').value = Number(cfg.llm_temperature ?? 0.1);
+  $('cfgLlmMaxTokens').value = Number(cfg.llm_max_tokens ?? 1024);
+  $('cfgLlmRefreshMin').value = Number(cfg.llm_refresh_minutes ?? 30);
+  $('cfgLlmMaxAgeMin').value = Number(cfg.llm_max_age_minutes ?? 60);
+  $('cfgLlmTimeout').value = Number(cfg.llm_timeout_seconds ?? 30);
+  $('cfgLlmLookback').value = Number(cfg.llm_news_lookback_hours ?? 48);
+  $('cfgLlmJsonFallback').checked = cfg.llm_json_fallback !== false;
+  $('cfgLlmApiKey').value = '';
   refreshLlmProviderMeta(false);
 
   // 渠道（优先对齐本标签页已锁定的独立渠道，防止多标签页互串）
@@ -358,10 +358,10 @@ function populateSettingsDrawer(snap, opts = {}) {
   _selectedVenue = opts.syncLangFromCfg === false
     ? (prevVenue || tabPinned || cfg.venue || 'schwab')
     : (tabPinned || cfg.venue || 'schwab');
-  document.getElementById('cfgIbkrGatewayUrl').value = cfg.ibkr_gateway_url || 'https://127.0.0.1:5000/v1/api';
-  document.getElementById('cfgIbkrVerifySsl').checked = Boolean(cfg.ibkr_verify_ssl);
-  document.getElementById('cfgCryptoUniverse').value = Array.isArray(cfg.crypto_universe) ? cfg.crypto_universe.join(', ') : '';
-  document.getElementById('cfgVenueBaseUrl').value = cfg.venue_base_url || '';
+  $('cfgIbkrGatewayUrl').value = cfg.ibkr_gateway_url || 'https://127.0.0.1:5000/v1/api';
+  $('cfgIbkrVerifySsl').checked = Boolean(cfg.ibkr_verify_ssl);
+  $('cfgCryptoUniverse').value = Array.isArray(cfg.crypto_universe) ? cfg.crypto_universe.join(', ') : '';
+  $('cfgVenueBaseUrl').value = cfg.venue_base_url || '';
   renderVenueCardsAndFields();
   renderPredictionCredSettings();
 
@@ -371,10 +371,10 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'SPY', label: loc('SPY — 标普 500 ETF', 'SPY — S&P 500 ETF') },
     { value: 'BTCUSDT', label: loc('BTCUSDT — 比特币现货基准', 'BTCUSDT — Spot Bitcoin Benchmark') },
   ], cfg.benchmark_symbol || 'QQQ');
-  document.getElementById('cfgUsCustomUniverse').value = Array.isArray(cfg.us_custom_universe) ? cfg.us_custom_universe.join(', ') : '';
-  const dynCb = document.getElementById('cfgDynamicUniverse');
+  $('cfgUsCustomUniverse').value = Array.isArray(cfg.us_custom_universe) ? cfg.us_custom_universe.join(', ') : '';
+  const dynCb = $('cfgDynamicUniverse');
   if (dynCb) dynCb.checked = (cfg.dynamic_universe_enabled !== false);
-  const unlockAllCb = document.getElementById('cfgUnlockAllStrat');
+  const unlockAllCb = $('cfgUnlockAllStrat');
   if (unlockAllCb) unlockAllCb.checked = Boolean(cfg.live_unlock_all_strategies);
   renderDynamicUniversePreview(snap);
   renderStrategyCatalog(snap);
@@ -383,51 +383,51 @@ function populateSettingsDrawer(snap, opts = {}) {
   if (typeof renderSettingsOverviewHub === 'function') renderSettingsOverviewHub(snap);
 
   // 加密综合平台与 Alpha-X 独立配置页回填
-  if (document.getElementById('pqCryptoRiskProfile')) {
+  if ($('pqCryptoRiskProfile')) {
     pqSelectInit('pqCryptoRiskProfile', [
       { value: 'standard', label: loc('标准稳健档 (Standard · 1.5% 单笔风险)', 'Standard (1.5% Risk/Trade)') },
       { value: 'micro_challenge', label: loc('积极进取档 (Aggressive · 高凸性盈亏比)', 'Aggressive (High-Convexity Mode)') },
     ], cfg.crypto_risk_profile || 'standard');
-    document.getElementById('cfgCryptoPaperCap').value = Number(cfg.crypto_paper_capital_usd ?? 10000);
-    document.getElementById('cfgFuturesLiveCap').value = Number(cfg.futures_live_capital_cap_usd ?? 100);
-    document.getElementById('cfgFuturesLev').value = Number(cfg.futures_leverage ?? 3);
-    document.getElementById('cfgFuturesRiskPct').value = Number(cfg.futures_max_risk_per_trade_pct ?? 1.5);
-    document.getElementById('cfgCryptoMakerOnly').checked = cfg.crypto_maker_only_entry !== false;
-    const wsCb = document.getElementById('cfgCryptoWsFast');
+    $('cfgCryptoPaperCap').value = Number(cfg.crypto_paper_capital_usd ?? 10000);
+    $('cfgFuturesLiveCap').value = Number(cfg.futures_live_capital_cap_usd ?? 100);
+    $('cfgFuturesLev').value = Number(cfg.futures_leverage ?? 3);
+    $('cfgFuturesRiskPct').value = Number(cfg.futures_max_risk_per_trade_pct ?? 1.5);
+    $('cfgCryptoMakerOnly').checked = cfg.crypto_maker_only_entry !== false;
+    const wsCb = $('cfgCryptoWsFast');
     if (wsCb) wsCb.checked = cfg.crypto_ws_fast_mode !== false;
-    document.getElementById('cfgCryptoBeR').value = Number(cfg.crypto_breakeven_r ?? 1.65);
-    document.getElementById('cfgCryptoTrailAtr').value = Number(cfg.crypto_trailing_atr_mult ?? 1.8);
+    $('cfgCryptoBeR').value = Number(cfg.crypto_breakeven_r ?? 1.65);
+    $('cfgCryptoTrailAtr').value = Number(cfg.crypto_trailing_atr_mult ?? 1.8);
   }
 
   // 预测市场独立配置页（Polymarket Route A / Binance Prediction）全量回填
-  if (document.getElementById('pane-prediction')) {
-    if (document.getElementById('pqPredLiveProvider')) {
+  if ($('pane-prediction')) {
+    if ($('pqPredLiveProvider')) {
       pqSelectInit('pqPredLiveProvider', [
         { value: 'polymarket', label: loc('Polymarket CLOB（链上实盘 L2 深度）', 'Polymarket CLOB (On-Chain L2)') },
         { value: 'binance_prediction', label: loc('Binance 预测事件通道', 'Binance Prediction Events') },
       ], cfg.prediction_live_provider || 'polymarket');
     }
-    if (document.getElementById('pqPredAlphaMode')) {
+    if ($('pqPredAlphaMode')) {
       pqSelectInit('pqPredAlphaMode', [
         { value: 'route_a_multi_alpha', label: loc('Route A 多支柱事件（期权曲面 + 宏观 LP）', 'Route A Multi-Alpha (Options + Macro LP)') },
         { value: 'legacy_5m_twap', label: loc('Legacy 5m/15m 短周期观测', 'Legacy 5m/15m Short-Term') },
       ], cfg.prediction_alpha_mode || 'route_a_multi_alpha');
     }
-    if (document.getElementById('pqPredStrategyProfile')) {
+    if ($('pqPredStrategyProfile')) {
       pqSelectInit('pqPredStrategyProfile', [
         { value: 'sniper_85', label: loc('狙击精选档 (sniper_85 · 高胜率严苛赔率过滤)', 'Sniper 85 (Strict Corridor & High Win-Rate)') },
         { value: 'balanced', label: loc('均衡分散档 (balanced · 宽口径覆盖事件)', 'Balanced (Broader Event Dispersion)') },
       ], cfg.prediction_strategy_profile || 'sniper_85');
     }
-    if (document.getElementById('pqPredHorizon')) {
+    if ($('pqPredHorizon')) {
       pqSelectInit('pqPredHorizon', [
         { value: 'near_60d', label: loc('近 60 天活跃事件', 'Active Events (<=60d)') },
         { value: 'all', label: loc('全部事件市场', 'All Event Markets') },
         { value: 'crypto_5m15m', label: loc('加密短周期观测', 'Crypto Short-Term') },
       ], cfg.prediction_horizon || 'near_60d');
     }
-    const _setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
-    const _setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    const _setVal = (id, v) => { const el = $(id); if (el) el.value = v; };
+    const _setChk = (id, v) => { const el = $(id); if (el) el.checked = Boolean(v); };
     _setVal('cfgPredPaperCap', Number(cfg.prediction_paper_capital_usd ?? 1000));
     _setVal('cfgPredMinEdge', Number(cfg.prediction_min_edge_pct ?? 6));
     _setVal('cfgPredKelly', Number(cfg.prediction_kelly_fraction ?? 0.25));
@@ -447,28 +447,28 @@ function populateSettingsDrawer(snap, opts = {}) {
   const ro = cfg.risk_overrides || {};
 
   // 执行与风控
-  document.getElementById('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
-  document.getElementById('cfgMaxPositions').value = Number(ro.max_positions ?? 3);
-  document.getElementById('cfgMaxPosPct').value = Number(ro.max_position_pct ?? 0.58);
-  const qPos = document.getElementById('cfgQuickMaxPositions');
-  const qPct = document.getElementById('cfgQuickMaxPosPct');
+  $('cfgPaperCapital').value = Number(cfg.paper_capital_usd ?? 10000);
+  $('cfgMaxPositions').value = Number(ro.max_positions ?? 3);
+  $('cfgMaxPosPct').value = Number(ro.max_position_pct ?? 0.58);
+  const qPos = $('cfgQuickMaxPositions');
+  const qPct = $('cfgQuickMaxPosPct');
   if (qPos) qPos.value = Number(ro.max_positions ?? 3);
   if (qPct) qPct.value = Math.round(Number(ro.max_position_pct ?? 0.58) * 100);
-  const qt = document.getElementById('quickSlotTitle');
-  const qd = document.getElementById('quickSlotDesc');
+  const qt = $('quickSlotTitle');
+  const qd = $('quickSlotDesc');
   if (qt) qt.textContent = loc('自定义并发槽位 / 单票上限 (1–200 槽 · 1%–100%)', 'Custom Position Slots / Single-Stock Cap (1–200 slots · 1%–100%)');
   if (qd) qd.textContent = loc('覆盖策略默认槽位：小资金可用 3–10 槽，大资金或宽基分散可自由设为 20 / 50 / 100 槽 × 2%。', 'Override strategy default slots: use 3–10 slots for smaller accounts, or 20 / 50 / 100 slots × 2% for institutional dispersion.');
-  document.getElementById('cfgStopLossPct').value = Number(ro.intraday_stop_loss_pct ?? 0.085);
-  document.getElementById('cfgDailyLossPct').value = Number(ro.daily_loss_limit_pct ?? 0.08);
-  document.getElementById('cfgMaxOrdersDay').value = Number(ro.max_orders_per_day ?? 0);
-  document.getElementById('cfgMaxSpreadBps').value = Number(ro.max_spread_bps ?? 45);
-  document.getElementById('cfgLimitOffsetBps').value = Number(ro.limit_offset_bps ?? 5);
-  document.getElementById('cfgMaxLimitDev').value = Number(ro.max_limit_deviation_pct ?? 0.50);
-  document.getElementById('cfgMaxQuoteAge').value = Number(ro.max_quote_age_s ?? 45);
-  document.getElementById('cfgStaleCycles').value = Number(ro.stale_order_cancel_cycles ?? 2);
-  document.getElementById('cfgPaperFeeBps').value = Number(ro.paper_fee_bps ?? 0);
-  document.getElementById('cfgPaperSlipBps').value = Number(ro.paper_slippage_bps ?? 0);
-  document.getElementById('cfgLoopSeconds').value = Number(ro.loop_seconds ?? 60);
+  $('cfgStopLossPct').value = Number(ro.intraday_stop_loss_pct ?? 0.085);
+  $('cfgDailyLossPct').value = Number(ro.daily_loss_limit_pct ?? 0.08);
+  $('cfgMaxOrdersDay').value = Number(ro.max_orders_per_day ?? 0);
+  $('cfgMaxSpreadBps').value = Number(ro.max_spread_bps ?? 45);
+  $('cfgLimitOffsetBps').value = Number(ro.limit_offset_bps ?? 5);
+  $('cfgMaxLimitDev').value = Number(ro.max_limit_deviation_pct ?? 0.50);
+  $('cfgMaxQuoteAge').value = Number(ro.max_quote_age_s ?? 45);
+  $('cfgStaleCycles').value = Number(ro.stale_order_cancel_cycles ?? 2);
+  $('cfgPaperFeeBps').value = Number(ro.paper_fee_bps ?? 0);
+  $('cfgPaperSlipBps').value = Number(ro.paper_slippage_bps ?? 0);
+  $('cfgLoopSeconds').value = Number(ro.loop_seconds ?? 60);
   pqSelectInit('pqOrderTif', [
     { value: 'day', label: loc('DAY（当日有效）', 'DAY (Day Order)') },
     { value: 'gtc', label: loc('GTC（撤前有效）', 'GTC (Good Till Canceled)') },
@@ -478,12 +478,12 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'extended', label: loc('盘前+常规+盘后 (16h 日盘)', 'Pre + Regular + After-Hours (16h)') },
     { value: 'regular', label: loc('仅常规盘 (09:30–16:00 ET)', 'Regular Hours Only (09:30–16:00 ET)') },
   ], cfg.us_session_mode || '23h');
-  const extSp = document.getElementById('cfgExtSpreadBps');
-  const ovSp = document.getElementById('cfgOvernightSpreadBps');
-  const extSc = document.getElementById('cfgExtPosScale');
-  const ovSc = document.getElementById('cfgOvernightPosScale');
-  const extOff = document.getElementById('cfgExtLimitOffsetBps');
-  const extBuf = document.getElementById('cfgExtAuctionBuf');
+  const extSp = $('cfgExtSpreadBps');
+  const ovSp = $('cfgOvernightSpreadBps');
+  const extSc = $('cfgExtPosScale');
+  const ovSc = $('cfgOvernightPosScale');
+  const extOff = $('cfgExtLimitOffsetBps');
+  const extBuf = $('cfgExtAuctionBuf');
   if (extSp) extSp.value = Number(ro.extended_max_spread_bps ?? 35);
   if (ovSp) ovSp.value = Number(ro.overnight_max_spread_bps ?? 50);
   if (extSc) extSc.value = Number(ro.extended_position_scale ?? 0.75);
@@ -493,15 +493,15 @@ function populateSettingsDrawer(snap, opts = {}) {
 
   // Webhook 通知
   const whSt = snap.webhook_status || {};
-  const whBadge = document.getElementById('webhookStatusBadge');
-  const whClear = document.getElementById('btnClearWebhook');
+  const whBadge = $('webhookStatusBadge');
+  const whClear = $('btnClearWebhook');
   if (whBadge) {
     whBadge.className = 'pill ' + (whSt.configured ? 'pill-gain' : 'pill-mute');
     whBadge.textContent = whSt.configured ? loc(`已加密保存 (${whSt.masked || '****'})`, `Encrypted (${whSt.masked || '****'})`) : loc('未配置', 'Not Set');
   }
   if (whClear) whClear.style.display = whSt.source === 'dpapi' ? 'inline-flex' : 'none';
-  document.getElementById('cfgWebhookEnabled').checked = Boolean(cfg.webhook_enabled);
-  document.getElementById('cfgWebhookUrl').value = '';
+  $('cfgWebhookEnabled').checked = Boolean(cfg.webhook_enabled);
+  $('cfgWebhookUrl').value = '';
   const activeEvs = new Set(cfg.webhook_events || []);
   document.querySelectorAll('.wh-ev-cb').forEach(cb => { cb.checked = activeEvs.has(cb.value); });
 
@@ -534,21 +534,21 @@ function populateSettingsDrawer(snap, opts = {}) {
   ], String(cfg.journal_retention_days || 180));
   initVaultTtlSelect();
 
-  const rawPre = document.getElementById('rawConfigPreview');
+  const rawPre = $('rawConfigPreview');
   if (rawPre) rawPre.textContent = JSON.stringify(cfg, null, 2);
 
   // 开发者设置（独立底层工程工作台）
-  const dPort = document.getElementById('cfgDashPort');
+  const dPort = $('cfgDashPort');
   if (dPort) dPort.value = Number(cfg.dashboard_port ?? 8770);
-  const dProxy = document.getElementById('cfgHttpProxy');
+  const dProxy = $('cfgHttpProxy');
   if (dProxy) dProxy.value = cfg.http_proxy_url || '';
-  const dTo = document.getElementById('cfgApiTimeout');
+  const dTo = $('cfgApiTimeout');
   if (dTo) dTo.value = Number(cfg.api_timeout_seconds ?? 15);
-  const dRet = document.getElementById('cfgApiRetries');
+  const dRet = $('cfgApiRetries');
   if (dRet) dRet.value = Number(cfg.api_max_retries ?? 3);
-  const dDry = document.getElementById('cfgDryRunOrders');
+  const dDry = $('cfgDryRunOrders');
   if (dDry) dDry.checked = Boolean(cfg.dry_run_orders);
-  const dDbg = document.getElementById('cfgDebugTrace');
+  const dDbg = $('cfgDebugTrace');
   if (dDbg) dDbg.checked = Boolean(cfg.debug_trace_payloads);
 
   pqSelectInit('pqCliLang', [
@@ -562,10 +562,10 @@ function populateSettingsDrawer(snap, opts = {}) {
     { value: 'es', label: 'Español', sub: 'Spanish' },
   ], cfg.cli_language || 'en');
 
-  const rawEd = document.getElementById('rawConfigEditor');
+  const rawEd = $('rawConfigEditor');
   if (rawEd) rawEd.value = JSON.stringify(cfg, null, 2);
 
-  const envBox = document.getElementById('devEnvGrid');
+  const envBox = $('devEnvGrid');
   if (envBox) {
     const env = snap.runtime_env || {};
     const items = [
@@ -583,7 +583,7 @@ function populateSettingsDrawer(snap, opts = {}) {
 }
 
 async function refreshTvAdvancedByolStatus(force) {
-  const box = document.getElementById('tvByolStatusBox');
+  const box = $('tvByolStatusBox');
   if (!box) return;
   const eng = window.pqChartEngine;
   if (!eng || typeof eng.fetchByolStatus !== 'function') return;
@@ -615,7 +615,7 @@ async function refreshTvAdvancedByolStatus(force) {
 
 async function saveGeneralSettings() {
   const pollVal = Number(pqSelectGetValue('pqPoll', '5'));
-  const compact = Boolean(document.getElementById('cfgCompactTables')?.checked);
+  const compact = Boolean($('cfgCompactTables')?.checked);
   const tzVal = pqSelectGetValue('pqTz', 'Asia/Shanghai');
   const chartEngine = pqSelectGetValue('pqChartEngine', (window.pqChartEngine ? window.pqChartEngine.getPref() : 'lightweight'));
   _curTz = tzVal;
@@ -643,7 +643,7 @@ async function saveGeneralSettings() {
 }
 
 function renderLlmGuide(pid) {
-  const box = document.getElementById('llmGuideContainer');
+  const box = $('llmGuideContainer');
   if (!box || !_settingsSnap) return;
   const meta = (_settingsSnap.llm_presets || {})[pid] || {};
   const gBase = meta.guide || (_settingsSnap.llm_guides || {})[pid];
@@ -671,7 +671,7 @@ function renderLlmGuide(pid) {
 }
 
 function renderVenueGuide(vid) {
-  const box = document.getElementById('venueGuideContainer');
+  const box = $('venueGuideContainer');
   if (!box || !_settingsSnap) return;
   const vmeta = (_settingsSnap.venue_presets || {})[vid] || {};
   const gBase = vmeta.guide || (_settingsSnap.venue_guides || {})[vid];
@@ -709,12 +709,12 @@ function renderVenueGuide(vid) {
 }
 
 function renderStrategyCatalog(snap) {
-  const box = document.getElementById('strategyCatalogBox');
+  const box = $('strategyCatalogBox');
   if (!box) return;
   const cfg = snap.config || {};
   const active = cfg.strategy_mode || 'core_index';
   const unlockAll = Boolean(cfg.live_unlock_all_strategies);
-  const badge = document.getElementById('activeStratBadge');
+  const badge = $('activeStratBadge');
   if (badge) badge.textContent = loc('当前激活：', 'Active: ') + active;
   const list = snap.strategy_catalog || [];
 
@@ -777,20 +777,20 @@ function renderStrategyCatalog(snap) {
 }
 
 function applyQuickSlotPreset(slots, pctInt) {
-  const qPos = document.getElementById('cfgQuickMaxPositions');
-  const qPct = document.getElementById('cfgQuickMaxPosPct');
+  const qPos = $('cfgQuickMaxPositions');
+  const qPct = $('cfgQuickMaxPosPct');
   if (qPos) qPos.value = String(slots);
   if (qPct) qPct.value = String(pctInt);
   saveQuickSlotOverrides();
 }
 
 async function saveQuickSlotOverrides() {
-  const rawSlots = Number(document.getElementById('cfgQuickMaxPositions')?.value || 3);
-  const rawPctInt = Number(document.getElementById('cfgQuickMaxPosPct')?.value || 58);
+  const rawSlots = Number($('cfgQuickMaxPositions')?.value || 3);
+  const rawPctInt = Number($('cfgQuickMaxPosPct')?.value || 58);
   const slots = Math.max(1, Math.min(200, Math.round(Number.isFinite(rawSlots) ? rawSlots : 3)));
   const pct = Math.max(0.01, Math.min(1.0, Number(((Number.isFinite(rawPctInt) ? rawPctInt : 58) / 100).toFixed(4))));
-  const mainPos = document.getElementById('cfgMaxPositions');
-  const mainPct = document.getElementById('cfgMaxPosPct');
+  const mainPos = $('cfgMaxPositions');
+  const mainPct = $('cfgMaxPosPct');
   if (mainPos) mainPos.value = String(slots);
   if (mainPct) mainPct.value = String(pct);
   try {
@@ -819,8 +819,18 @@ async function saveQuickSlotOverrides() {
 
 async function activateStrategy(stratName) {
   try {
-    const { res, data } = await postJsonApi('/api/settings', { config: { strategy_mode: stratName } });
-    if (!res.ok || !data.ok) throw new Error(data.error || loc('切换失败', 'Switch failed'));
+    const version = _venueVersion;
+    const { venue, execution_mode, strategy_mode } = _settingsSnap?.config || {};
+    if (venue !== _activeVenueId || execution_mode !== 'paper' || !strategy_mode) {
+      throw new Error(loc('请在主渠道的模拟盘切换策略。', 'Change strategies on the configured paper venue.'));
+    }
+    const expected = { venue, execution_mode, strategy_mode };
+    const { res, data } = await postJsonApi('/api/settings', { config: { strategy_mode: stratName }, expected });
+    if (version !== _venueVersion) return;
+    const cfg = data.settings?.config;
+    if (!res.ok || !data.ok || cfg?.venue !== venue || cfg.execution_mode !== 'paper' || cfg.strategy_mode !== stratName) {
+      throw new Error(data.error || loc('策略切换未核实', 'Strategy switch unconfirmed'));
+    }
     populateSettingsDrawer(data.settings);
     setFeedback('strategyFeedback', true, loc(`策略已切换为 ${stratName}（重启模拟盘进程即刻生效）。`, `Active strategy set to ${stratName} (restart paper engine to apply).`));
     await refresh();
@@ -830,7 +840,7 @@ async function activateStrategy(stratName) {
 }
 
 function renderDynamicUniversePreview(snap) {
-  const box = document.getElementById('dynUniPreviewBox');
+  const box = $('dynUniPreviewBox');
   if (!box) return;
   const cfg = (snap && snap.config) || {};
   const dyn = (snap && snap.dynamic_universe) || {};
@@ -858,7 +868,7 @@ function renderDynamicUniversePreview(snap) {
 }
 
 async function toggleDynamicUniverse() {
-  const checked = Boolean(document.getElementById('cfgDynamicUniverse')?.checked);
+  const checked = Boolean($('cfgDynamicUniverse')?.checked);
   try {
     const { res, data } = await postJsonApi('/api/settings', { config: { dynamic_universe_enabled: checked } });
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
@@ -876,9 +886,9 @@ async function toggleDynamicUniverse() {
 }
 
 async function saveUniverseSettings() {
-  const rawUs = document.getElementById('cfgUsCustomUniverse').value;
+  const rawUs = $('cfgUsCustomUniverse').value;
   const usList = rawUs.split(/[,，\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
-  const dynEn = Boolean(document.getElementById('cfgDynamicUniverse')?.checked);
+  const dynEn = Boolean($('cfgDynamicUniverse')?.checked);
   try {
     const { res, data } = await postJsonApi('/api/settings', {
       config: {
@@ -898,8 +908,8 @@ async function saveUniverseSettings() {
 }
 
 async function resetUniverseSettings() {
-  document.getElementById('cfgUsCustomUniverse').value = '';
-  const dynCb = document.getElementById('cfgDynamicUniverse');
+  $('cfgUsCustomUniverse').value = '';
+  const dynCb = $('cfgDynamicUniverse');
   if (dynCb) dynCb.checked = true;
   await saveUniverseSettings();
 }
@@ -908,32 +918,32 @@ async function saveDeveloperTuning() {
   const payload = {
     replace_overrides: true,
     config: {
-      paper_capital_usd: Number(document.getElementById('cfgPaperCapital').value || 10000),
+      paper_capital_usd: Number($('cfgPaperCapital').value || 10000),
       us_session_mode: pqSelectGetValue('pqUsSessionMode', '23h'),
       risk_overrides: {
-        max_positions: Number(document.getElementById('cfgMaxPositions').value || 3),
-        max_position_pct: Number(document.getElementById('cfgMaxPosPct').value || 0.58),
-        intraday_stop_loss_pct: Number(document.getElementById('cfgStopLossPct').value || 0.085),
-        daily_loss_limit_pct: Number(document.getElementById('cfgDailyLossPct').value || 0.08),
+        max_positions: Number($('cfgMaxPositions').value || 3),
+        max_position_pct: Number($('cfgMaxPosPct').value || 0.58),
+        intraday_stop_loss_pct: Number($('cfgStopLossPct').value || 0.085),
+        daily_loss_limit_pct: Number($('cfgDailyLossPct').value || 0.08),
         max_orders_per_day: (() => {
-          const v = Number(document.getElementById('cfgMaxOrdersDay').value);
+          const v = Number($('cfgMaxOrdersDay').value);
           return Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0;
         })(),
-        max_spread_bps: Number(document.getElementById('cfgMaxSpreadBps').value || 45),
-        limit_offset_bps: Number(document.getElementById('cfgLimitOffsetBps').value || 5),
-        max_limit_deviation_pct: Number(document.getElementById('cfgMaxLimitDev').value || 0.50),
-        max_quote_age_s: Number(document.getElementById('cfgMaxQuoteAge').value || 45),
-        stale_order_cancel_cycles: Number(document.getElementById('cfgStaleCycles').value || 2),
+        max_spread_bps: Number($('cfgMaxSpreadBps').value || 45),
+        limit_offset_bps: Number($('cfgLimitOffsetBps').value || 5),
+        max_limit_deviation_pct: Number($('cfgMaxLimitDev').value || 0.50),
+        max_quote_age_s: Number($('cfgMaxQuoteAge').value || 45),
+        stale_order_cancel_cycles: Number($('cfgStaleCycles').value || 2),
         order_tif: pqSelectGetValue('pqOrderTif', 'day'),
-        paper_fee_bps: Number(document.getElementById('cfgPaperFeeBps').value || 0),
-        paper_slippage_bps: Number(document.getElementById('cfgPaperSlipBps').value || 0),
-        loop_seconds: Number(document.getElementById('cfgLoopSeconds').value || 60),
-        extended_max_spread_bps: Number(document.getElementById('cfgExtSpreadBps')?.value || 35),
-        overnight_max_spread_bps: Number(document.getElementById('cfgOvernightSpreadBps')?.value || 50),
-        extended_position_scale: Number(document.getElementById('cfgExtPosScale')?.value || 0.75),
-        overnight_position_scale: Number(document.getElementById('cfgOvernightPosScale')?.value || 0.50),
-        extended_limit_offset_bps: Number(document.getElementById('cfgExtLimitOffsetBps')?.value || 2),
-        extended_auction_buffer_enabled: document.getElementById('cfgExtAuctionBuf')?.checked !== false,
+        paper_fee_bps: Number($('cfgPaperFeeBps').value || 0),
+        paper_slippage_bps: Number($('cfgPaperSlipBps').value || 0),
+        loop_seconds: Number($('cfgLoopSeconds').value || 60),
+        extended_max_spread_bps: Number($('cfgExtSpreadBps')?.value || 35),
+        overnight_max_spread_bps: Number($('cfgOvernightSpreadBps')?.value || 50),
+        extended_position_scale: Number($('cfgExtPosScale')?.value || 0.75),
+        overnight_position_scale: Number($('cfgOvernightPosScale')?.value || 0.50),
+        extended_limit_offset_bps: Number($('cfgExtLimitOffsetBps')?.value || 2),
+        extended_auction_buffer_enabled: $('cfgExtAuctionBuf')?.checked !== false,
       },
     },
   };
@@ -961,7 +971,7 @@ async function resetDeveloperTuning() {
 }
 
 function syncLlmModelChipsActive() {
-  const input = document.getElementById('cfgLlmModel');
+  const input = $('cfgLlmModel');
   const cur = (input ? input.value : '').trim();
   document.querySelectorAll('#llmModelChips .model-chip').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.model === cur);
@@ -969,7 +979,7 @@ function syncLlmModelChipsActive() {
 }
 
 function renderLlmModelChips(meta) {
-  const box = document.getElementById('llmModelChips');
+  const box = $('llmModelChips');
   if (!box) return;
   const models = Array.isArray(meta && meta.recommended_models) ? meta.recommended_models : [];
   box.replaceChildren();
@@ -978,7 +988,7 @@ function renderLlmModelChips(meta) {
     return;
   }
   box.style.display = 'flex';
-  const cur = (document.getElementById('cfgLlmModel')?.value || '').trim();
+  const cur = ($('cfgLlmModel')?.value || '').trim();
   models.forEach(mid => {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -987,7 +997,7 @@ function renderLlmModelChips(meta) {
     btn.textContent = mid;
     btn.title = loc('点击一键填入该 2026 官方模型 ID', 'Click to apply this 2026 official Model ID');
     btn.addEventListener('click', () => {
-      const inp = document.getElementById('cfgLlmModel');
+      const inp = $('cfgLlmModel');
       if (inp) inp.value = mid;
       syncLlmModelChipsActive();
     });
@@ -1000,9 +1010,9 @@ function refreshLlmProviderMeta(resetModelIfChanged) {
   const pid = pqSelectGetValue('pqLlmProvider', 'deepseek');
   const meta = (_settingsSnap.llm_presets || {})[pid] || {};
   const st = meta.key_status || {};
-  const badge = document.getElementById('llmKeyStatusBadge');
-  const clearBtn = document.getElementById('btnClearLlmKey');
-  const keyInput = document.getElementById('cfgLlmApiKey');
+  const badge = $('llmKeyStatusBadge');
+  const clearBtn = $('btnClearLlmKey');
+  const keyInput = $('cfgLlmApiKey');
 
   if (!meta.requires_key) {
     badge.className = 'pill pill-info';
@@ -1021,11 +1031,11 @@ function refreshLlmProviderMeta(resetModelIfChanged) {
     keyInput.placeholder = loc('粘贴该平台 API Key，保存后以 Windows DPAPI 加密', 'Paste provider API key to save encrypted via Windows DPAPI');
   }
 
-  document.getElementById('cfgLlmModel').placeholder = meta.default_model ? loc(`默认: ${meta.default_model}`, `Default: ${meta.default_model}`) : loc('请输入模型 ID', 'Enter Model ID');
-  document.getElementById('cfgLlmBaseUrl').placeholder = meta.base_url ? loc(`默认: ${meta.base_url}`, `Default: ${meta.base_url}`) : loc('请输入完整 /chat/completions 地址', 'Enter full /chat/completions URL');
+  $('cfgLlmModel').placeholder = meta.default_model ? loc(`默认: ${meta.default_model}`, `Default: ${meta.default_model}`) : loc('请输入模型 ID', 'Enter Model ID');
+  $('cfgLlmBaseUrl').placeholder = meta.base_url ? loc(`默认: ${meta.base_url}`, `Default: ${meta.base_url}`) : loc('请输入完整 /chat/completions 地址', 'Enter full /chat/completions URL');
   if (resetModelIfChanged) {
-    document.getElementById('cfgLlmModel').value = meta.default_model || '';
-    document.getElementById('cfgLlmBaseUrl').value = '';
+    $('cfgLlmModel').value = meta.default_model || '';
+    $('cfgLlmBaseUrl').value = '';
   }
   renderLlmModelChips(meta);
   renderLlmGuide(pid);
@@ -1040,21 +1050,21 @@ async function saveLlmSettings() {
   if (!_settingsSnap) return;
   const pid = pqSelectGetValue('pqLlmProvider', 'deepseek');
   const meta = (_settingsSnap.llm_presets || {})[pid] || {};
-  const rawKey = document.getElementById('cfgLlmApiKey').value.trim();
+  const rawKey = $('cfgLlmApiKey').value.trim();
   const payload = {
     config: {
-      llm_enabled: document.getElementById('cfgLlmEnabled').checked,
+      llm_enabled: $('cfgLlmEnabled').checked,
       llm_provider: pid,
-      llm_model: document.getElementById('cfgLlmModel').value.trim(),
-      llm_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
-      llm_cost_cap_usd: Number(document.getElementById('cfgLlmCapUsd').value || 10),
-      llm_temperature: Number(document.getElementById('cfgLlmTemp').value || 0.1),
-      llm_max_tokens: Number(document.getElementById('cfgLlmMaxTokens').value || 1024),
-      llm_refresh_minutes: Number(document.getElementById('cfgLlmRefreshMin').value || 30),
-      llm_max_age_minutes: Number(document.getElementById('cfgLlmMaxAgeMin').value || 60),
-      llm_timeout_seconds: Number(document.getElementById('cfgLlmTimeout').value || 30),
-      llm_news_lookback_hours: Number(document.getElementById('cfgLlmLookback').value || 48),
-      llm_json_fallback: document.getElementById('cfgLlmJsonFallback').checked,
+      llm_model: $('cfgLlmModel').value.trim(),
+      llm_base_url: $('cfgLlmBaseUrl').value.trim(),
+      llm_cost_cap_usd: Number($('cfgLlmCapUsd').value || 10),
+      llm_temperature: Number($('cfgLlmTemp').value || 0.1),
+      llm_max_tokens: Number($('cfgLlmMaxTokens').value || 1024),
+      llm_refresh_minutes: Number($('cfgLlmRefreshMin').value || 30),
+      llm_max_age_minutes: Number($('cfgLlmMaxAgeMin').value || 60),
+      llm_timeout_seconds: Number($('cfgLlmTimeout').value || 30),
+      llm_news_lookback_hours: Number($('cfgLlmLookback').value || 48),
+      llm_json_fallback: $('cfgLlmJsonFallback').checked,
     },
     secrets: {},
   };
@@ -1089,17 +1099,17 @@ async function clearCurrentLlmKey() {
 }
 
 async function testLlmSettings() {
-  const btn = document.getElementById('btnTestLlm');
+  const btn = $('btnTestLlm');
   btn.disabled = true;
   setFeedback('llmFeedback', true, loc('正在发起极简 JSON 探针请求…', 'Sending minimal JSON probe...'));
   try {
     const payload = {
       config: {
         llm_provider: pqSelectGetValue('pqLlmProvider', 'deepseek'),
-        llm_model: document.getElementById('cfgLlmModel').value.trim(),
-        llm_base_url: document.getElementById('cfgLlmBaseUrl').value.trim(),
+        llm_model: $('cfgLlmModel').value.trim(),
+        llm_base_url: $('cfgLlmBaseUrl').value.trim(),
       },
-      api_key: document.getElementById('cfgLlmApiKey').value.trim(),
+      api_key: $('cfgLlmApiKey').value.trim(),
     };
     const { data } = await postJsonApi('/api/test-llm', payload);
     const fbMsg = data.message ? localizeBackendText(data.message) : (data.ok ? loc('连通成功', 'Connection succeeded') : loc('连通失败', 'Connection failed'));
@@ -1113,7 +1123,7 @@ async function testLlmSettings() {
 
 function selectVenueCard(vid) {
   if (_selectedVenue !== vid) {
-    const baseInp = document.getElementById('cfgVenueBaseUrl');
+    const baseInp = $('cfgVenueBaseUrl');
     if (baseInp && _settingsSnap && (_settingsSnap.config || {}).venue !== vid) {
       baseInp.value = '';
     }
@@ -1127,7 +1137,7 @@ function selectVenueCard(vid) {
 function renderVenueCardsAndFields() {
   if (!_settingsSnap) return;
   const venues = _settingsSnap.venue_presets || {};
-  const grid = document.getElementById('venueCardsGrid');
+  const grid = $('venueCardsGrid');
   const cardHtml = (v) => {
     const active = v.id === _selectedVenue ? 'active' : '';
     const isCry = v.market_track === 'crypto_spot';
@@ -1153,29 +1163,29 @@ function renderVenueCardsAndFields() {
 
   const cur = venues[_selectedVenue] || {};
   const isCrypto = cur.market_track === 'crypto_spot';
-  const trackBadge = document.getElementById('venueTrackBadge');
+  const trackBadge = $('venueTrackBadge');
   trackBadge.className = 'pill ' + (isCrypto ? 'pill-info' : 'pill-gain');
   trackBadge.textContent = isCrypto ? loc('7×24 加密综合平台 (合约 / 现货)', '24/7 Crypto Omni Exchange (Perps / Spot)') : loc('传统金融证券 (NYSE / NASDAQ)', 'TradFi Equities (NYSE / NASDAQ)');
 
   const curLbl = isNonZhLang() ? (VENUE_LABEL_EN[_selectedVenue] || cur.label || _selectedVenue) : (_curLang === 'zh-TW' ? toZhTW(cur.label || _selectedVenue) : (cur.label || _selectedVenue));
-  document.getElementById('venueDetailTitle').textContent = curLbl + loc(' 凭据与端点', ' Credentials & Endpoints');
-  const credBadge = document.getElementById('venueCredBadge');
+  $('venueDetailTitle').textContent = curLbl + loc(' 凭据与端点', ' Credentials & Endpoints');
+  const credBadge = $('venueCredBadge');
   credBadge.className = 'pill ' + (cur.credentials_configured ? 'pill-gain' : 'pill-warn');
   credBadge.textContent = cur.credentials_configured
     ? loc('API 凭据已配置', 'Credentials Saved')
     : (cur.supports_public_quotes_without_key ? loc('公开行情免密钥可用 · 实盘需配 Key', 'Public Quotes Ready · Key Needed for Live') : loc('需配置授权凭据', 'Auth Credentials Required'));
 
-  document.getElementById('ibkrExtraBox').style.display = _selectedVenue === 'ibkr' ? 'block' : 'none';
+  $('ibkrExtraBox').style.display = _selectedVenue === 'ibkr' ? 'block' : 'none';
   const supportsBaseUrl = isCrypto || _selectedVenue === 'alpaca' || _selectedVenue === 'tradier';
-  document.getElementById('cryptoExtraBox').style.display = supportsBaseUrl ? 'block' : 'none';
-  const vBaseEl = document.getElementById('cfgVenueBaseUrl');
+  $('cryptoExtraBox').style.display = supportsBaseUrl ? 'block' : 'none';
+  const vBaseEl = $('cfgVenueBaseUrl');
   if (vBaseEl && cur.default_base_url) {
     vBaseEl.placeholder = cur.default_base_url;
   }
-  const schwabCard = document.getElementById('schwabOauthCard');
+  const schwabCard = $('schwabOauthCard');
   if (schwabCard) {
     schwabCard.style.display = _selectedVenue === 'schwab' ? 'block' : 'none';
-    const sp = document.getElementById('schwabOauthStatusPill');
+    const sp = $('schwabOauthStatusPill');
     if (sp) {
       const okAuth = Boolean(cur.schwab_oauth_ready);
       sp.className = 'pill ' + (okAuth ? 'pill-gain' : 'pill-warn');
@@ -1184,7 +1194,7 @@ function renderVenueCardsAndFields() {
   }
 
   const fields = cur.secret_fields || [];
-  const box = document.getElementById('venueSecretFieldsBox');
+  const box = $('venueSecretFieldsBox');
   if (!fields.length) {
     box.innerHTML = `<div class="cfg-hint">${loc('该通道无需额外密钥字段。', 'No extra credential fields needed for this venue.')}</div>`;
     return;
@@ -1244,7 +1254,7 @@ function selectPredictionLiveProvider(prov) {
 }
 
 function renderPredictionCredSettings() {
-  const card = document.getElementById('predCredSettingsCard');
+  const card = $('predCredSettingsCard');
   if (!card) return;
   const cfg = (_settingsSnap && _settingsSnap.config) || {};
   const pc = (_settingsSnap && _settingsSnap.prediction_credentials) || {};
@@ -1257,10 +1267,10 @@ function renderPredictionCredSettings() {
     _selectedPredProvider = (savedProv === 'binance_prediction') ? 'binance_prediction' : 'polymarket';
   }
   const isBn = _selectedPredProvider === 'binance_prediction';
-  document.getElementById('predProvTabPoly')?.classList.toggle('active', !isBn);
-  document.getElementById('predProvTabBinance')?.classList.toggle('active', isBn);
-  const polyBox = document.getElementById('predPolyCredBox');
-  const bnBox = document.getElementById('predBinanceCredBox');
+  $('predProvTabPoly')?.classList.toggle('active', !isBn);
+  $('predProvTabBinance')?.classList.toggle('active', isBn);
+  const polyBox = $('predPolyCredBox');
+  const bnBox = $('predBinanceCredBox');
   if (polyBox) polyBox.style.display = isBn ? 'none' : 'block';
   if (bnBox) bnBox.style.display = isBn ? 'block' : 'none';
 
@@ -1271,7 +1281,7 @@ function renderPredictionCredSettings() {
   const bnReady = Boolean(bnKeySt.configured && bnSecSt.configured);
   const polyReady = Boolean(pkSt.configured);
 
-  const statusPill = document.getElementById('predCredStatusPill');
+  const statusPill = $('predCredStatusPill');
   if (statusPill) {
     const trackReady = isBn ? bnReady : polyReady;
     statusPill.className = 'pill ' + (trackReady ? 'pill-gain' : 'pill-warn');
@@ -1289,7 +1299,7 @@ function renderPredictionCredSettings() {
   const vaultEnrolled = Boolean(sv.enrolled);
   const vaultSealed = vaultEnrolled && sv.sealed !== false;
   const inputLocked = vaultEnrolled && vaultSealed;
-  const hintEl = document.getElementById('predPolyVaultHint');
+  const hintEl = $('predPolyVaultHint');
   if (hintEl) {
     if (vaultSealed) {
       hintEl.innerHTML = `<div class="vault-banner-guide" style="margin-bottom:10px;">
@@ -1301,14 +1311,14 @@ function renderPredictionCredSettings() {
     }
   }
 
-  const pkPill = document.getElementById('predPolyKeyPill');
+  const pkPill = $('predPolyKeyPill');
   if (pkPill) {
     pkPill.className = 'pill ' + (polyReady ? 'pill-gain' : 'pill-mute');
     pkPill.textContent = polyReady
       ? loc(`已加密保存 (${pkSt.masked || '****'})`, `Encrypted (${pkSt.masked || '****'})`)
       : loc('未录入', 'Not Saved');
   }
-  const fPill = document.getElementById('predPolyFunderPill');
+  const fPill = $('predPolyFunderPill');
   if (fPill) {
     fPill.className = 'pill ' + (funderSt.configured ? 'pill-gain' : 'pill-mute');
     fPill.textContent = funderSt.configured
@@ -1316,7 +1326,7 @@ function renderPredictionCredSettings() {
       : loc('未设置 (EOA)', 'Optional (EOA)');
   }
 
-  const pkInp = document.getElementById('cfgPolyPrivateKey');
+  const pkInp = $('cfgPolyPrivateKey');
   if (pkInp) {
     pkInp.disabled = inputLocked;
     pkInp.placeholder = inputLocked
@@ -1325,23 +1335,23 @@ function renderPredictionCredSettings() {
         ? loc('留空保持已存私钥不变；粘贴新私钥覆盖', 'Leave blank to keep stored key; paste new key to overwrite')
         : loc('粘贴 64 位十六进制 Polygon 私钥（0x...，加密存入 PrismVault）', 'Paste 64-hex Polygon private key (0x..., stored in PrismVault)'));
   }
-  const clearBtn = document.getElementById('btnClearPolyKey');
+  const clearBtn = $('btnClearPolyKey');
   if (clearBtn) clearBtn.style.display = polyReady ? 'inline-flex' : 'none';
 
-  const bnPill = document.getElementById('predBinanceApiPill');
+  const bnPill = $('predBinanceApiPill');
   if (bnPill) {
     bnPill.className = 'pill ' + (bnReady ? 'pill-gain' : 'pill-warn');
     bnPill.textContent = bnReady
       ? loc(`币安 API 已托管 (${bnKeySt.masked || '****'})`, `Binance API Hosted (${bnKeySt.masked || '****'})`)
       : loc('尚未配置币安 API', 'Binance API Not Configured');
   }
-  const goBnBtn = document.getElementById('btnGoBinanceVenue');
+  const goBnBtn = $('btnGoBinanceVenue');
   if (goBnBtn) goBnBtn.style.display = bnReady ? 'none' : 'inline-flex';
 }
 
 async function savePredictionCredSettings() {
-  const pkVal = String(document.getElementById('cfgPolyPrivateKey')?.value || '').trim();
-  const funderVal = String(document.getElementById('cfgPolyFunderAddr')?.value || '').trim();
+  const pkVal = String($('cfgPolyPrivateKey')?.value || '').trim();
+  const funderVal = String($('cfgPolyFunderAddr')?.value || '').trim();
   if (pkVal) {
     const cleanHex = pkVal.startsWith('0x') || pkVal.startsWith('0X') ? pkVal.slice(2) : pkVal;
     if (!/^[0-9a-fA-F]{64}$/.test(cleanHex)) {
@@ -1363,8 +1373,8 @@ async function savePredictionCredSettings() {
   try {
     const { res, data } = await postJsonApi('/api/settings', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
-    const pkEl = document.getElementById('cfgPolyPrivateKey');
-    const fdEl = document.getElementById('cfgPolyFunderAddr');
+    const pkEl = $('cfgPolyPrivateKey');
+    const fdEl = $('cfgPolyFunderAddr');
     if (pkEl) pkEl.value = '';
     if (fdEl) fdEl.value = '';
     _predProvUserPinned = false;
@@ -1394,8 +1404,8 @@ async function clearPolymarketKey() {
 }
 
 async function probeBinancePredictionApi() {
-  const btn = document.getElementById('btnProbeBinancePred');
-  const box = document.getElementById('binancePredProbeBox');
+  const btn = $('btnProbeBinancePred');
+  const box = $('binancePredProbeBox');
   if (btn) btn.disabled = true;
   if (box) {
     box.style.display = 'block';
@@ -1449,11 +1459,11 @@ async function jumpToPolymarketKeySetup(prov = 'polymarket') {
   _predProvUserPinned = true;
   await openSettingsDrawer('venue');
   renderPredictionCredSettings();
-  const card = document.getElementById('predCredSettingsCard');
+  const card = $('predCredSettingsCard');
   if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
   if (_selectedPredProvider === 'polymarket') {
     setTimeout(() => {
-      const inp = document.getElementById('cfgPolyPrivateKey');
+      const inp = $('cfgPolyPrivateKey');
       if (inp && !inp.disabled) inp.focus();
     }, 260);
   }
@@ -1463,7 +1473,7 @@ async function jumpToBinanceApiSetup() {
   closeLiveArmModal();
   await openSettingsDrawer('venue');
   selectVenueCard('binance');
-  document.getElementById('venueCardsGrid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  $('venueCardsGrid')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function collectVenueSecretsFromInputs() {
@@ -1477,28 +1487,30 @@ function collectVenueSecretsFromInputs() {
 }
 
 async function saveVenueSettings() {
-  const rawUni = document.getElementById('cfgCryptoUniverse').value;
+  const version = _venueVersion;
+  const venue = _selectedVenue;
+  const rawUni = $('cfgCryptoUniverse').value;
   const uniList = rawUni.split(/[,，\s]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
   const payload = {
     config: {
-      venue: _selectedVenue,
-      ibkr_gateway_url: document.getElementById('cfgIbkrGatewayUrl').value.trim(),
-      ibkr_verify_ssl: document.getElementById('cfgIbkrVerifySsl').checked,
-      venue_base_url: document.getElementById('cfgVenueBaseUrl').value.trim(),
+      venue,
+      ibkr_gateway_url: $('cfgIbkrGatewayUrl').value.trim(),
+      ibkr_verify_ssl: $('cfgIbkrVerifySsl').checked,
+      venue_base_url: $('cfgVenueBaseUrl').value.trim(),
     },
     secrets: collectVenueSecretsFromInputs(),
   };
   if (uniList.length) payload.config.crypto_universe = uniList;
   try {
     const { res, data } = await postJsonApi('/api/settings', payload);
-    if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
-    if (typeof setTabPinnedVenue === 'function') setTabPinnedVenue(_selectedVenue, true);
-    _cryptoOmniCache = null;
-    _subTabUserPinned = false;
-    _poolUserPinned = false;
+    if (version !== _venueVersion || venue !== _selectedVenue) {
+      throw new Error(loc('页面选择已变，请重读已保存的渠道。', 'Selection changed. Reload saved settings.'));
+    }
+    if (!res.ok || !data.ok || data.settings?.config?.venue !== venue) {
+      throw new Error(data.error || loc('保存结果未核实', 'Save unconfirmed'));
+    }
     populateSettingsDrawer(data.settings);
-    setFeedback('venueFeedback', true, loc(`交易渠道已保存为 ${_selectedVenue.toUpperCase()} 并锁定到当前标签页（其他已打开标签页不受影响）。`, `Venue saved & pinned to ${_selectedVenue.toUpperCase()} for this tab (other open tabs remain isolated).`));
-    await refresh();
+    await switchTabVenueOnly(venue);
   } catch (err) {
     setFeedback('venueFeedback', false, loc('保存渠道配置失败：', 'Save failed: ') + err.message);
   }
@@ -1507,7 +1519,7 @@ async function saveVenueSettings() {
 function populateKlineSourceSettings(snap) {
   const cfg = (snap && snap.config) || {};
   const ks = (snap && snap.kline_sources) || {};
-  const fbEl = document.getElementById('cfgKlineFallbackEnabled');
+  const fbEl = $('cfgKlineFallbackEnabled');
   if (fbEl) fbEl.checked = cfg.kline_fallback_enabled !== false;
 
   const fmtOpts = [
@@ -1535,11 +1547,11 @@ function populateKlineSourceSettings(snap) {
   );
   pqSelectInit('pqTradfiKlineCustomFmt', fmtOpts, cfg.tradfi_kline_custom_format || 'auto');
 
-  const tUrl = document.getElementById('cfgTradfiKlineCustomUrl');
-  const tAuth = document.getElementById('cfgTradfiKlineCustomAuth');
-  const tKey = document.getElementById('cfgTradfiKlineApiKey');
-  const tPill = document.getElementById('tradfiKlineKeyPill');
-  const tClr = document.getElementById('btnClearTradfiKlineKey');
+  const tUrl = $('cfgTradfiKlineCustomUrl');
+  const tAuth = $('cfgTradfiKlineCustomAuth');
+  const tKey = $('cfgTradfiKlineApiKey');
+  const tPill = $('tradfiKlineKeyPill');
+  const tClr = $('btnClearTradfiKlineKey');
   if (tUrl) tUrl.value = cfg.tradfi_kline_custom_url || '';
   if (tAuth) tAuth.value = cfg.tradfi_kline_custom_auth_header || 'Authorization';
   if (tKey) tKey.value = '';
@@ -1569,11 +1581,11 @@ function populateKlineSourceSettings(snap) {
   );
   pqSelectInit('pqCryptoKlineCustomFmt', fmtOpts, cfg.crypto_kline_custom_format || 'auto');
 
-  const cUrl = document.getElementById('cfgCryptoKlineCustomUrl');
-  const cAuth = document.getElementById('cfgCryptoKlineCustomAuth');
-  const cKey = document.getElementById('cfgCryptoKlineApiKey');
-  const cPill = document.getElementById('cryptoKlineKeyPill');
-  const cClr = document.getElementById('btnClearCryptoKlineKey');
+  const cUrl = $('cfgCryptoKlineCustomUrl');
+  const cAuth = $('cfgCryptoKlineCustomAuth');
+  const cKey = $('cfgCryptoKlineApiKey');
+  const cPill = $('cryptoKlineKeyPill');
+  const cClr = $('btnClearCryptoKlineKey');
   if (cUrl) cUrl.value = cfg.crypto_kline_custom_url || '';
   if (cAuth) cAuth.value = cfg.crypto_kline_custom_auth_header || 'Authorization';
   if (cKey) cKey.value = '';
@@ -1590,8 +1602,8 @@ function populateKlineSourceSettings(snap) {
 
 function onKlineSourceSelectChange(scope) {
   const isT = scope === 'tradfi';
-  const customBox = document.getElementById(isT ? 'tradfiKlineCustomBox' : 'cryptoKlineCustomBox');
-  const keyBox = document.getElementById(isT ? 'tradfiKlineKeyBox' : 'cryptoKlineKeyBox');
+  const customBox = $(isT ? 'tradfiKlineCustomBox' : 'cryptoKlineCustomBox');
+  const keyBox = $(isT ? 'tradfiKlineKeyBox' : 'cryptoKlineKeyBox');
   const val = String(pqSelectGetValue(isT ? 'pqTradfiKlineSource' : 'pqCryptoKlineSource', 'auto')).toLowerCase();
   if (customBox) customBox.style.display = val === 'custom' ? 'block' : 'none';
   if (keyBox) {
@@ -1603,7 +1615,7 @@ function onKlineSourceSelectChange(scope) {
 async function openKlineSourceSettings() {
   await openSettingsDrawer('venue');
   setTimeout(() => {
-    const card = document.getElementById('klineSourceSettingsCard');
+    const card = $('klineSourceSettingsCard');
     if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, 140);
 }
@@ -1611,20 +1623,20 @@ async function openKlineSourceSettings() {
 async function saveKlineSourceSettings() {
   const payload = {
     config: {
-      kline_fallback_enabled: Boolean(document.getElementById('cfgKlineFallbackEnabled')?.checked ?? true),
+      kline_fallback_enabled: Boolean($('cfgKlineFallbackEnabled')?.checked ?? true),
       tradfi_kline_source: String(pqSelectGetValue('pqTradfiKlineSource', 'auto')),
-      tradfi_kline_custom_url: String(document.getElementById('cfgTradfiKlineCustomUrl')?.value || '').trim(),
+      tradfi_kline_custom_url: String($('cfgTradfiKlineCustomUrl')?.value || '').trim(),
       tradfi_kline_custom_format: String(pqSelectGetValue('pqTradfiKlineCustomFmt', 'auto')),
-      tradfi_kline_custom_auth_header: String(document.getElementById('cfgTradfiKlineCustomAuth')?.value || 'Authorization').trim() || 'Authorization',
+      tradfi_kline_custom_auth_header: String($('cfgTradfiKlineCustomAuth')?.value || 'Authorization').trim() || 'Authorization',
       crypto_kline_source: String(pqSelectGetValue('pqCryptoKlineSource', 'auto')),
-      crypto_kline_custom_url: String(document.getElementById('cfgCryptoKlineCustomUrl')?.value || '').trim(),
+      crypto_kline_custom_url: String($('cfgCryptoKlineCustomUrl')?.value || '').trim(),
       crypto_kline_custom_format: String(pqSelectGetValue('pqCryptoKlineCustomFmt', 'auto')),
-      crypto_kline_custom_auth_header: String(document.getElementById('cfgCryptoKlineCustomAuth')?.value || 'Authorization').trim() || 'Authorization',
+      crypto_kline_custom_auth_header: String($('cfgCryptoKlineCustomAuth')?.value || 'Authorization').trim() || 'Authorization',
     },
     secrets: {},
   };
-  const tk = String(document.getElementById('cfgTradfiKlineApiKey')?.value || '').trim();
-  const ck = String(document.getElementById('cfgCryptoKlineApiKey')?.value || '').trim();
+  const tk = String($('cfgTradfiKlineApiKey')?.value || '').trim();
+  const ck = String($('cfgCryptoKlineApiKey')?.value || '').trim();
   if (tk) payload.secrets.kline_tradfi_api_key = tk;
   if (ck) payload.secrets.kline_crypto_api_key = ck;
   try {
@@ -1655,15 +1667,15 @@ async function clearKlineSourceKey(scope) {
 
 async function testKlineSourceSetting(scope) {
   const isT = scope === 'tradfi';
-  const btn = document.getElementById(isT ? 'btnTestTradfiKlineSrc' : 'btnTestCryptoKlineSrc');
+  const btn = $(isT ? 'btnTestTradfiKlineSrc' : 'btnTestCryptoKlineSrc');
   const src = String(pqSelectGetValue(isT ? 'pqTradfiKlineSource' : 'pqCryptoKlineSource', 'auto'));
   const body = {
     market: isT ? 'tradfi' : 'crypto',
     source: src,
-    custom_url: String(document.getElementById(isT ? 'cfgTradfiKlineCustomUrl' : 'cfgCryptoKlineCustomUrl')?.value || '').trim(),
+    custom_url: String($(isT ? 'cfgTradfiKlineCustomUrl' : 'cfgCryptoKlineCustomUrl')?.value || '').trim(),
     custom_format: String(pqSelectGetValue(isT ? 'pqTradfiKlineCustomFmt' : 'pqCryptoKlineCustomFmt', 'auto')),
-    custom_auth_header: String(document.getElementById(isT ? 'cfgTradfiKlineCustomAuth' : 'cfgCryptoKlineCustomAuth')?.value || 'Authorization').trim(),
-    api_key: String(document.getElementById(isT ? 'cfgTradfiKlineApiKey' : 'cfgCryptoKlineApiKey')?.value || '').trim(),
+    custom_auth_header: String($(isT ? 'cfgTradfiKlineCustomAuth' : 'cfgCryptoKlineCustomAuth')?.value || 'Authorization').trim(),
+    api_key: String($(isT ? 'cfgTradfiKlineApiKey' : 'cfgCryptoKlineApiKey')?.value || '').trim(),
     symbol: isT ? 'SPY' : 'BTCUSDT',
     interval: '15m',
   };
@@ -1711,15 +1723,15 @@ async function _commitSaveCryptoOpsSettings(levVal) {
   const payload = {
     config: {
       crypto_risk_profile: pqSelectGetValue('pqCryptoRiskProfile', 'standard'),
-      crypto_paper_capital_usd: Number(document.getElementById('cfgCryptoPaperCap').value || 10000),
-      futures_live_capital_cap_usd: Number(document.getElementById('cfgFuturesLiveCap').value || 100),
+      crypto_paper_capital_usd: Number($('cfgCryptoPaperCap').value || 10000),
+      futures_live_capital_cap_usd: Number($('cfgFuturesLiveCap').value || 100),
       futures_leverage: levVal,
       futures_allow_high_leverage_sandbox: levVal > 20,
-      futures_max_risk_per_trade_pct: Number(document.getElementById('cfgFuturesRiskPct').value || 1.5),
-      crypto_maker_only_entry: Boolean(document.getElementById('cfgCryptoMakerOnly').checked),
-      crypto_ws_fast_mode: Boolean(document.getElementById('cfgCryptoWsFast')?.checked ?? true),
-      crypto_breakeven_r: Number(document.getElementById('cfgCryptoBeR').value || 1.65),
-      crypto_trailing_atr_mult: Number(document.getElementById('cfgCryptoTrailAtr').value || 1.8),
+      futures_max_risk_per_trade_pct: Number($('cfgFuturesRiskPct').value || 1.5),
+      crypto_maker_only_entry: Boolean($('cfgCryptoMakerOnly').checked),
+      crypto_ws_fast_mode: Boolean($('cfgCryptoWsFast')?.checked ?? true),
+      crypto_breakeven_r: Number($('cfgCryptoBeR').value || 1.65),
+      crypto_trailing_atr_mult: Number($('cfgCryptoTrailAtr').value || 1.8),
     },
   };
   try {
@@ -1736,7 +1748,7 @@ async function _commitSaveCryptoOpsSettings(levVal) {
 }
 
 async function saveCryptoOpsSettings() {
-  const inp = document.getElementById('cfgFuturesLev');
+  const inp = $('cfgFuturesLev');
   const prevLev = Number(_curFuturesLev || 3);
   const levVal = Math.max(1, Math.min(30, Math.round(Number(inp?.value || 3))));
   if (inp) inp.value = String(levVal);
@@ -1754,8 +1766,8 @@ async function saveCryptoOpsSettings() {
 }
 
 async function savePredictionSettings() {
-  const _num = (id, fb) => { const el = document.getElementById(id); return el ? Number(el.value || fb) : fb; };
-  const _chk = (id, fb) => { const el = document.getElementById(id); return el ? Boolean(el.checked) : fb; };
+  const _num = (id, fb) => { const el = $(id); return el ? Number(el.value || fb) : fb; };
+  const _chk = (id, fb) => { const el = $(id); return el ? Boolean(el.checked) : fb; };
   const payload = {
     config: {
       prediction_live_provider: pqSelectGetValue('pqPredLiveProvider', 'polymarket'),
@@ -1828,7 +1840,7 @@ async function resetPredictionSettingsDefaults() {
 }
 
 async function testVenueSettings() {
-  const btn = document.getElementById('btnTestVenue');
+  const btn = $('btnTestVenue');
   btn.disabled = true;
   setFeedback('venueFeedback', true, loc(`正在对 ${_selectedVenue.toUpperCase()} 执行只读行情与鉴权探针 ($0 零下单)…`, `Running read-only quote & auth probe on ${_selectedVenue.toUpperCase()} ($0, zero orders)...`));
   try {
@@ -1836,9 +1848,9 @@ async function testVenueSettings() {
       venue: _selectedVenue,
       config: {
         venue: _selectedVenue,
-        ibkr_gateway_url: document.getElementById('cfgIbkrGatewayUrl').value.trim(),
-        ibkr_verify_ssl: document.getElementById('cfgIbkrVerifySsl').checked,
-        venue_base_url: document.getElementById('cfgVenueBaseUrl').value.trim(),
+        ibkr_gateway_url: $('cfgIbkrGatewayUrl').value.trim(),
+        ibkr_verify_ssl: $('cfgIbkrVerifySsl').checked,
+        venue_base_url: $('cfgVenueBaseUrl').value.trim(),
       },
       secrets: collectVenueSecretsFromInputs(),
     };
@@ -1854,10 +1866,10 @@ async function testVenueSettings() {
 
 async function saveWebhookSettings() {
   const events = Array.from(document.querySelectorAll('.wh-ev-cb:checked')).map(cb => cb.value);
-  const rawUrl = document.getElementById('cfgWebhookUrl').value.trim();
+  const rawUrl = $('cfgWebhookUrl').value.trim();
   const payload = {
     config: {
-      webhook_enabled: document.getElementById('cfgWebhookEnabled').checked,
+      webhook_enabled: $('cfgWebhookEnabled').checked,
       webhook_events: events,
     },
     secrets: {},
@@ -1885,12 +1897,12 @@ async function clearWebhookUrl() {
 }
 
 async function testWebhookAlert() {
-  const btn = document.getElementById('btnTestWebhook');
+  const btn = $('btnTestWebhook');
   btn.disabled = true;
   setFeedback('webhookFeedback', true, loc('正在发送 Webhook 测试消息…', 'Sending test webhook notification...'));
   try {
     const { data } = await postJsonApi('/api/test-webhook', {
-      webhook_url: document.getElementById('cfgWebhookUrl').value.trim(),
+      webhook_url: $('cfgWebhookUrl').value.trim(),
     });
     const fbMsg = data.message ? localizeBackendText(data.message) : (data.ok ? loc('推送成功', 'Delivered') : loc('推送失败', 'Delivery failed'));
     setFeedback('webhookFeedback', Boolean(data.ok), fbMsg);
@@ -1934,13 +1946,13 @@ function exportRuntimeConfigJson() {
 async function saveDeveloperSettings() {
   const payload = {
     config: {
-      dashboard_port: Number(document.getElementById('cfgDashPort').value || 8770),
-      http_proxy_url: document.getElementById('cfgHttpProxy').value.trim(),
-      api_timeout_seconds: Number(document.getElementById('cfgApiTimeout').value || 15),
-      api_max_retries: Number(document.getElementById('cfgApiRetries').value ?? 3),
+      dashboard_port: Number($('cfgDashPort').value || 8770),
+      http_proxy_url: $('cfgHttpProxy').value.trim(),
+      api_timeout_seconds: Number($('cfgApiTimeout').value || 15),
+      api_max_retries: Number($('cfgApiRetries').value ?? 3),
       cli_language: pqSelectGetValue('pqCliLang', 'en'),
-      dry_run_orders: document.getElementById('cfgDryRunOrders').checked,
-      debug_trace_payloads: document.getElementById('cfgDebugTrace').checked,
+      dry_run_orders: $('cfgDryRunOrders').checked,
+      debug_trace_payloads: $('cfgDebugTrace').checked,
     },
   };
   try {
@@ -1961,8 +1973,8 @@ function clearBrowserLocalCache() {
 }
 
 async function probeLocalApi(endpoint) {
-  const metaEl = document.getElementById('apiProbeMeta');
-  const outEl = document.getElementById('apiProbeOut');
+  const metaEl = $('apiProbeMeta');
+  const outEl = $('apiProbeOut');
   if (!metaEl || !outEl) return;
   metaEl.className = 'pill pill-info';
   metaEl.textContent = loc('探测中…', 'PROBING...');
@@ -1985,7 +1997,7 @@ async function probeLocalApi(endpoint) {
 }
 
 async function copyApiProbeOutput() {
-  const outEl = document.getElementById('apiProbeOut');
+  const outEl = $('apiProbeOut');
   if (!outEl) return;
   try {
     await navigator.clipboard.writeText(outEl.textContent || '');
@@ -1996,7 +2008,7 @@ async function copyApiProbeOutput() {
 }
 
 function formatRawConfigJson() {
-  const ed = document.getElementById('rawConfigEditor');
+  const ed = $('rawConfigEditor');
   if (!ed) return;
   try {
     ed.value = JSON.stringify(JSON.parse(ed.value), null, 2);
@@ -2007,7 +2019,7 @@ function formatRawConfigJson() {
 }
 
 async function applyRawConfigJson() {
-  const ed = document.getElementById('rawConfigEditor');
+  const ed = $('rawConfigEditor');
   if (!ed) return;
   let parsed = null;
   try {
@@ -2031,7 +2043,7 @@ async function applyRawConfigJson() {
 }
 
 async function copyRawConfigJson() {
-  const ed = document.getElementById('rawConfigEditor');
+  const ed = $('rawConfigEditor');
   if (!ed) return;
   try {
     await navigator.clipboard.writeText(ed.value || '');
@@ -2066,6 +2078,7 @@ let _poolUserPinned = false;
 let _curCryptoTradeScope = 'crypto_major';
 let _scopeUserPinned = false;
 let _cryptoOmniCache = null;
+let _omniRequest = 0, _nextPaperRead = 0;
 let _predictionCache = null;
 
 function _activeExchangeLabel() {
@@ -2100,13 +2113,13 @@ function switchTradfiView(view, persist) {
   const isRisk = clean === 'risk_center';
   const isImmersive = isRos || isTrading || isRisk;
   document.documentElement.dataset.immersive = isImmersive ? '1' : '0';
-  const usTop = document.getElementById('partitionUsTop');
-  const usBot = document.getElementById('partitionUsBottom');
-  const radarWrap = document.getElementById('radarSectionWrap');
-  const rosView = document.getElementById('partitionResearchOsView');
-  const tradeView = document.getElementById('partitionTradingView');
-  const riskView = document.getElementById('partitionRiskCenterView');
-  const survivalCard = document.getElementById('survivalDisciplineCard');
+  const usTop = $('partitionUsTop');
+  const usBot = $('partitionUsBottom');
+  const radarWrap = $('radarSectionWrap');
+  const rosView = $('partitionResearchOsView');
+  const tradeView = $('partitionTradingView');
+  const riskView = $('partitionRiskCenterView');
+  const survivalCard = $('survivalDisciplineCard');
   if (usTop) usTop.style.display = isImmersive ? 'none' : 'block';
   if (usBot) usBot.style.display = isImmersive ? 'none' : 'block';
   if (radarWrap) radarWrap.style.display = isImmersive ? 'none' : 'block';
@@ -2142,7 +2155,7 @@ function switchTradfiView(view, persist) {
     if (typeof window.initResearchOs === 'function') {
       window.initResearchOs({ market: 'tradfi' });
     } else {
-      const sb = document.getElementById('rosBackendStaleBanner');
+      const sb = $('rosBackendStaleBanner');
       if (sb) {
         sb.style.display = 'flex';
         sb.innerHTML = '<b>检测到本机看板后台仍是旧进程（/static/research_os.js 返回 404）</b>：请重启本机看板进程（<code>prismquant dashboard --open</code>）后按 <code>Ctrl + F5</code> 强刷，所有交互与图表将立刻生效。';
@@ -2160,19 +2173,19 @@ function switchTradfiView(view, persist) {
 function applyDomainAndSubTabDom(forceFetch) {
   const isCrypto = _activeDomain === 'crypto';
   const ep = _activeExchangeProfile || {};
-  const partSeg = document.getElementById('partitionSeg');
-  const tradfiSeg = document.getElementById('tradfiNavSeg');
-  const tradfiBadge = document.getElementById('tradfiDomainPill');
-  const usTop = document.getElementById('partitionUsTop');
-  const usBot = document.getElementById('partitionUsBottom');
-  const cyView = document.getElementById('partitionCryptoView');
-  const prView = document.getElementById('partitionPredictionView');
-  const cyLogsView = document.getElementById('partitionCryptoLogsView');
-  const rosView = document.getElementById('partitionResearchOsView');
-  const tradeView = document.getElementById('partitionTradingView');
-  const riskView = document.getElementById('partitionRiskCenterView');
-  const radarWrap = document.getElementById('radarSectionWrap');
-  const survivalCard = document.getElementById('survivalDisciplineCard');
+  const partSeg = $('partitionSeg');
+  const tradfiSeg = $('tradfiNavSeg');
+  const tradfiBadge = $('tradfiDomainPill');
+  const usTop = $('partitionUsTop');
+  const usBot = $('partitionUsBottom');
+  const cyView = $('partitionCryptoView');
+  const prView = $('partitionPredictionView');
+  const cyLogsView = $('partitionCryptoLogsView');
+  const rosView = $('partitionResearchOsView');
+  const tradeView = $('partitionTradingView');
+  const riskView = $('partitionRiskCenterView');
+  const radarWrap = $('radarSectionWrap');
+  const survivalCard = $('survivalDisciplineCard');
 
   if (partSeg) partSeg.style.display = isCrypto ? 'inline-flex' : 'none';
   if (tradfiSeg) tradfiSeg.style.display = isCrypto ? 'none' : 'inline-flex';
@@ -2230,10 +2243,10 @@ function applyDomainAndSubTabDom(forceFetch) {
   if (usBot) usBot.style.display = 'none';
   const supTradfi = ep.supports_tradfi_perps === true;
   const supAlpha = ep.supports_alpha_pool === true;
-  const btnPoolTradfi = document.getElementById('btnPoolTradfi');
-  const btnPoolAlpha = document.getElementById('btnPoolAlpha');
-  const btnScopeTradfi = document.getElementById('btnScopeTradfi');
-  const btnScopeBoth = document.getElementById('btnScopeBoth');
+  const btnPoolTradfi = $('btnPoolTradfi');
+  const btnPoolAlpha = $('btnPoolAlpha');
+  const btnScopeTradfi = $('btnScopeTradfi');
+  const btnScopeBoth = $('btnScopeBoth');
   if (btnPoolTradfi) btnPoolTradfi.style.display = supTradfi ? '' : 'none';
   if (btnPoolAlpha) btnPoolAlpha.style.display = supAlpha ? '' : 'none';
   if (btnScopeTradfi) btnScopeTradfi.style.display = supTradfi ? '' : 'none';
@@ -2297,7 +2310,7 @@ function applyDomainAndSubTabDom(forceFetch) {
   if (needOmni) loadCryptoOmni();
   if (needPred) loadPredictionOverview();
   if (isPred) switchPredSection(_curPredSection || 'markets');
-  if (isCyLogs) refreshCryptoLogsView();
+  if (isCyLogs) renderCryptoLogsFromCache();
   if (sub === 'derivatives' && typeof window.syncKlineContextFromDashboard === 'function') {
     const cPos = (_cryptoOmniCache && _cryptoOmniCache.alpha_x && _cryptoOmniCache.alpha_x.positions)
       ? Object.keys(_cryptoOmniCache.alpha_x.positions)
@@ -2412,14 +2425,14 @@ function openLeverageRiskModal(lev, onConfirm, onCancel) {
     ? loc('极危档位', 'EXTREME RISK')
     : (clamped >= 10 ? loc('高危档位', 'HIGH RISK') : loc('警戒档位', 'ELEVATED RISK'));
 
-  const titleEl = document.getElementById('levRiskModalTitle');
+  const titleEl = $('levRiskModalTitle');
   if (titleEl) {
     titleEl.textContent = loc(
       `确认启用 ${clamped}× 固定逐仓杠杆（${severityBadge}）`,
       `Confirm Fixed ${clamped}x Isolated Leverage (${severityBadge})`
     );
   }
-  const sumEl = document.getElementById('levRiskMathSummary');
+  const sumEl = $('levRiskMathSummary');
   if (sumEl) {
     sumEl.innerHTML = loc(
       `<div>• <b>目标固定倍率</b>：<span style="color:var(--loss);font-weight:700;">${clamped}× 逐仓 ISOLATED</span></div>` +
@@ -2430,16 +2443,16 @@ function openLeverageRiskModal(lev, onConfirm, onCancel) {
       `<div>• <b>Max Stop Distance for 2.2x Buffer</b>: <b>${maxStopAlt.toFixed(2)}%</b> (wider stops risk forced deleverage or wick liquidation)</div>`
     );
   }
-  const bd = document.getElementById('levRiskConfirmBackdrop');
+  const bd = $('levRiskConfirmBackdrop');
   if (bd) {
     bd.classList.add('open');
-    const cancelBtn = document.getElementById('btnCancelHighLev');
+    const cancelBtn = $('btnCancelHighLev');
     if (cancelBtn) setTimeout(() => cancelBtn.focus(), 30);
   }
 }
 
 function closeLeverageRiskModal() {
-  const bd = document.getElementById('levRiskConfirmBackdrop');
+  const bd = $('levRiskConfirmBackdrop');
   if (bd) bd.classList.remove('open');
   const cancelCb = _pendingHighLevCancel;
   _pendingHighLevConfirm = null;
@@ -2448,7 +2461,7 @@ function closeLeverageRiskModal() {
 }
 
 async function confirmHighLeverageAction() {
-  const bd = document.getElementById('levRiskConfirmBackdrop');
+  const bd = $('levRiskConfirmBackdrop');
   if (bd) bd.classList.remove('open');
   const confirmCb = _pendingHighLevConfirm;
   _pendingHighLevConfirm = null;
@@ -2533,7 +2546,7 @@ function _setCryptoPoolTabLoading(pool, isLoading) {
 }
 
 function _showCryptoMatrixLoading(pool, titleText, subText) {
-  const scanBox = document.getElementById('cryptoScanBox');
+  const scanBox = $('cryptoScanBox');
   if (!scanBox) return;
   const label = titleText || loc(`正在切换至 ${_cryptoPoolDisplayName(pool)}…`, `Switching to ${_cryptoPoolDisplayName(pool)}...`);
   const sub = subText || loc('正在读取衍生品微观结构快照与评分矩阵', 'Loading derivatives microstructure snapshot & scoring matrix');
@@ -2569,7 +2582,7 @@ function _showCryptoMatrixLoading(pool, titleText, subText) {
 }
 
 function _clearCryptoMatrixLoading() {
-  const scanBox = document.getElementById('cryptoScanBox');
+  const scanBox = $('cryptoScanBox');
   if (!scanBox) return;
   scanBox.classList.remove('is-loading-veil');
   const veil = scanBox.querySelector('.pq-matrix-loading-veil');
@@ -2587,7 +2600,7 @@ async function switchCryptoPool(pool) {
   syncCryptoPoolButtons();
   _setCryptoPoolTabLoading(cleanPool, true);
 
-  const meta = document.getElementById('cryptoScanMeta');
+  const meta = $('cryptoScanMeta');
   const poolLabel = _cryptoPoolDisplayName(cleanPool);
 
   // 第 1 级：命中客户端内存缓存则 0ms 瞬切渲染，不加阻塞遮罩
@@ -2637,7 +2650,24 @@ async function switchCryptoPool(pool) {
   await scanCryptoOmni(false, { pool: cleanPool, venue, seq, silent: false });
 }
 
+function clearCryptoPaper() {
+  _cryptoOmniCache = null;
+  for (const id of ['futEquityVal', 'futAvailFoot', 'futUpnlVal', 'futRealizedFoot', 'futFeeNetVal',
+                    'futCapGateFoot', 'futFillsBadge', 'futPosCountPill', 'futMarginModePill', 'futLiqCountPill', 'cryptoEvoMeta']) {
+    const el = $(id);
+    if (el) el.textContent = '—';
+  }
+  for (const id of ['futPositionsBox', 'alphaAttrBox', 'cryptoEvoBox', 'cryptoLogsEventsBox']) {
+    $(id)?.replaceChildren();
+  }
+  const line = $('futPaperStatus');
+  if (line) line.textContent = loc('等待合约模拟账本', 'Waiting for paper ledger');
+}
+
 async function loadCryptoOmni(opts) {
+  const request = ++_omniRequest;
+  if (!_cryptoOmniCache || _cryptoOmniCache.venue !== _activeVenueId) clearCryptoPaper();
+  _nextPaperRead = Date.now() + 30000;
   const o = opts && typeof opts === 'object' ? opts : {};
   const targetVenue = String(o.venue || _activeVenueId || '').trim().toLowerCase();
   const targetPool = String(o.pool || _curCryptoPool || 'crypto_major').trim().toLowerCase();
@@ -2648,7 +2678,8 @@ async function loadCryptoOmni(opts) {
     if (targetPool) qs.set('pool', targetPool);
     const res = await fetch('/api/crypto/omni?' + qs.toString(), { cache: 'no-store' });
     const d = await readJsonSafe(res);
-    if (res.ok && d && d.ok) {
+    if (request !== _omniRequest) return null;
+    if (res.ok && d?.ok && d.venue === _activeVenueId && (!targetVenue || d.venue === targetVenue)) {
       const respVenue = String(d.venue || targetVenue || _activeVenueId || 'binance').toLowerCase();
       const respPool = String((d.scan && d.scan.pool_mode) || targetPool || 'crypto_major').toLowerCase();
       _cryptoOmniPoolCache[_cryptoPoolCacheKey(respVenue, respPool)] = d;
@@ -2659,9 +2690,16 @@ async function loadCryptoOmni(opts) {
       _cryptoOmniCache = d;
       if (d.exchange_profile) _activeExchangeProfile = d.exchange_profile;
       renderCryptoOmni(d);
+      if (_curCryptoSubTab === 'crypto_logs') renderCryptoLogsFromCache();
       return d;
     }
   } catch (_e) {}
+  if (request === _omniRequest && targetVenue === _activeVenueId) {
+    delete _cryptoOmniPoolCache[_cryptoPoolCacheKey(targetVenue, targetPool)];
+    clearCryptoPaper();
+    const line = $('futPaperStatus');
+    if (line) line.textContent = loc('合约模拟账本读取失败', 'Paper ledger unavailable');
+  }
   return null;
 }
 
@@ -2671,7 +2709,7 @@ async function scanCryptoOmni(useLlm, opts) {
   const targetPool = String(o.pool || _curCryptoPool || 'crypto_major').trim().toLowerCase();
   const reqSeq = typeof o.seq === 'number' ? o.seq : _cryptoPoolSwitchSeq;
   const silent = Boolean(o.silent);
-  const meta = document.getElementById('cryptoScanMeta');
+  const meta = $('cryptoScanMeta');
   const exName = _activeExchangeLabel();
   const poolLabel = _cryptoPoolDisplayName(targetPool);
 
@@ -2707,8 +2745,8 @@ async function scanCryptoOmni(useLlm, opts) {
 }
 
 async function stepCryptoPaper(action) {
-  const meta = document.getElementById('cryptoScanMeta');
-  const capInput = document.getElementById('cryptoPaperCapInput');
+  const meta = $('cryptoScanMeta');
+  const capInput = $('cryptoPaperCapInput');
   const reqBody = {
     action: action || 'step',
     venue: _activeVenueId || undefined,
@@ -2746,7 +2784,7 @@ async function stepCryptoPaper(action) {
 }
 
 async function runLeverageAudit() {
-  const box = document.getElementById('levAuditBox');
+  const box = $('levAuditBox');
   if (box) box.innerHTML = `<div class="empty">${loc('正在执行杠杆压力测试与尾部破产概率蒙特卡洛仿真…', 'Running leverage stress & tail-ruin Monte Carlo simulation...')}</div>`;
   try {
     const { res, data: d } = await postJsonApi('/api/crypto/leverage-audit', {
@@ -2760,21 +2798,70 @@ async function runLeverageAudit() {
   }
 }
 
+function paperAccountView(d, now = Date.now()) {
+  const ax = paperLedger(d);
+  if (!ax) return { ax: null, all: [], verified: [], winRate: null, health: 'unavailable' };
+  const carry = ax.strategy_mode === 'meta_carry_4h';
+  const all = ax.closed_trades;
+  const verified = all.filter(r => Number.isFinite(r?.pnl_usd) && (!carry || r.funding_complete === true));
+  const winRate = verified.length ? verified.filter(r => r.pnl_usd > 0).length / verified.length * 100 : null;
+  const meta = ax.meta_carry_meta || {}, summary = ax.meta_carry_summary || {};
+  const stamp = s => typeof s === 'string' && /T\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(s) ? Date.parse(s) : NaN;
+  const scan = stamp(meta.updated_utc), written = stamp(ax.updated_utc);
+  let health = 'unknown';
+  if (ax.kill_switch === true) health = 'stopped';
+  else if (carry) {
+    if (meta.interval !== '4h' || !(scan <= written && written <= now)) health = 'invalid_time';
+    else if (summary.ok === false || summary.error || meta.error) health = 'failed';
+    else if (summary.ok === true) health = now - scan > 300000 ? 'stale' : 'ok';
+  }
+  const n = summary.symbols_evaluated;
+  const noTarget = health === 'ok' && !Object.keys(ax.positions).length && summary.target_count === 0 &&
+    summary.pending_count === 0 && Number.isInteger(n) && n > 0 ? n : 0;
+  return { ax, all, verified, winRate, health, scan, written, noTarget };
+}
+
+function paperLedger(d) {
+  const ax = d?.alpha_x, venue = _activeVenueId;
+  return venue && d?.venue === venue && d.config?.venue === venue && ax?.venue === venue &&
+    d.config.execution_mode === 'paper' && ax.execution_mode === 'paper' && Number.isFinite(ax.equity_usd) &&
+    ax.positions && typeof ax.positions === 'object' && Array.isArray(ax.closed_trades) ? ax : null;
+}
+
+function paperClockText(p) {
+  const labels = {
+    unavailable: loc('暂无匹配的模拟账本', 'No matching paper ledger'),
+    stopped: loc('已紧急停止', 'Stopped'), failed: loc('计算失败', 'Calculation failed'),
+    invalid_time: loc('时间待核', 'Unverified time'), unknown: loc('计算待核', 'Unverified calculation'),
+    stale: loc('计算滞后', 'Calculation delayed'), ok: loc('上次计算', 'Last calculation'),
+  };
+  const time = ms => fmtBjTime(new Date(ms).toISOString(), { shortDate: true }).split(' ')[1];
+  if (!['ok', 'stale'].includes(p.health)) return labels[p.health];
+  return labels[p.health] + ' ' + time(p.scan) + loc(' · 账本更新 ', ' · Ledger ') + time(p.written);
+}
+
+function paperEvidence(p) {
+  return loc('已平 ' + p.all.length + ' 笔 · 胜率按 ' + p.verified.length + ' 笔已核交易计算',
+    p.all.length + ' closed · Win rate based on ' + p.verified.length + ' verified');
+}
+
 function renderCryptoOmni(d) {
   const cfg = d.config || {};
   const ep = d.exchange_profile || _activeExchangeProfile || {};
   const scan = d.scan || null;
-  const ax = d.alpha_x || null;
-  const attr = d.attribution || null;
-  const lg = d.futures_ledger || {};
+  const paper = paperAccountView(d);
+  const ax = paper.ax;
+  const attr = ax?.updated_utc && d.attribution?.venue === ax.venue && d.attribution.updated_utc === ax.updated_utc &&
+    d.attribution.closed_trades_count === paper.all.length &&
+    (d.attribution.unverified_trades_count ?? 0) === paper.all.length - paper.verified.length ? d.attribution : null;
   const audit = d.leverage_audit || null;
 
   const exName = _activeExchangeLabel();
-  const headingEl = document.getElementById('cryptoEngineHeading');
+  const headingEl = $('cryptoEngineHeading');
   if (headingEl) headingEl.textContent = `${exName} · ${loc('衍生品与多空执行引擎', 'Derivatives & Long/Short Engine')}`;
-  const apiPill = document.getElementById('cryptoApiLabelPill');
+  const apiPill = $('cryptoApiLabelPill');
   if (apiPill) apiPill.textContent = `${ep.perp_api_label || 'Perp API'} · ISOLATED`;
-  const uniTitle = document.getElementById('kpiFutUniverseTitle');
+  const uniTitle = $('kpiFutUniverseTitle');
   if (uniTitle) uniTitle.textContent = `${exName} ${loc('在线合约覆盖', 'Active Contracts')}`;
 
   const lev = Number(cfg.futures_leverage || _curFuturesLev || 3);
@@ -2794,7 +2881,11 @@ function renderCryptoOmni(d) {
   const makerOn = cfg.crypto_maker_only_entry !== false;
   const beR = Number(cfg.crypto_breakeven_r || 1.65);
   const isMicro = cfg.crypto_risk_profile === 'micro_challenge' || cfg.crypto_risk_profile === 'aggressive';
-  const autoLevCap = cfg.futures_allow_high_leverage_sandbox ? 30 : (isMicro ? 10 : 5);
+  const autoLevCap = cfg.futures_allow_high_leverage_sandbox ? (isMicro ? 30 : 10) : (isMicro ? 10 : 5);
+  const carryPaper = ax?.strategy_mode === 'meta_carry_4h';
+  const carryCap = carryPaper ? ax.meta_carry_summary?.auto_leverage_cap : null;
+  const carryReady = carryPaper && ax.meta_carry_summary?.paper_policy === 'meta_carry_4h_v4'
+    && levMode === 'auto' && carryCap === Math.min(18, autoLevCap);
   const scopeLabel = tradeScope === 'tradfi_perps'
     ? loc('仅传统映射', 'TradFi Only')
     : (tradeScope === 'both'
@@ -2802,7 +2893,7 @@ function renderCryptoOmni(d) {
       : loc('仅加密主流', 'Crypto Major'));
 
   // WebSocket 秒级实时流遥测徽标更新
-  const wsEl = document.getElementById('wsRealtimePill');
+  const wsEl = $('wsRealtimePill');
   const wsSt = (d.ws_realtime && d.ws_realtime.status) || null;
   if (wsEl) {
     if (_activeDomain === 'crypto' && cfg.crypto_ws_fast_mode !== false) {
@@ -2821,11 +2912,15 @@ function renderCryptoOmni(d) {
   }
 
   // 风控约束矩阵（单行紧凑机构级表述，杜绝折行）
-  const lockStrip = document.getElementById('cryptoLockStrip');
+  const lockStrip = $('cryptoLockStrip');
   if (lockStrip) {
     const ctaCap = Number((ax && ax.cta_meta && ax.cta_meta.cta_hard_leverage_cap) || d.cta_hard_leverage_cap || 3);
     const sandboxOn = Boolean(cfg.futures_allow_high_leverage_sandbox);
-    const levPillText = !sandboxOn
+    const levPillText = carryPaper
+      ? (levMode === 'fixed'
+        ? loc(`固定 ${lev}×`, `Fixed ${lev}×`)
+        : carryReady ? loc(`自适应 ≤${carryCap}×`, `Auto ≤${carryCap}×`) : loc('自适应 · 待核', 'Auto · Pending'))
+      : !sandboxOn
       ? (levMode === 'auto'
         ? loc(`Auto ≤${Math.min(autoLevCap, ctaCap)}× · CTA硬顶 ${ctaCap}×`, `Auto ≤${Math.min(autoLevCap, ctaCap)}x · CTA ${ctaCap}x Cap`)
         : loc(`固定 ${Math.min(lev, ctaCap)}× · CTA硬顶 ${ctaCap}×`, `Fixed ${Math.min(lev, ctaCap)}x · CTA ${ctaCap}x Cap`))
@@ -2833,9 +2928,9 @@ function renderCryptoOmni(d) {
         ? loc(`Auto ≤${autoLevCap}x · 沙盒30x`, `Auto ≤${autoLevCap}x · Sandbox 30x`)
         : loc(`固定 ${lev}x · 沙盒30x`, `Fixed ${lev}x · Sandbox 30x`));
     const items = [
+      `<span class="pill pill-info">${levPillText}</span>`,
       `<span class="pill pill-turbo">${scopeLabel}</span>`,
       `<span class="pill pill-gain">${loc('逐仓 ISOLATED', 'ISOLATED')}</span>`,
-      `<span class="pill pill-info">${levPillText}</span>`,
       `<span class="pill pill-gain">${loc('标记价硬止损', 'Mark-Price Stop')}</span>`,
       `<span class="pill pill-info">${loc(`单笔风险 ≤${maxRisk}%`, `Risk ≤${maxRisk}%`)}</span>`,
       `<span class="pill ${makerOn ? 'pill-gain' : 'pill-mute'}">${makerOn ? loc('Maker 0.02%', 'Maker 0.02%') : loc('Taker 0.05%', 'Taker 0.05%')}</span>`,
@@ -2858,28 +2953,19 @@ function renderCryptoOmni(d) {
   }
 
   // KPI 卡片：展示自研 Alpha-X 独立合约模拟账户净值与归因
-  const useAx = Boolean(ax && typeof ax.equity_usd === 'number');
-  const eqUsd = useAx ? Number(ax.equity_usd) : Number(lg.equity_usd ?? cfg.crypto_paper_capital_usd ?? 10000);
-  const initCap = useAx ? Number(ax.initial_capital_usd || cfg.crypto_paper_capital_usd || 10000) : Number(lg.initial_capital_usd || 10000);
-  const capInputEl = document.getElementById('cryptoPaperCapInput');
+  const eqUsd = ax?.equity_usd;
+  const initCap = ax?.initial_capital_usd;
+  const capInputEl = $('cryptoPaperCapInput');
   if (capInputEl) capInputEl.title = loc('自定义加密模拟盘初始本金 ($20 - $1,000,000)', 'Custom paper initial capital ($20 - $1,000,000)');
   if (capInputEl && document.activeElement !== capInputEl) {
     capInputEl.value = String(Math.round(Number(cfg.crypto_paper_capital_usd || initCap || 10000)));
   }
-  const cashUsd = useAx ? Number(ax.available_balance_usd ?? ax.wallet_balance_usd ?? 0) : Number(lg.available_balance_usd || 0);
-  const cyclesRun = useAx ? Number(ax.cycles_run || 0) : 0;
-  const retPct = initCap > 0 ? ((eqUsd / initCap) - 1.0) * 100.0 : 0;
-  const upnl = useAx ? Number(ax.unrealized_pnl_usd || 0) : Number(lg.unrealized_pnl_usd || 0);
-  const rpnl = useAx ? Number(ax.realized_pnl_usd || 0) : Number(lg.realized_pnl_usd || 0);
-  const feesUsd = useAx ? Number(ax.fees_paid_usd || 0) : Number(lg.fees_paid_usd || 0);
-  const axPositions = useAx ? (ax.positions || {}) : (lg.positions || {});
-  if (typeof ingestCryptoEventsForNotif === 'function') {
-    ingestCryptoEventsForNotif({
-      venue: String((cfg && cfg.venue) || 'BINANCE').toUpperCase(),
-      positions: axPositions,
-      closed_trades: useAx ? (ax.closed_trades || []) : [],
-      fills: Array.isArray(lg.fills) ? lg.fills : [],
-    });
+  const cashUsd = ax?.available_balance_usd;
+  const retPct = initCap > 0 ? (eqUsd / initCap - 1) * 100 : null;
+  const upnl = ax?.unrealized_pnl_usd, rpnl = ax?.realized_pnl_usd, feesUsd = ax?.fees_paid_usd;
+  const axPositions = ax?.positions || {};
+  if (ax && typeof ingestCryptoEventsForNotif === 'function') {
+    ingestCryptoEventsForNotif({ venue: ax.venue.toUpperCase(), positions: axPositions, closed_trades: paper.all, fills: [] });
   }
   const posKeys = Object.keys(axPositions);
   let cryptoPosCnt = 0;
@@ -2888,60 +2974,64 @@ function renderCryptoOmni(d) {
     if ((axPositions[pk] || {}).asset_class === 'TRADFI_PERP') tradfiPosCnt += 1;
     else cryptoPosCnt += 1;
   }
-  const closedCnt = useAx ? Number((attr && attr.closed_trades_count) ?? (ax.closed_trades || []).length) : (lg.fills || []).length;
+  const closedCnt = paper.all.length;
 
-  document.getElementById('futMarginModePill').textContent = levMode === 'auto'
+  $('futMarginModePill').textContent = !ax ? '—'
+    : carryReady && ax.meta_carry_summary.sizing_mode === 'risk_budget'
+    ? loc('4 小时模拟 · 风险定仓', '4h paper · Risk sizing')
+    : carryPaper ? loc('永续模拟 · 4 小时', 'Paper Perp · 4h')
+    : levMode === 'auto'
     ? loc(`ISOLATED 自适应≤${autoLevCap}x · ${isMicro ? 'AGG' : 'STD'}`, `ISOLATED Auto≤${autoLevCap}x · ${isMicro ? 'AGG' : 'STD'}`)
     : `ISOLATED ${lev}x · ${isMicro ? 'AGG' : 'STD'}`;
-  document.getElementById('futEquityVal').textContent = fmtUsd(eqUsd);
-  document.getElementById('futAvailFoot').textContent = loc(
+  $('futEquityVal').textContent = fmtUsd(eqUsd);
+  $('futAvailFoot').textContent = loc(
     `初始本金 ${fmtUsd(initCap)} · 可用 ${fmtUsd(cashUsd)} · ${scopeLabel.replace('执行池：', '')}`,
     `Init ${fmtUsd(initCap)} · Avail ${fmtUsd(cashUsd)} · ${scopeLabel.replace('Exec Pool: ', '')}`
   );
 
-  const upEl = document.getElementById('futUpnlVal');
-  upEl.textContent = `${fmtSignedUsd(upnl)} (${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)`;
-  upEl.className = 'kpi-num ' + pnlClass(upnl !== 0 ? upnl : retPct);
+  const upEl = $('futUpnlVal');
+  upEl.textContent = fmtSignedUsd(upnl) + (retPct == null ? '' : ` (${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%)`);
+  upEl.className = 'kpi-num ' + pnlClass(upnl ?? retPct);
   const posBreakdown = posKeys.length > 0
     ? loc(`${posKeys.length} 持仓 (${cryptoPosCnt}加密/${tradfiPosCnt}传统)`, `${posKeys.length} pos (${cryptoPosCnt}C/${tradfiPosCnt}T)`)
     : `0 ${loc('持仓', 'pos')}`;
-  document.getElementById('futPosCountPill').textContent = posBreakdown;
-  document.getElementById('futRealizedFoot').textContent = loc(
+  $('futPosCountPill').textContent = ax ? posBreakdown : '—';
+  $('futRealizedFoot').textContent = !ax ? '—' : loc(
     `已实现盈亏 ${fmtSignedUsd(rpnl)} · 闭环笔数 ${closedCnt}`,
     `Realized ${fmtSignedUsd(rpnl)} · ${closedCnt} closed`
   );
 
-  const attrClosed = Number((attr && attr.closed_trades_count) || 0);
-  const winRateTxt = attrClosed > 0 ? `${Number(attr.win_rate_pct || 0).toFixed(1)}%` : '-';
-  document.getElementById('futFeeNetVal').textContent = `${fmtUsd(feesUsd)} / ${winRateTxt}`;
-  document.getElementById('futLiqCountPill').textContent = makerOn ? loc('Maker 优先', 'Maker-First') : `${lg.liquidations_count || 0} liq`;
-  document.getElementById('futCapGateFoot').textContent = attrClosed > 0
-    ? loc(`盈亏比 ${Number(attr.payoff_ratio || 0).toFixed(2)} · 费率占比 ${Number(attr.fee_drag_pct_of_capital || 0).toFixed(2)}%`, `Payoff ${Number(attr.payoff_ratio || 0).toFixed(2)} · Fee ${Number(attr.fee_drag_pct_of_capital || 0).toFixed(2)}%`)
-    : loc(`回撤熔断 ${Number(cfg.crypto_live_max_dd_stop_pct || 20).toFixed(0)}% · 实盘上限 ${fmtUsd(capUsd)}`, `Max DD Stop ${Number(cfg.crypto_live_max_dd_stop_pct || 20).toFixed(0)}% · Live Cap ${fmtUsd(capUsd)}`);
+  const winRateTxt = paper.winRate == null ? '—' : paper.winRate.toFixed(1) + '%';
+  $('futFeeNetVal').textContent = ax ? fmtUsd(feesUsd) + ' / ' + winRateTxt : '—';
+  $('futLiqCountPill').textContent = !ax ? '—'
+    : cfg.crypto_maker_only_entry === true ? loc('Maker 优先', 'Maker-First') : loc('模拟盘', 'Paper');
+  $('futCapGateFoot').textContent = ax ? paperEvidence(paper) : '—';
+  const statusLine = $('futPaperStatus');
+  if (statusLine) statusLine.textContent = paper.health === 'ok' ? '' : paperClockText(paper);
 
   const ms = (scan && scan.market_stats) || {};
   const btcOpt = (scan && scan.btc_options_iv) || null;
-  document.getElementById('futIvPill').textContent = (btcOpt && btcOpt.atm_iv_pct) ? `BTC IV ${btcOpt.atm_iv_pct}%` : (ep.supports_options_iv ? 'IV -' : 'Perp Only');
+  $('futIvPill').textContent = (btcOpt && btcOpt.atm_iv_pct) ? `BTC IV ${btcOpt.atm_iv_pct}%` : (ep.supports_options_iv ? 'IV -' : loc('仅永续', 'Perp only'));
   if (ms.total_active_contracts) {
     const eqPart = ms.tradfi_equity_perps_count
       ? loc(` + ${ms.tradfi_equity_perps_count} 传统映射`, ` + ${ms.tradfi_equity_perps_count} TradFi`)
       : '';
-    document.getElementById('futUniverseCounts').textContent = loc(
+    $('futUniverseCounts').textContent = loc(
       `${ms.crypto_perps_count || ms.total_active_contracts} 加密永续${eqPart}`,
       `${ms.crypto_perps_count || ms.total_active_contracts} Crypto Perps${eqPart}`
     );
-    document.getElementById('futUniverseSub').textContent = loc(
+    $('futUniverseSub').textContent = loc(
       `总计 ${ms.total_active_contracts} 个活跃合约 · ${ep.perp_api_label || exName}`,
       `${ms.total_active_contracts} active contracts · ${ep.perp_api_label || exName}`
     );
   } else {
-    document.getElementById('futUniverseCounts').textContent = loc('待刷新行情矩阵', 'Refresh Matrix');
-    document.getElementById('futUniverseSub').textContent = ep.perp_api_label || exName;
+    $('futUniverseCounts').textContent = loc('待刷新行情矩阵', 'Refresh Matrix');
+    $('futUniverseSub').textContent = ep.perp_api_label || exName;
   }
 
   // 行情评分矩阵（支持交易所能力差异提示）
-  const scanBox = document.getElementById('cryptoScanBox');
-  const meta = document.getElementById('cryptoScanMeta');
+  const scanBox = $('cryptoScanBox');
+  const meta = $('cryptoScanMeta');
   const renderedPoolKey = `${String(d.venue || _activeVenueId || 'binance').toLowerCase()}:${String((scan && scan.pool_mode) || _curCryptoPool || 'crypto_major').toLowerCase()}`;
   const poolChanged = renderedPoolKey !== _lastRenderedCryptoPoolKey;
   _clearCryptoMatrixLoading();
@@ -3024,9 +3114,9 @@ function renderCryptoOmni(d) {
   }
 
   // Alpha-X 持仓与 MFE/MAE 归因
-  const fPosBox = document.getElementById('futPositionsBox');
-  const attrBox = document.getElementById('alphaAttrBox');
-  document.getElementById('futFillsBadge').textContent = `${useAx ? cyclesRun : (lg.fills || []).length} ${loc(useAx ? '周期' : '成交', useAx ? 'cycles' : 'fills')}`;
+  const fPosBox = $('futPositionsBox');
+  const attrBox = $('alphaAttrBox');
+  $('futFillsBadge').textContent = ax ? loc('模拟轮次 ', 'Cycles ') + (ax.cycles_run ?? '—') : '—';
   if (posKeys.length > 0) {
     let ph = `<div class="table-box"><table><thead><tr>
       <th>${loc('合约 / 体制', 'Contract / Regime')}</th>
@@ -3050,13 +3140,13 @@ function renderCryptoOmni(d) {
       const mfeMae = (typeof p.mfe_r === 'number')
         ? `<div class="muted" style="font-size:10.5px;">MFE ${p.mfe_r.toFixed(2)}R / MAE ${Number(p.mae_r || 0).toFixed(2)}R</div>`
         : '';
-      const symKey = escapeHtml(String(sym).toUpperCase());
+      const symKey = escapeHtml(String(p.symbol || sym).toUpperCase());
       const posAssetBadge = p.asset_class === 'TRADFI_PERP'
         ? `<span class="pill pill-info" style="font-size:10px;padding:0 5px;margin-left:5px;">${loc('传统映射', 'TradFi')}</span>`
         : `<span class="pill pill-mute" style="font-size:10px;padding:0 5px;margin-left:5px;">${loc('加密永续', 'Crypto')}</span>`;
       const posLevTag = p.leverage_mode === 'auto' ? `${escapeHtml(p.leverage)}x Auto` : `${escapeHtml(p.leverage)}x ISO`;
       ph += `<tr>
-        <td><b>${escapeHtml(sym)}</b>${posAssetBadge}${regTag}</td>
+        <td><b>${symKey}</b>${posAssetBadge}${regTag}</td>
         <td class="ctr"><span class="pill ${p.side === 'LONG' ? 'pill-gain' : 'pill-loss'}">${escapeHtml(p.side)} ${posLevTag}</span></td>
         <td class="num" data-rt-cpos-not="${symKey}">${fmtUsd(p.notional_usd)} <span class="muted">(${fmtUsd(p.isolated_margin_usd)})</span></td>
         <td class="num" data-rt-cpos-px="${symKey}">${fmtNum(p.entry_price, 4)} / <b>${fmtNum(p.mark_price, 4)}</b></td>
@@ -3069,26 +3159,31 @@ function renderCryptoOmni(d) {
     pqSetHtml(fPosBox, ph);
     fPosBox.classList.remove('empty');
   } else {
-    pqSetHtml(fPosBox, `<div class="empty">${t('empty_fut_pos')}</div>`);
+    fPosBox.classList.add('empty');
+    fPosBox.textContent = !ax ? paperClockText(paper) : paper.noTarget
+      ? loc(`本轮检查 ${paper.noTarget} 个标的，均未达到开仓门槛`, `None of ${paper.noTarget} symbols qualified for entry`)
+      : loc('当前无模拟持仓', 'No open paper positions');
   }
 
   if (attrBox) {
-    if (attr && (attrClosed > 0 || (attr.tuning_notes && attr.tuning_notes.length > 0))) {
-      attrBox.style.display = 'flex';
-      const noteTxt = (attr.tuning_notes || [])[0] || '';
-      attrBox.innerHTML = `
-        <div>${loc(
-          `Alpha-X 归因：闭环 ${attrClosed} 笔 · 胜率 ${Number(attr.win_rate_pct || 0).toFixed(1)}% · 盈亏比 ${Number(attr.payoff_ratio || 0).toFixed(2)} · 均 MFE ${Number(attr.avg_mfe_r || 0).toFixed(2)}R / 均 MAE ${Number(attr.avg_mae_r || 0).toFixed(2)}R`,
-          `Alpha-X Attribution: ${attrClosed} closed · Win ${Number(attr.win_rate_pct || 0).toFixed(1)}% · Payoff ${Number(attr.payoff_ratio || 0).toFixed(2)} · Avg MFE ${Number(attr.avg_mfe_r || 0).toFixed(2)}R / MAE ${Number(attr.avg_mae_r || 0).toFixed(2)}R`
-        )}</div>
-        <div class="muted">${escapeHtml(localizeBackendText(noteTxt))}</div>`;
-    } else {
-      attrBox.style.display = 'none';
-    }
+    const last = paper.all.at(-1);
+    const note = attr?.tuning_notes?.[0];
+    const side = last?.side === 'LONG' ? loc('平多', 'Close long') : last?.side === 'SHORT' ? loc('平空', 'Close short') : loc('平仓', 'Close');
+    const amount = last?.exit_notional_usd - (last?.partial_exit_notional_usd ?? 0);
+    const detail = last ? [fmtBjTime(last.closed_utc, {shortDate:true}), last.symbol, side, amount > 0 ? fmtUsd(amount) : '—'].join(' · ') : '';
+    const ratio = v => Number.isFinite(v) ? v.toFixed(2) : '—';
+    const metrics = attr && paper.verified.length ? [
+      loc('盈亏比', 'Payoff') + ' ' + ratio(attr.payoff_ratio),
+      loc('手续费占本金', 'Fees / capital') + ' ' + ratio(attr.fee_drag_pct_of_capital) + '%',
+      loc('平均最大浮盈', 'Avg MFE') + ' ' + ratio(attr.avg_mfe_r) + 'R',
+      loc('平均最大浮亏', 'Avg MAE') + ' ' + ratio(attr.avg_mae_r) + 'R',
+    ] : [];
+    attrBox.textContent = [detail, ...metrics, note && localizeBackendText(note)].filter(Boolean).join(' · ');
+    attrBox.style.display = attrBox.textContent ? 'flex' : 'none';
   }
 
   // 杠杆压力测试矩阵（专业机构术语）
-  const levBox = document.getElementById('levAuditBox');
+  const levBox = $('levAuditBox');
   if (audit && Array.isArray(audit.tiers)) {
     let lh = `<div class="table-box lev-audit-wrap"><table class="lev-audit-table"><thead><tr>
       <th>${loc('杠杆倍数', 'Leverage')}</th>
@@ -3136,19 +3231,27 @@ function fmtCompactUsd(val) {
 }
 
 function renderExecCommandBar(sys) {
-  const bar = document.getElementById('execCmdBar');
-  const pill = document.getElementById('execModePill');
-  const desc = document.getElementById('execModeDesc');
-  const btnLive = document.getElementById('btnToggleLiveAuto');
-  const btnView = document.getElementById('btnToggleSimpleView');
-  const wsEl = document.getElementById('wsRealtimePill');
+  const bar = $('execCmdBar');
+  const pill = $('execModePill');
+  const desc = $('execModeDesc');
+  const btnLive = $('btnToggleLiveAuto');
+  const btnView = $('btnToggleSimpleView');
+  const wsEl = $('wsRealtimePill');
   if (!bar || !pill || !desc || !btnLive) return;
 
   const isLive = Boolean(sys.live_auto_trade_enabled) && sys.execution_mode === 'live';
   const isCrypto = sys.active_domain === 'crypto';
   const capUsd = Number(isCrypto ? (sys.futures_live_capital_cap_usd ?? 100) : (sys.live_tradfi_capital_cap_usd ?? 100));
   bar.classList.toggle('mode-live', isLive);
-  if (isLive) {
+  const viewOnly = sys.view_only === true;
+  document.querySelectorAll('[onclick*="/api/resume"]').forEach(el => { el.disabled = viewOnly; });
+  btnLive.disabled = viewOnly && !isLive;
+  if (viewOnly && !isLive) {
+    pill.className = 'pill pill-info';
+    pill.textContent = sys.execution_mode === 'paper' ? loc('模拟盘 · 只读', 'Paper · View only') : loc('行情 · 只读', 'Quotes · View only');
+    desc.textContent = loc('此标签只查看所选渠道，不更改执行设置。', 'This view cannot change execution settings.');
+    btnLive.textContent = loc('仅查看', 'View only');
+  } else if (isLive) {
     pill.className = 'pill pill-loss';
     pill.textContent = loc('实盘自动下单 · 已激活', 'LIVE AUTO-TRADE · ARMED');
     desc.textContent = loc(
@@ -3187,13 +3290,13 @@ function toggleSimpleProView() {
 }
 
 function toggleQuickGuide() {
-  const card = document.getElementById('quickGuideCard');
+  const card = $('quickGuideCard');
   if (!card) return;
   card.style.display = (card.style.display === 'none' || !card.style.display) ? 'block' : 'none';
 }
 
 async function toggleUnlockAllStrategies() {
-  const checked = Boolean(document.getElementById('cfgUnlockAllStrat')?.checked);
+  const checked = Boolean($('cfgUnlockAllStrat')?.checked);
   try {
     const { res, data } = await postJsonApi('/api/settings', { config: { live_unlock_all_strategies: checked } });
     if (!res.ok || !data.ok) throw new Error(data.error || loc('保存失败', 'Save failed'));
@@ -3214,6 +3317,7 @@ async function toggleUnlockAllStrategies() {
 async function onToggleLiveAutoClick() {
   const sys = (_lastData && _lastData.system) || {};
   const isLive = Boolean(sys.live_auto_trade_enabled) && sys.execution_mode === 'live';
+  if ((sys.view_only && !isLive) || (_tabPinnedVenue && _tabPinnedVenue !== sys.venue)) return;
   if (isLive) {
     try {
       const { res, data } = await postJsonApi('/api/execution-mode', { mode: 'paper' });
@@ -3231,7 +3335,7 @@ const _EYE_OPEN_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor
 const _EYE_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
 
 function toggleSecretVisibility(inputId, btn) {
-  const inp = document.getElementById(inputId);
+  const inp = $(inputId);
   if (!inp) return;
   const show = inp.type === 'password';
   inp.type = show ? 'text' : 'password';
@@ -3239,7 +3343,7 @@ function toggleSecretVisibility(inputId, btn) {
 }
 
 function toggleQaMask(inputId, btn) {
-  const inp = document.getElementById(inputId);
+  const inp = $(inputId);
   if (!inp) return;
   const masked = inp.classList.toggle('qa-masked');
   if (btn) btn.innerHTML = masked ? _EYE_OFF_SVG : _EYE_OPEN_SVG;
@@ -3250,10 +3354,10 @@ function openKillConfirmModal() {
     || (_lastData && _lastData.system && _lastData.system.security_vault)
     || {};
   const enrolled = Boolean(sv.enrolled);
-  const warnEl = document.getElementById('kcModalWarn');
-  const b3El = document.getElementById('kcBullet3');
-  const b4El = document.getElementById('kcBullet4');
-  const btnEl = document.getElementById('btnConfirmKillNow');
+  const warnEl = $('kcModalWarn');
+  const b3El = $('kcBullet3');
+  const b4El = $('kcBullet4');
+  const btnEl = $('btnConfirmKillNow');
 
   if (warnEl) {
     const k = enrolled ? 'kc_modal_warn' : 'kc_modal_warn_plain';
@@ -3273,15 +3377,15 @@ function openKillConfirmModal() {
     btnEl.setAttribute('data-i18n', kb);
     btnEl.textContent = t(kb);
   }
-  document.getElementById('killConfirmModalBackdrop')?.classList.add('open');
+  $('killConfirmModalBackdrop')?.classList.add('open');
 }
 
 function closeKillConfirmModal() {
-  document.getElementById('killConfirmModalBackdrop')?.classList.remove('open');
+  $('killConfirmModalBackdrop')?.classList.remove('open');
 }
 
 async function confirmExecuteKill() {
-  const btn = document.getElementById('btnConfirmKillNow');
+  const btn = $('btnConfirmKillNow');
   if (btn) btn.disabled = true;
   try {
     await toggleKill('/api/kill');
@@ -3293,8 +3397,8 @@ async function confirmExecuteKill() {
 }
 
 function renderVaultBadge(sys) {
-  const btn = document.getElementById('btnVaultBadge');
-  const pill = document.getElementById('vaultBadgePill');
+  const btn = $('btnVaultBadge');
+  const pill = $('vaultBadgePill');
   if (!pill) return;
   const sv = (sys && sys.security_vault) || {};
   let i18nKey = 'vault_badge_unset';
@@ -3338,22 +3442,22 @@ function ensureDefaultVaultQuestions() {
     '你最信任的硬體冷錢包或安全密語標識？',
     'Trusted hardware wallet or cold-storage passphrase tag?',
   ]);
-  const q1El = document.getElementById('vaultQaQ1');
-  const q2El = document.getElementById('vaultQaQ2');
+  const q1El = $('vaultQaQ1');
+  const q2El = $('vaultQaQ2');
   if (q1El && knownQ1.has(q1El.value.trim())) q1El.value = def1;
   if (q2El && knownQ2.has(q2El.value.trim())) q2El.value = def2;
 }
 
 function switchVaultFactorTab(scope, factor) {
   _vaultFactorState[scope] = factor;
-  const tabsEl = document.getElementById(scope + 'FactorTabs');
+  const tabsEl = $(scope + 'FactorTabs');
   if (tabsEl) {
     tabsEl.querySelectorAll('button[data-factor]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.factor === factor);
     });
   }
   ['password', 'questions', 'recovery_key'].forEach(f => {
-    const pane = document.getElementById(scope + 'Pane-' + f);
+    const pane = $(scope + 'Pane-' + f);
     if (pane) pane.style.display = f === factor ? 'block' : 'none';
   });
 }
@@ -3362,14 +3466,14 @@ function loadPqkeyFileInto(targetId, inputEl) {
   const file = inputEl && inputEl.files && inputEl.files[0];
   if (!file) return;
   file.text().then(txt => {
-    const el = document.getElementById(targetId);
+    const el = $(targetId);
     if (el) el.value = txt.trim();
   }).catch(() => {});
   inputEl.value = '';
 }
 
 function copyVaultText(elId) {
-  const el = document.getElementById(elId);
+  const el = $(elId);
   const txt = el ? el.textContent.trim() : '';
   if (!txt || txt === '-') return;
   if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -3390,8 +3494,8 @@ function _fmtCountdownSeconds(sec) {
 
 function _populateQaLabels(prefix, sv) {
   const qs = Array.isArray(sv && sv.security_questions) ? sv.security_questions : [];
-  const q1 = document.getElementById(prefix + 'Q1Lbl');
-  const q2 = document.getElementById(prefix + 'Q2Lbl');
+  const q1 = $(prefix + 'Q1Lbl');
+  const q2 = $(prefix + 'Q2Lbl');
   if (q1) q1.textContent = qs[0] ? (`1. ${qs[0]}`) : loc('1. 安全问题 1', '1. Security Question 1');
   if (q2) q2.textContent = qs[1] ? (`2. ${qs[1]}`) : loc('2. 安全问题 2', '2. Security Question 2');
 }
@@ -3401,12 +3505,12 @@ function renderSecurityVaultPane(payload) {
     || (_lastData && _lastData.system && _lastData.system.security_vault)
     || {};
   const enrolled = Boolean(sv.enrolled);
-  const wizard = document.getElementById('vaultEnrollWizard');
-  const activePanel = document.getElementById('vaultActivePanel');
+  const wizard = $('vaultEnrollWizard');
+  const activePanel = $('vaultActivePanel');
   if (wizard) wizard.style.display = enrolled ? 'none' : 'block';
   if (activePanel) activePanel.style.display = enrolled ? 'block' : 'none';
 
-  const statusPill = document.getElementById('vaultPaneStatusPill');
+  const statusPill = $('vaultPaneStatusPill');
   if (statusPill) {
     let key = 'vault_badge_unset';
     let cls = 'pill-mute';
@@ -3431,9 +3535,9 @@ function renderSecurityVaultPane(payload) {
   const isPersistPerm = isPermUnseal && Boolean(sv.persist_permanent) && !Boolean(sv.memory_only);
   const isMemoryOnly = isPermUnseal && Boolean(sv.memory_only);
   const remainSec = (sv.sealed === false && !isPermUnseal && sv.unsealed_until) ? Math.max(0, sv.unsealed_until - nowSec) : 0;
-  const heroEl = document.getElementById('vaultHeroBanner');
-  const titleEl = document.getElementById('vaultActiveTitle');
-  const metaEl = document.getElementById('vaultActiveMeta');
+  const heroEl = $('vaultHeroBanner');
+  const titleEl = $('vaultActiveTitle');
+  const metaEl = $('vaultActiveMeta');
   if (heroEl) {
     heroEl.className = 'vault-hero ' + (sv.emergency_locked ? 'state-locked' : (sv.sealed !== false ? 'state-sealed' : 'state-unsealed'));
   }
@@ -3465,7 +3569,7 @@ function renderSecurityVaultPane(payload) {
     }
   }
 
-  const maskedEl = document.getElementById('vaultMaskedKeysList');
+  const maskedEl = $('vaultMaskedKeysList');
   if (maskedEl) {
     const mk = sv.masked_keys || {};
     const keys = Object.keys(mk);
@@ -3476,17 +3580,17 @@ function renderSecurityVaultPane(payload) {
     }
   }
 
-  const unsealBox = document.getElementById('vaultUnsealBox');
+  const unsealBox = $('vaultUnsealBox');
   if (unsealBox) {
     unsealBox.style.display = sv.sealed !== false ? 'block' : 'none';
     _populateQaLabels('vaultUnseal', sv);
   }
-  const permBtn = document.getElementById('btnVaultMakePerm');
+  const permBtn = $('btnVaultMakePerm');
   if (permBtn) {
     permBtn.style.display = (sv.sealed === false && !sv.emergency_locked && !isPersistPerm) ? '' : 'none';
     permBtn.textContent = loc('切换为永久不回锁', 'Switch to Permanent');
   }
-  const sealBtn = document.getElementById('btnSealVault');
+  const sealBtn = $('btnSealVault');
   if (sealBtn) sealBtn.disabled = sv.sealed !== false && !sv.emergency_locked;
 }
 
@@ -3530,7 +3634,7 @@ function _fmtAuditTimeShort(isoStr) {
 }
 
 function renderSecurityAuditResult(data) {
-  const box = document.getElementById('securityAuditResultBox');
+  const box = $('securityAuditResultBox');
   if (!box || !data) return;
   const hp = data.host_posture || {};
   const ac = data.audit_chain || {};
@@ -3640,15 +3744,15 @@ async function initVaultEnrollment() {
     });
     if (!res.ok || !data.ok) throw new Error(data.error || loc('生成二维码失败', 'Failed to generate QR'));
     _pendingVaultEnroll = data;
-    const stage = document.getElementById('vaultEnrollQrStage');
+    const stage = $('vaultEnrollQrStage');
     if (stage) stage.style.display = 'flex';
-    const qrBox = document.getElementById('vaultEnrollQrBox');
+    const qrBox = $('vaultEnrollQrBox');
     if (qrBox) qrBox.innerHTML = data.qr_svg || '';
-    const b32El = document.getElementById('vaultEnrollTotpSecret');
+    const b32El = $('vaultEnrollTotpSecret');
     if (b32El) b32El.textContent = data.totp_secret || '-';
-    const rkEl = document.getElementById('vaultEnrollRecoveryKey');
+    const rkEl = $('vaultEnrollRecoveryKey');
     if (rkEl) rkEl.textContent = data.recovery_key || '-';
-    const ackEl = document.getElementById('vaultAckSavedKey');
+    const ackEl = $('vaultAckSavedKey');
     if (ackEl) ackEl.checked = false;
     setFeedback('vaultEnrollFeedback', true, loc('离线二维码与 .pqkey 密钥已就绪，请完成扫码与下载后再输入 6 位动态码激活。', 'Offline QR & .pqkey generated. Scan QR, download .pqkey, then verify 6-digit TOTP.'));
   } catch (err) {
@@ -3674,14 +3778,14 @@ function downloadPqkeyFile() {
 }
 
 async function confirmVaultEnrollment() {
-  const pwd = String(document.getElementById('vaultEnrollPwd')?.value || '');
-  const pwd2 = String(document.getElementById('vaultEnrollPwd2')?.value || '');
-  const q1 = String(document.getElementById('vaultQaQ1')?.value || '').trim();
-  const a1 = String(document.getElementById('vaultQaAns1')?.value || '').trim();
-  const q2 = String(document.getElementById('vaultQaQ2')?.value || '').trim();
-  const a2 = String(document.getElementById('vaultQaAns2')?.value || '').trim();
-  const totp = String(document.getElementById('vaultEnrollTotp')?.value || '').trim();
-  const ackSaved = Boolean(document.getElementById('vaultAckSavedKey')?.checked);
+  const pwd = String($('vaultEnrollPwd')?.value || '');
+  const pwd2 = String($('vaultEnrollPwd2')?.value || '');
+  const q1 = String($('vaultQaQ1')?.value || '').trim();
+  const a1 = String($('vaultQaAns1')?.value || '').trim();
+  const q2 = String($('vaultQaQ2')?.value || '').trim();
+  const a2 = String($('vaultQaAns2')?.value || '').trim();
+  const totp = String($('vaultEnrollTotp')?.value || '').trim();
+  const ackSaved = Boolean($('vaultAckSavedKey')?.checked);
 
   if (pwd !== pwd2) {
     setFeedback('vaultEnrollFeedback', false, loc('两次输入的主交易密码不一致。', 'Master passwords do not match.'));
@@ -3718,7 +3822,7 @@ async function confirmVaultEnrollment() {
     if (!res.ok || !data.ok) throw new Error(data.error || loc('激活失败', 'Enrollment failed'));
     _pendingVaultEnroll = null;
     ['vaultEnrollPwd', 'vaultEnrollPwd2', 'vaultQaAns1', 'vaultQaAns2', 'vaultEnrollTotp'].forEach(id => {
-      const el = document.getElementById(id);
+      const el = $(id);
       if (el) el.value = '';
     });
     setFeedback('vaultEnrollFeedback', true, loc('零信任实盘安全金库激活成功！', 'Zero-trust vault activated!'));
@@ -3746,21 +3850,21 @@ function _buildFactorPayload(prefix) {
   const payload = { auth_method: factor };
   if (factor === 'password') {
     const pwdMap = { vaultUnseal: 'vaultUnsealPwd', liveModal: 'liveModalPwdInput', killResume: 'killResumePwdInput' };
-    payload.master_password = String(document.getElementById(pwdMap[prefix])?.value || '');
+    payload.master_password = String($(pwdMap[prefix])?.value || '');
   } else if (factor === 'questions') {
     payload.security_answers = [
-      String(document.getElementById(prefix + 'Qa1')?.value || ''),
-      String(document.getElementById(prefix + 'Qa2')?.value || ''),
+      String($(prefix + 'Qa1')?.value || ''),
+      String($(prefix + 'Qa2')?.value || ''),
     ];
   } else if (factor === 'recovery_key') {
     const rkMap = { vaultUnseal: 'vaultUnsealPqkey', liveModal: 'liveModalPqkeyInput', killResume: 'killResumePqkeyInput' };
-    payload.recovery_key = String(document.getElementById(rkMap[prefix])?.value || '').trim();
+    payload.recovery_key = String($(rkMap[prefix])?.value || '').trim();
   }
   return payload;
 }
 
 function initVaultTtlSelect() {
-  const host = document.getElementById('pqVaultUnsealTtl');
+  const host = $('pqVaultUnsealTtl');
   if (!host || host.classList.contains('open')) return;
   if (_pqSelectState['pqVaultUnsealTtl'] && host.dataset.lang === _curLang && host.querySelector('.pq-sel-trigger')) return;
   const curVal = pqSelectGetValue('pqVaultUnsealTtl', '86400') || '86400';
@@ -3832,7 +3936,7 @@ async function switchVaultToPermanent() {
 }
 
 async function unsealSecurityVault() {
-  const totp = String(document.getElementById('vaultUnsealTotp')?.value || '').trim();
+  const totp = String($('vaultUnsealTotp')?.value || '').trim();
   const rawTtl = pqSelectGetValue('pqVaultUnsealTtl', '86400');
   const isPermanent = rawTtl === 'permanent' || rawTtl === '0';
   const isMemoryOnly = rawTtl === 'memory';
@@ -3853,7 +3957,7 @@ async function unsealSecurityVault() {
       throw new Error(data.error || loc('解封失败', 'Unseal failed'));
     }
     ['vaultUnsealTotp', 'vaultUnsealPwd', 'vaultUnsealQa1', 'vaultUnsealQa2', 'vaultUnsealPqkey'].forEach(id => {
-      const el = document.getElementById(id);
+      const el = $(id);
       if (el) el.value = '';
     });
     const okMsg = isPermanent
@@ -3870,7 +3974,7 @@ async function unsealSecurityVault() {
 }
 
 async function runSecurityPostureVerify() {
-  const box = document.getElementById('securityAuditResultBox');
+  const box = $('securityAuditResultBox');
   if (box) box.innerHTML = `<div class="empty">${loc('正在执行宿主安全哨兵体检与防篡改 SHA-256 哈希链校验…', 'Running host security sentinel & SHA-256 audit verification...')}</div>`;
   try {
     const { res, data } = await postJsonApi('/api/security/audit-verify', { check_network_clock: false });
@@ -3884,8 +3988,8 @@ async function runSecurityPostureVerify() {
 }
 
 function _ensureFactoryWipeAuthFields() {
-  if (document.getElementById('vaultWipeAuthBox')) return;
-  const phEl = document.getElementById('vaultWipePhrase');
+  if ($('vaultWipeAuthBox')) return;
+  const phEl = $('vaultWipePhrase');
   const rowEl = phEl && phEl.parentElement;
   const stackEl = rowEl && rowEl.parentElement;
   if (!stackEl || typeof stackEl.insertBefore !== 'function' || typeof document.createElement !== 'function') return;
@@ -3899,14 +4003,14 @@ function _ensureFactoryWipeAuthFields() {
 }
 
 async function factoryWipeVault() {
-  const phrase = String(document.getElementById('vaultWipePhrase')?.value || '').trim();
+  const phrase = String($('vaultWipePhrase')?.value || '').trim();
   const sv = (_lastSecurityStatus && _lastSecurityStatus.vault) || (_lastData && _lastData.system && _lastData.system.security_vault) || {};
   if (sv.enrolled) _ensureFactoryWipeAuthFields();
-  let recoveryKey = String(document.getElementById('vaultWipeRecoveryKey')?.value || '').trim();
-  const masterPassword = String(document.getElementById('vaultWipeMasterPwd')?.value || '');
-  const totpCode = String(document.getElementById('vaultWipeTotp')?.value || '').trim();
+  let recoveryKey = String($('vaultWipeRecoveryKey')?.value || '').trim();
+  const masterPassword = String($('vaultWipeMasterPwd')?.value || '');
+  const totpCode = String($('vaultWipeTotp')?.value || '').trim();
   if (sv.enrolled && !recoveryKey && !(masterPassword && totpCode)) {
-    if (!document.getElementById('vaultWipeRecoveryKey') && typeof window !== 'undefined' && typeof window.prompt === 'function') {
+    if (!$('vaultWipeRecoveryKey') && typeof window !== 'undefined' && typeof window.prompt === 'function') {
       recoveryKey = String(window.prompt(loc('请输入离线恢复密钥 (PQSK-...) 以授权销毁已注册的安全金库：', 'Enter your offline Recovery Key (PQSK-...) to authorize factory wipe:')) || '').trim();
     }
     if (!recoveryKey && !(masterPassword && totpCode)) {
@@ -3924,7 +4028,7 @@ async function factoryWipeVault() {
     if (!res.ok || !data.ok) throw new Error(data.error || loc('销毁重置失败', 'Factory wipe failed'));
     _pendingVaultEnroll = null;
     ['vaultWipePhrase', 'vaultWipeRecoveryKey', 'vaultWipeMasterPwd', 'vaultWipeTotp'].forEach(id => {
-      const el = document.getElementById(id);
+      const el = $(id);
       if (el) el.value = '';
     });
     setFeedback('vaultWipeFeedback', true, loc('金库密文已通过身份核验并安全销毁，系统已切回模拟盘。', 'Vault verified, wiped & reverted to Paper mode.'));
@@ -3936,7 +4040,7 @@ async function factoryWipeVault() {
 }
 
 function _renderKillResumeAttemptsBar(sv) {
-  const bar = document.getElementById('killResumeAttemptsBar');
+  const bar = $('killResumeAttemptsBar');
   if (!bar) return;
   const maxAtt = Number((sv && sv.emergency_max_attempts) || 5);
   const used = Number((sv && sv.emergency_failed_attempts) || 0);
@@ -3961,19 +4065,19 @@ function openKillResumeModal() {
   _renderKillResumeAttemptsBar(sv);
   switchVaultFactorTab('killResume', 'password');
   ['killResumeTotpInput', 'killResumePwdInput', 'killResumeQa1', 'killResumeQa2', 'killResumePqkeyInput'].forEach(id => {
-    const el = document.getElementById(id);
+    const el = $(id);
     if (el) el.value = '';
   });
   setFeedback('killResumeFeedback', true, '');
-  document.getElementById('killResumeModalBackdrop')?.classList.add('open');
+  $('killResumeModalBackdrop')?.classList.add('open');
 }
 
 function closeKillResumeModal() {
-  document.getElementById('killResumeModalBackdrop')?.classList.remove('open');
+  $('killResumeModalBackdrop')?.classList.remove('open');
 }
 
 async function confirmKillResume() {
-  const totp = String(document.getElementById('killResumeTotpInput')?.value || '').trim();
+  const totp = String($('killResumeTotpInput')?.value || '').trim();
   const factorBody = _buildFactorPayload('killResume');
   try {
     const { res, data } = await postJsonApi('/api/resume', Object.assign({ totp_code: totp }, factorBody));
@@ -3996,6 +4100,7 @@ async function confirmKillResume() {
 }
 
 let _liveArmScope = 'default';
+let _liveArmExpected = null;
 let _liveManualReadDone = false;
 let _manualsCache = null;
 let _schwabOauthSessionId = '';
@@ -4077,10 +4182,10 @@ function _renderSafeMarkdown(mdText, opts = {}) {
 
 function switchManualsSubTab(tab) {
   document.querySelectorAll('#manualsSubTabs button').forEach(b => b.classList.toggle('active', b.dataset.mtab === tab));
-  const tutPane = document.getElementById('manualsTutorialPane');
-  const quantPane = document.getElementById('manualsQuantGuidePane');
-  const cliPane = document.getElementById('manualsCliPane');
-  const livePane = document.getElementById('manualsLivePane');
+  const tutPane = $('manualsTutorialPane');
+  const quantPane = $('manualsQuantGuidePane');
+  const cliPane = $('manualsCliPane');
+  const livePane = $('manualsLivePane');
   if (tutPane) tutPane.style.display = tab === 'tutorial' ? 'block' : 'none';
   if (quantPane) quantPane.style.display = tab === 'quant_guide' ? 'block' : 'none';
   if (cliPane) cliPane.style.display = tab === 'cli' ? 'block' : 'none';
@@ -4123,7 +4228,7 @@ async function loadProjectManuals(force = false) {
     renderProjectManuals(data);
     return data;
   } catch (err) {
-    const box = document.getElementById('manualsCmdListBox');
+    const box = $('manualsCmdListBox');
     if (box) box.innerHTML = `<div class="empty">${loc('读取手册失败：', 'Failed to load manuals: ')}${escapeHtml(String(err.message || err))}</div>`;
     return null;
   }
@@ -4137,7 +4242,7 @@ function renderProjectManuals(data) {
     if (isEn) return enText || zhText || '';
     return isTw ? toZhTW(zhText || '') : (zhText || '');
   };
-  const cmdBox = document.getElementById('manualsCmdListBox');
+  const cmdBox = $('manualsCmdListBox');
   if (cmdBox && Array.isArray(data.cli_commands)) {
     const cliReady = Boolean(data.cli_installed);
     const repoRoot = String(data.repo_root || '');
@@ -4174,22 +4279,22 @@ function renderProjectManuals(data) {
     cmdBox.className = '';
     cmdBox.innerHTML = html;
   }
-  const tutBox = document.getElementById('manualsTutorialDocBox');
+  const tutBox = $('manualsTutorialDocBox');
   const tutMd = pickDoc(data.tutorial_md, data.tutorial_md_en);
   if (tutBox && tutMd) {
     tutBox.innerHTML = _renderSafeMarkdown(tutMd, { skipFirstH1: true });
   }
-  const quantBox = document.getElementById('manualsQuantGuideDocBox');
+  const quantBox = $('manualsQuantGuideDocBox');
   const quantMd = pickDoc(data.quant_guide_md, data.quant_guide_md);
   if (quantBox && quantMd) {
     quantBox.innerHTML = _renderSafeMarkdown(quantMd, { skipFirstH1: true });
   }
-  const liveBox = document.getElementById('manualsLiveDocBox');
+  const liveBox = $('manualsLiveDocBox');
   const liveMd = pickDoc(data.live_manual_md, data.live_manual_md_en);
   if (liveBox && liveMd) {
     liveBox.innerHTML = _renderSafeMarkdown(liveMd, { skipFirstH1: true });
   }
-  const ackBadge = document.getElementById('manualsLiveAckBadge');
+  const ackBadge = $('manualsLiveAckBadge');
   if (ackBadge) {
     const ackAt = String(data.live_manual_acknowledged_at || '').trim();
     ackBadge.className = 'pill ' + (ackAt ? 'pill-gain' : 'pill-warn');
@@ -4198,17 +4303,17 @@ function renderProjectManuals(data) {
 }
 
 async function startSchwabWebOauth() {
-  const btn = document.getElementById('btnSchwabStartOauth');
+  const btn = $('btnSchwabStartOauth');
   if (btn) btn.disabled = true;
   setFeedback('schwabOauthFeedback', true, loc('正在生成嘉信 OAuth2 登录链接…', 'Generating Schwab OAuth2 URL...'));
   try {
-    const cid = document.getElementById('sec_schwab_client_id')?.value?.trim() || '';
-    const csec = document.getElementById('sec_schwab_client_secret')?.value?.trim() || '';
+    const cid = $('sec_schwab_client_id')?.value?.trim() || '';
+    const csec = $('sec_schwab_client_secret')?.value?.trim() || '';
     const payload = (cid && csec) ? { client_id: cid, client_secret: csec } : {};
     const { res, data } = await postJsonApi('/api/schwab/oauth/start', payload);
     if (!res.ok || !data.ok) throw new Error(data.error || ('HTTP ' + res.status));
     _schwabOauthSessionId = String(data.session_id || '');
-    const linkEl = document.getElementById('schwabAuthUrlLink');
+    const linkEl = $('schwabAuthUrlLink');
     if (linkEl && data.authorization_url) {
       linkEl.href = data.authorization_url;
       linkEl.style.display = 'inline-block';
@@ -4225,7 +4330,7 @@ async function startSchwabWebOauth() {
 }
 
 async function completeSchwabWebOauth() {
-  const cbInp = document.getElementById('schwabCallbackUrlInput');
+  const cbInp = $('schwabCallbackUrlInput');
   const cbUrl = String(cbInp?.value || '').trim();
   if (!_schwabOauthSessionId) {
     setFeedback('schwabOauthFeedback', false, loc('请先点击第 1 步「生成并打开嘉信登录页」。', 'Please click Step 1 to generate the Schwab login URL first.'));
@@ -4235,7 +4340,7 @@ async function completeSchwabWebOauth() {
     setFeedback('schwabOauthFeedback', false, loc('请先粘贴浏览器回跳后的完整回调网址。', 'Please paste the full callback URL first.'));
     return;
   }
-  const btn = document.getElementById('btnSchwabCompleteOauth');
+  const btn = $('btnSchwabCompleteOauth');
   if (btn) btn.disabled = true;
   setFeedback('schwabOauthFeedback', true, loc('正在交换 OAuth 令牌并执行 SPY 只读连通校验…', 'Exchanging OAuth token & verifying SPY connectivity...'));
   try {
@@ -4258,9 +4363,9 @@ async function completeSchwabWebOauth() {
 }
 
 async function openLiveManualModal(fromArmModal = false) {
-  const modalBody = document.getElementById('liveManualModalBody');
-  const ackBtn = document.getElementById('btnAckLiveManual');
-  const hintEl = document.getElementById('liveManualScrollHint');
+  const modalBody = $('liveManualModalBody');
+  const ackBtn = $('btnAckLiveManual');
+  const hintEl = $('liveManualScrollHint');
   if (modalBody) modalBody.innerHTML = loc('正在加载《实盘交易手册》…', 'Loading Live Trading Manual...');
   if (ackBtn) {
     ackBtn.disabled = !_liveManualReadDone;
@@ -4272,7 +4377,7 @@ async function openLiveManualModal(fromArmModal = false) {
       ? loc('已完成滚动阅读，可点击下方按钮确认。', 'Scroll check passed. You may confirm below.')
       : loc('请向下滚动阅读至手册底部以解锁「确认已完整阅读」按钮。', 'Please scroll to the bottom of the manual to enable confirmation.');
   }
-  document.getElementById('liveManualBackdrop')?.classList.add('open');
+  $('liveManualBackdrop')?.classList.add('open');
   const docs = await loadProjectManuals();
   const liveMd = docs
     ? (isNonZhLang() ? (docs.live_manual_md_en || docs.live_manual_md) : (_curLang === 'zh-TW' ? toZhTW(docs.live_manual_md || '') : docs.live_manual_md))
@@ -4288,8 +4393,8 @@ function onLiveManualScroll(el) {
   if (!el) return;
   const reachedBottom = (el.scrollTop + el.clientHeight) >= (el.scrollHeight - 28);
   if (reachedBottom) {
-    const ackBtn = document.getElementById('btnAckLiveManual');
-    const hintEl = document.getElementById('liveManualScrollHint');
+    const ackBtn = $('btnAckLiveManual');
+    const hintEl = $('liveManualScrollHint');
     if (ackBtn) ackBtn.disabled = false;
     if (hintEl) {
       hintEl.style.color = 'var(--gain)';
@@ -4299,13 +4404,13 @@ function onLiveManualScroll(el) {
 }
 
 function closeLiveManualModal() {
-  document.getElementById('liveManualBackdrop')?.classList.remove('open');
+  $('liveManualBackdrop')?.classList.remove('open');
 }
 
 function confirmLiveManualRead() {
   _liveManualReadDone = true;
-  const cb = document.getElementById('liveModalManualRead');
-  const pill = document.getElementById('liveModalManualPill');
+  const cb = $('liveModalManualRead');
+  const pill = $('liveModalManualPill');
   if (cb) {
     cb.disabled = false;
     cb.checked = true;
@@ -4341,7 +4446,7 @@ function switchLiveArmPredProvider(prov) {
 
 function _renderLiveArmPredSection() {
   const isBn = _liveArmPredProvider === 'binance_prediction';
-  const trackSwitch = document.getElementById('liveModalPredTrackSwitch');
+  const trackSwitch = $('liveModalPredTrackSwitch');
   if (trackSwitch) {
     trackSwitch.style.display = 'flex';
     trackSwitch.innerHTML = `<button type="button" class="${!isBn ? 'active' : ''}" onclick="switchLiveArmPredProvider('polymarket')">Polymarket CLOB (Polygon)</button>`
@@ -4358,12 +4463,12 @@ function _renderLiveArmPredSection() {
   const passedN = Number(lg.passed_count || 0);
   const totalN = Number(lg.total_checks || 5);
   const vName = isBn ? 'BINANCE WEB3 PREDICTION (SAPI)' : 'POLYMARKET CLOB (EIP-712)';
-  const rowEl = document.getElementById('liveModalCredRow');
+  const rowEl = $('liveModalCredRow');
   if (rowEl) {
     rowEl.innerHTML = `<span>${loc('目标轨道', 'Track')} <b>${vName}</b></span>`
       + `<span class="pill ${lg.live_unlocked ? 'pill-gain' : 'pill-info'}">${loc(`参考就绪度 ${passedN}/${totalN}`, `Readiness ${passedN}/${totalN}`)}</span>`;
   }
-  const predGateRow = document.getElementById('liveModalPredGateRow');
+  const predGateRow = $('liveModalPredGateRow');
   if (predGateRow) {
     const checks = Array.isArray(lg.checks) ? lg.checks : [];
     predGateRow.style.display = 'block';
@@ -4397,7 +4502,7 @@ function _renderLiveArmPredSection() {
         }).join('')
       : `<div class="muted">${loc('正在同步就绪度参考…', 'Loading readiness metrics...')}</div>`;
   }
-  const capLbl = document.getElementById('liveModalCapLabel');
+  const capLbl = $('liveModalCapLabel');
   if (capLbl) {
     capLbl.textContent = isBn
       ? loc('单笔实盘下注上限 (USDT，可自由设定)', 'Max Stake Per Order (USDT, customizable)')
@@ -4409,6 +4514,11 @@ function openLiveArmModal(scope = 'default') {
   _liveArmScope = scope === 'prediction' ? 'prediction' : 'default';
   const isPred = _liveArmScope === 'prediction';
   const sys = (_lastData && _lastData.system) || {};
+  _liveArmExpected = isPred ? null : Object.fromEntries([
+    'venue', 'execution_mode', 'strategy_mode', 'crypto_strategy_mode', 'live_auto_trade_enabled',
+    'live_unlock_all_strategies', 'live_tradfi_capital_cap_usd', 'futures_live_capital_cap_usd',
+  ].map(key => [key, sys[key]]));
+  if (_liveArmExpected) _liveArmExpected.updated_at = sys.config_updated_at;
   const sv = sys.security_vault || {};
   const enrolled = Boolean(sv.enrolled);
   const sealed = sv.sealed !== false;
@@ -4416,7 +4526,7 @@ function openLiveArmModal(scope = 'default') {
   const capVal = Number(isCrypto ? (sys.futures_live_capital_cap_usd ?? 100) : (sys.live_tradfi_capital_cap_usd ?? 100));
   const credOk = Boolean(sys.live_credentials_ready);
   const vName = String(sys.venue || 'schwab').toUpperCase();
-  const trackSwitch = document.getElementById('liveModalPredTrackSwitch');
+  const trackSwitch = $('liveModalPredTrackSwitch');
   if (isPred) {
     const savedProv = String((_predictionCache && _predictionCache.config && _predictionCache.config.prediction_live_provider) || 'polymarket').toLowerCase();
     _liveArmPredProvider = (savedProv === 'binance_prediction') ? 'binance_prediction' : 'polymarket';
@@ -4430,25 +4540,25 @@ function openLiveArmModal(scope = 'default') {
     if (trackSwitch) trackSwitch.style.display = 'none';
     const titleEl = document.querySelector('#liveArmBackdrop h3');
     if (titleEl) titleEl.textContent = loc('解锁实盘自动下单', 'Enable Live Auto-Trading');
-    const rowEl = document.getElementById('liveModalCredRow');
+    const rowEl = $('liveModalCredRow');
     if (rowEl) {
       rowEl.innerHTML = `<span>${loc('交易渠道', 'Venue')} <b>${escapeHtml(vName)}</b></span>`
         + (credOk
           ? `<span class="pill pill-gain">${loc('API 凭据已就绪', 'Credentials Ready')}</span>`
           : `<span class="pill pill-loss">${loc('未配置 API 凭据', 'Missing Credentials')}</span>`);
     }
-    const predGateRow = document.getElementById('liveModalPredGateRow');
+    const predGateRow = $('liveModalPredGateRow');
     if (predGateRow) predGateRow.style.display = 'none';
-    const capLbl = document.getElementById('liveModalCapLabel');
+    const capLbl = $('liveModalCapLabel');
     if (capLbl) capLbl.textContent = loc('当前渠道实盘资金上限 (USD / USDT，可自由设定)', 'Live Capital Limit (USD / USDT, customizable)');
   }
-  const capRow = document.getElementById('liveModalCapRow');
+  const capRow = $('liveModalCapRow');
   if (capRow) capRow.style.display = 'block';
-  const ulkWrap = document.getElementById('liveModalUnlockAll')?.closest('label');
+  const ulkWrap = $('liveModalUnlockAll')?.closest('label');
   if (ulkWrap) ulkWrap.style.display = isPred ? 'none' : 'flex';
 
-  const manualCb = document.getElementById('liveModalManualRead');
-  const manualPill = document.getElementById('liveModalManualPill');
+  const manualCb = $('liveModalManualRead');
+  const manualPill = $('liveModalManualPill');
   if (manualCb) {
     manualCb.disabled = !_liveManualReadDone;
     manualCb.checked = _liveManualReadDone;
@@ -4458,11 +4568,11 @@ function openLiveArmModal(scope = 'default') {
     manualPill.textContent = _liveManualReadDone ? loc('已阅读', 'Read') : loc('待阅读', 'Required');
   }
 
-  const unenrolledBanner = document.getElementById('liveModalVaultUnenrolledBanner');
+  const unenrolledBanner = $('liveModalVaultUnenrolledBanner');
   if (unenrolledBanner) unenrolledBanner.style.display = enrolled ? 'none' : 'block';
-  const mfaWrap = document.getElementById('liveModalMfaWrap');
+  const mfaWrap = $('liveModalMfaWrap');
   if (mfaWrap) mfaWrap.style.display = enrolled ? 'block' : 'none';
-  const unsealWrap = document.getElementById('liveModalUnsealFactorsWrap');
+  const unsealWrap = $('liveModalUnsealFactorsWrap');
   if (unsealWrap) {
     unsealWrap.style.display = (enrolled && sealed) ? 'block' : 'none';
     if (enrolled && sealed) {
@@ -4471,40 +4581,41 @@ function openLiveArmModal(scope = 'default') {
     }
   }
   ['liveModalTotpInput', 'liveModalPwdInput', 'liveModalQa1', 'liveModalQa2', 'liveModalPqkeyInput'].forEach(id => {
-    const el = document.getElementById(id);
+    const el = $(id);
     if (el) el.value = '';
   });
-  const capInp = document.getElementById('liveModalCapInput');
+  const capInp = $('liveModalCapInput');
   if (capInp) {
     const predCapVal = Number((_predictionCache && _predictionCache.config && _predictionCache.config.prediction_max_stake_usd) ?? 50);
     capInp.value = String(isPred ? predCapVal : capVal);
   }
-  const ulk = document.getElementById('liveModalUnlockAll');
+  const ulk = $('liveModalUnlockAll');
   if (ulk) ulk.checked = Boolean(sys.live_unlock_all_strategies);
-  const ack = document.getElementById('liveModalAckRisk');
+  const ack = $('liveModalAckRisk');
   if (ack) ack.checked = false;
-  const phr = document.getElementById('liveModalPhraseInput');
+  const phr = $('liveModalPhraseInput');
   if (phr) phr.value = '';
   setFeedback('liveModalFeedback', true, '');
-  document.getElementById('liveArmBackdrop')?.classList.add('open');
+  $('liveArmBackdrop')?.classList.add('open');
 }
 
 function closeLiveArmModal() {
-  document.getElementById('liveArmBackdrop')?.classList.remove('open');
+  _liveArmExpected = null;
+  $('liveArmBackdrop')?.classList.remove('open');
 }
 
 async function confirmEnableLiveAuto() {
   const sys = (_lastData && _lastData.system) || {};
   const sv = sys.security_vault || {};
-  const manualRead = Boolean(document.getElementById('liveModalManualRead')?.checked) && _liveManualReadDone;
+  const manualRead = Boolean($('liveModalManualRead')?.checked) && _liveManualReadDone;
   if (!manualRead) {
     setFeedback('liveModalFeedback', false, loc('请先点击上方「阅读实盘交易手册」并完整阅读到底部确认后再开启实盘！', 'Please open and read the Live Trading Manual completely before enabling live mode.'));
     return;
   }
-  const capVal = Number(document.getElementById('liveModalCapInput')?.value || 55);
-  const unlockAll = Boolean(document.getElementById('liveModalUnlockAll')?.checked);
-  const ack = Boolean(document.getElementById('liveModalAckRisk')?.checked);
-  const phrase = String(document.getElementById('liveModalPhraseInput')?.value || '').trim();
+  const capVal = Number($('liveModalCapInput')?.value);
+  const unlockAll = Boolean($('liveModalUnlockAll')?.checked);
+  const ack = Boolean($('liveModalAckRisk')?.checked);
+  const phrase = String($('liveModalPhraseInput')?.value || '').trim();
   const payload = {
     mode: 'live',
     confirm_phrase: phrase,
@@ -4516,17 +4627,22 @@ async function confirmEnableLiveAuto() {
     unlock_all_strategies: unlockAll,
   };
   if (sv.enrolled) {
-    payload.totp_code = String(document.getElementById('liveModalTotpInput')?.value || '').trim();
+    payload.totp_code = String($('liveModalTotpInput')?.value || '').trim();
     if (sv.sealed !== false) {
       Object.assign(payload, _buildFactorPayload('liveModal'));
     }
   }
-  const endpoint = _liveArmScope === 'prediction' ? '/api/prediction/live-mode' : '/api/execution-mode';
+  const isPrediction = _liveArmScope === 'prediction';
+  if (!isPrediction) payload.expected = _liveArmExpected;
+  const endpoint = isPrediction ? '/api/prediction/live-mode' : '/api/execution-mode';
   try {
     const { res, data } = await postJsonApi(endpoint, payload);
     if (!res.ok || !data.ok) throw new Error(data.error || loc('解锁失败', 'Failed to arm live mode'));
+    if (!isPrediction && (data.venue !== payload.expected?.venue || data.execution_mode !== 'live' ||
+        data.live_auto_trade_enabled !== true || data.live_capital_cap_usd !== capVal ||
+        data.live_unlock_all_strategies !== unlockAll)) throw new Error('实盘授权回执不一致，请刷新核实');
     closeLiveArmModal();
-    if (_liveArmScope === 'prediction') {
+    if (isPrediction) {
       await loadPredictionOverview();
     } else {
       await refresh();
@@ -4585,7 +4701,7 @@ function _ensurePredTimers() {
   if (!_predTickTimer) {
     _predTickTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      const pane = document.getElementById('partitionPredictionView');
+      const pane = $('partitionPredictionView');
       if (!pane || pane.style.display === 'none') return;
       const nowMs = Date.now();
       document.querySelectorAll('.pred-cd-live[data-end-iso]').forEach(el => {
@@ -4608,7 +4724,7 @@ function _ensurePredTimers() {
   if (!_predPollTimer) {
     _predPollTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      const pane = document.getElementById('partitionPredictionView');
+      const pane = $('partitionPredictionView');
       if (!pane || pane.style.display === 'none') return;
       const st = _predictionCache && _predictionCache.auto_status;
       if (st && (st.running || st.enabled)) {
@@ -4619,7 +4735,7 @@ function _ensurePredTimers() {
 }
 
 function onPredSearchInput(val) {
-  const clearBtn = document.getElementById('predClearSearchBtn');
+  const clearBtn = $('predClearSearchBtn');
   if (clearBtn) clearBtn.style.display = val ? 'inline-block' : 'none';
   if (_curPredHorizon === 'route_a_events' && _predictionCache) {
     renderPredictionOverview(_predictionCache);
@@ -4637,8 +4753,8 @@ function setPredEventFilter(mode) {
 }
 
 function clearPredSearch() {
-  const inp = document.getElementById('predSearchInput');
-  const btn = document.getElementById('predClearSearchBtn');
+  const inp = $('predSearchInput');
+  const btn = $('predClearSearchBtn');
   if (inp) inp.value = '';
   if (btn) btn.style.display = 'none';
   if (_curPredHorizon === 'route_a_events' && _predictionCache) {
@@ -4680,7 +4796,7 @@ function _startAutopilotModalTimers() {
   _stopAutopilotModalTimers();
   _autopilotModalTickTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) return;
-    const bd = document.getElementById('autopilotModalBackdrop');
+    const bd = $('autopilotModalBackdrop');
     if (!bd || !bd.classList.contains('open')) { _stopAutopilotModalTimers(); return; }
     const c = _autopilotCenterState.data;
     if (!c || c.global_paused || c.domain_paused) return;
@@ -4700,7 +4816,7 @@ function _startAutopilotModalTimers() {
   }, 1000);
   _autopilotModalSyncTimer = setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) return;
-    const bd = document.getElementById('autopilotModalBackdrop');
+    const bd = $('autopilotModalBackdrop');
     if (!bd || !bd.classList.contains('open')) { _stopAutopilotModalTimers(); return; }
     loadAutopilotCenter(_autopilotCenterState.domain || _getCurrentAutopilotDomain());
   }, 4000);
@@ -4711,9 +4827,9 @@ function _getCurrentAutopilotDomain() {
     || (_settingsSnap && _settingsSnap.config && _settingsSnap.config.market_track)
     || '';
   if (sysTrack && sysTrack !== 'crypto_spot') return 'tradfi';
-  const predPane = document.getElementById('partitionPredictionView');
+  const predPane = $('partitionPredictionView');
   if (predPane && predPane.style.display !== 'none') return 'prediction';
-  const cryptoPane = document.getElementById('partitionCryptoDerivView');
+  const cryptoPane = $('partitionCryptoDerivView');
   if (cryptoPane && cryptoPane.style.display !== 'none') return 'crypto';
   return sysTrack === 'crypto_spot' ? 'crypto' : 'tradfi';
 }
@@ -4768,7 +4884,7 @@ function openAutopilotModal(explicitDomain = '') {
     _autopilotCenterState.domain = dom;
     _autopilotCenterState.data = null;
   }
-  const bd = document.getElementById('autopilotModalBackdrop');
+  const bd = $('autopilotModalBackdrop');
   if (bd) bd.classList.add('open');
   renderAutopilotModal();
   loadAutopilotCenter(dom);
@@ -4777,31 +4893,31 @@ function openAutopilotModal(explicitDomain = '') {
 
 function closeAutopilotModal() {
   _stopAutopilotModalTimers();
-  document.getElementById('autopilotModalBackdrop')?.classList.remove('open');
+  $('autopilotModalBackdrop')?.classList.remove('open');
 }
 
 function renderAutopilotModal() {
   const c = _autopilotCenterState.data;
   const dom = _autopilotCenterState.domain || _getCurrentAutopilotDomain();
   const meta = _autopilotDomainMeta(dom);
-  const sheetEl = document.getElementById('autopilotModalSheet');
+  const sheetEl = $('autopilotModalSheet');
   if (sheetEl) sheetEl.setAttribute('data-domain', dom);
-  const icoEl = document.getElementById('autopilotDomainIcon');
+  const icoEl = $('autopilotDomainIcon');
   if (icoEl) pqSetHtml(icoEl, meta.iconSvg);
-  const tagEl = document.getElementById('autopilotDomainTag');
+  const tagEl = $('autopilotDomainTag');
   if (tagEl) tagEl.textContent = meta.tag;
-  const titleEl = document.getElementById('autopilotModalTitle');
-  const subEl = document.getElementById('autopilotModalSub');
+  const titleEl = $('autopilotModalTitle');
+  const subEl = $('autopilotModalSub');
   if (titleEl) titleEl.textContent = meta.title;
   if (subEl) subEl.textContent = meta.sub;
 
-  const dot = document.getElementById('topAutopilotDot');
+  const dot = $('topAutopilotDot');
   if (dot && c) {
     const isPaused = Boolean(c.global_paused || c.domain_paused);
     dot.className = `ap-top-ico ${isPaused ? 'warn' : 'ok'}`;
   }
-  const bd = document.getElementById('autopilotModalBackdrop');
-  const body = document.getElementById('autopilotModalBody');
+  const bd = $('autopilotModalBackdrop');
+  const body = $('autopilotModalBody');
   if (!bd || !body || !bd.classList.contains('open')) return;
 
   const built = _buildAutopilotCenterParts();
@@ -5196,7 +5312,7 @@ async function scanPredArbitrage() {
   if (_predArbScanning) return;
   _predArbScanning = true;
   if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
-  const meta = document.getElementById('predScanMeta');
+  const meta = $('predScanMeta');
   if (meta) meta.textContent = loc('正在扫描 Polymarket 多候选完备集与跨期/行权价逻辑倒挂…', 'Scanning Complete-Set & Monotonicity arbs...');
   try {
     const { res, data: d } = await postJsonApi('/api/prediction/arb-scan', { max_events: 40, target_stake_usd: 100, fee_bps: 40 }, 35000);
@@ -5205,8 +5321,8 @@ async function scanPredArbitrage() {
     await loadPredictionOverview();
     if (meta) {
       meta.textContent = loc(
-        `组合套利扫描完成：${d.events_scanned} 场多候选事件 · 可执行无风险机会 ${d.executable_count} 组`,
-        `Arb scan done: ${d.events_scanned} events · ${d.executable_count} executable arbs`
+        `已扫描 ${d.events_scanned} 场事件，${d.opportunities?.length || 0} 组价差仅供观察`,
+        `Scanned ${d.events_scanned} events · ${d.opportunities?.length || 0} indicative spreads`
       );
     }
   } catch (err) {
@@ -5218,7 +5334,7 @@ async function scanPredArbitrage() {
 }
 
 async function executePredArbBasket(arbId) {
-  const meta = document.getElementById('predScanMeta');
+  const meta = $('predScanMeta');
   try {
     const { res, data: d } = await postJsonApi('/api/prediction/arb-execute', { arb_id: arbId, stake_usd: 50 });
     if (!res.ok || !d.ok) throw new Error(d.error || d.reason || 'Arb basket failed');
@@ -5226,8 +5342,8 @@ async function executePredArbBasket(arbId) {
     if (meta) {
       const bk = d.basket || {};
       meta.textContent = loc(
-        `已完成成套多腿套利模拟建仓：成本 ${fmtUsd(bk.cost_usd || 0)} · 保底锁定 ${fmtSignedUsd(bk.locked_profit_usd || 0)}`,
-        `Paper arb basket filled: cost ${fmtUsd(bk.cost_usd || 0)} · locked ${fmtSignedUsd(bk.locked_profit_usd || 0)}`
+        `已模拟建仓，成本 ${fmtUsd(bk.cost_usd)} · 情景损益 ${fmtSignedUsd(bk.locked_profit_usd)}`,
+        `Paper basket cost ${fmtUsd(bk.cost_usd)} · scenario P&L ${fmtSignedUsd(bk.locked_profit_usd)}`
       );
     }
   } catch (err) {
@@ -5236,7 +5352,7 @@ async function executePredArbBasket(arbId) {
 }
 
 async function previewPredClobOrder() {
-  const meta = document.getElementById('predScanMeta');
+  const meta = $('predScanMeta');
   try {
     const { res, data: d } = await postJsonApi('/api/prediction/clob-preview', { side: 'BUY', stake_usd: 10 });
     if (!res.ok || !d.ok) throw new Error(d.error || 'Preview failed');
@@ -5263,7 +5379,7 @@ async function runPredBacktest() {
   if (_predBacktestRunning) return;
   _predBacktestRunning = true;
   if (_predictionCache) renderPredictionEnginePanel(_predictionCache, true);
-  const meta = document.getElementById('predScanMeta');
+  const meta = $('predScanMeta');
   if (meta) {
     meta.textContent = loc(
       `正在基于币安真实历史 1m K 线运行 ${_predLabSymbol} ${_predLabWindows} 场 Walk-Forward 回测…`,
@@ -5300,7 +5416,7 @@ function togglePredMacroDetail(marketId) {
   if (!id) return;
   if (_predExpandedIds.has(id)) _predExpandedIds.delete(id);
   else _predExpandedIds.add(id);
-  const tr = document.getElementById('pred-det-' + id);
+  const tr = $('pred-det-' + id);
   if (tr) tr.style.display = _predExpandedIds.has(id) ? '' : 'none';
 }
 
@@ -5327,7 +5443,7 @@ function switchPredSection(sec) {
 }
 
 function _renderPredLiveGateSummary(d) {
-  const box = document.getElementById('predLiveGateSummaryBox');
+  const box = $('predLiveGateSummaryBox');
   if (!box) return;
   const cfg = (d && d.config) || {};
   const lg = (d && d.ledger) || {};
@@ -5378,7 +5494,7 @@ function _renderPredLiveGateSummary(d) {
 }
 
 function _renderPredPillarScorecard(d) {
-  const host = document.getElementById('predPillarScorecardBox');
+  const host = $('predPillarScorecardBox');
   if (!host) return;
   const gate = (d && d.live_gate) || {};
   const bd = gate.pillar_breakdown || (d && d.pillar_breakdown) || {};
@@ -5450,86 +5566,75 @@ function setCryptoEventFilter(flt) {
 async function refreshCryptoLogsView() {
   try {
     if (typeof refreshDashboard === 'function') await refreshDashboard(true);
-    if (!_cryptoOmniCache) await loadCryptoOmni();
+    await loadCryptoOmni();
   } catch (_) {}
   renderCryptoLogsFromCache();
 }
 
 function renderCryptoLogsFromCache() {
-  const evoMetaEl = document.getElementById('cryptoEvoMeta');
-  const evoBox = document.getElementById('cryptoEvoBox');
-  const boxEl = document.getElementById('cryptoLogsEventsBox');
+  const evoMetaEl = $('cryptoEvoMeta');
+  const evoBox = $('cryptoEvoBox');
+  const boxEl = $('cryptoLogsEventsBox');
   if (!evoBox || !boxEl) return;
 
   const omni = _cryptoOmniCache || {};
-  const ax = omni.alpha_x || {};
-  const acct = ax.account || {};
-  const closed = Array.isArray(ax.closed_trades) ? ax.closed_trades : [];
+  const paper = paperAccountView(omni);
+  const ax = paper.ax || {};
+  const closed = paper.verified;
   const openPosMap = (ax.positions && typeof ax.positions === 'object') ? ax.positions : {};
   const openPosList = Object.entries(openPosMap).map(([sym, p]) => Object.assign({ symbol: sym }, p || {}));
   const posCount = openPosList.length;
-  const wins = closed.filter(tr => Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0) > 0);
-  const losses = closed.filter(tr => Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0) < 0);
-  const winRate = closed.length ? (wins.length / closed.length) * 100 : 0;
-  const grossWin = wins.reduce((acc, tr) => acc + Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0), 0);
-  const grossLoss = Math.abs(losses.reduce((acc, tr) => acc + Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0), 0));
-  const pf = grossLoss > 0 ? (grossWin / grossLoss) : (grossWin > 0 ? 9.99 : 0);
-  const realized = closed.reduce((acc, tr) => acc + Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0), 0);
-  const eq = Number(acct.equity_usd ?? acct.equity ?? omni.equity_usd ?? 10000);
-  const initCap = Number(acct.initial_capital_usd ?? 10000);
-  const maxLossTr = closed.reduce((mn, tr) => Math.min(mn, Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0)), 0);
-  const maxDdPct = initCap > 0 ? (Math.min(0, realized, maxLossTr) / initCap) * 100 : 0;
+  const wins = closed.filter(tr => tr.pnl_usd > 0);
+  const losses = closed.filter(tr => tr.pnl_usd < 0);
+  const winRate = paper.winRate;
+  const grossWin = wins.reduce((acc, tr) => acc + tr.pnl_usd, 0);
+  const grossLoss = Math.abs(losses.reduce((acc, tr) => acc + tr.pnl_usd, 0));
+  const pf = grossLoss > 0 ? grossWin / grossLoss : null;
+  const pfText = pf == null ? '—' : pf.toFixed(2);
+  const realized = closed.reduce((acc, tr) => acc + tr.pnl_usd, 0);
+  const eq = ax.equity_usd;
+  const maxLossTr = closed.reduce((mn, tr) => Math.min(mn, tr.pnl_usd), 0);
+  const maxDdPct = Number.isFinite(ax.max_drawdown_pct) ? -Math.abs(ax.max_drawdown_pct) : null;
   const avgPnl = closed.length ? (realized / closed.length) : 0;
 
   // 1) 卡片一：完全复用美股 .risk-strip + .held-strip + .table-box + .card-foot 结构
   if (evoMetaEl) {
     evoMetaEl.className = 'pill ' + (closed.length === 0 ? 'pill-mute' : (pf >= 1.3 ? 'pill-gain' : 'pill-warn'));
-    evoMetaEl.textContent = closed.length > 0
-      ? loc(`${posCount} 持仓 · ${closed.length} 笔闭环 · 胜率 ${winRate.toFixed(1)}% · PF ${pf.toFixed(2)}`, `${posCount} open · ${closed.length} closed · Win ${winRate.toFixed(1)}% · PF ${pf.toFixed(2)}`)
-      : loc(`${posCount} 持仓 · 0 笔闭环`, `${posCount} open · 0 closed`);
+    evoMetaEl.textContent = paper.ax ? paperEvidence(paper) : paperClockText(paper);
   }
 
   const ctaMeta = (ax.cta_meta && typeof ax.cta_meta === 'object') ? ax.cta_meta : {};
-  const ctaHardCap = Number(ctaMeta.cta_hard_leverage_cap || omni.cta_hard_leverage_cap || 3);
-  const actualLevs = openPosList
-    .map(p => Number(p.leverage || 0))
-    .filter(v => Number.isFinite(v) && v > 0);
-  if (actualLevs.length === 0 && closed.length > 0) {
-    const recentClosedLev = Number(closed[closed.length - 1].leverage || 0);
-    if (Number.isFinite(recentClosedLev) && recentClosedLev > 0) actualLevs.push(recentClosedLev);
-  }
-  const actualLevLabel = actualLevs.length > 0
-    ? (() => {
-      const mn = Math.min(...actualLevs);
-      const mx = Math.max(...actualLevs);
-      return mn === mx
-        ? loc(`实测 ${mx}× CTA · 硬顶 ${ctaHardCap}×`, `Actual ${mx}x CTA · Cap ${ctaHardCap}x`)
-        : loc(`实测 ${mn}–${mx}× CTA · 硬顶 ${ctaHardCap}×`, `Actual ${mn}-${mx}x CTA · Cap ${ctaHardCap}x`);
-    })()
-    : loc(`CTA 硬顶 ${ctaHardCap}× 永续`, `CTA Cap ${ctaHardCap}x Perp`);
+  const cap = ctaMeta.cta_hard_leverage_cap ?? omni.cta_hard_leverage_cap;
+  const actualLevs = openPosList.map(p => Number(p.leverage)).filter(v => Number.isFinite(v) && v > 0);
+  const mn = Math.min(...actualLevs), mx = Math.max(...actualLevs);
+  const actualLevLabel = [
+    actualLevs.length ? (mn === mx ? `${mx}×` : `${mn}–${mx}×`) : '',
+    ax.strategy_mode === 'meta_carry_4h' ? loc('4 小时策略', '4h strategy')
+      : Number.isFinite(cap) && cap > 0 ? loc(`CTA 硬顶 ${cap}×`, `CTA Cap ${cap}x`) : '',
+  ].filter(Boolean).join(' · ') || '—';
 
   let evoHtml = `
     <div class="risk-strip">
-      <div class="risk-cell"><span class="rk">${loc('资金池净值', 'Pool Equity')}</span><span class="rv">$${eq.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span><span class="rs">${escapeHtml(String(omni.venue || _activeVenueId || 'binance').toUpperCase())}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('资金池净值', 'Pool Equity')}</span><span class="rv">${fmtUsd(eq)}</span><span class="rs">${escapeHtml(String(omni.venue || _activeVenueId || 'binance').toUpperCase())}</span></div>
       <div class="risk-cell"><span class="rk">${loc('闭环胜率', 'Win Rate')}</span><span class="rv ${winRate >= 50 ? 'gain' : ''}">${closed.length ? `${winRate.toFixed(1)}%` : '--'}</span><span class="rs">${loc(`${wins.length} 胜 / ${losses.length} 负`, `${wins.length}W / ${losses.length}L`)}</span></div>
-      <div class="risk-cell"><span class="rk">${loc('盈亏比 PF', 'Profit Factor')}</span><span class="rv ${pf >= 1.2 ? 'gain' : (pf > 0 ? 'warn-c' : '')}">${closed.length ? pf.toFixed(2) : '--'}</span><span class="rs">${loc('毛利 / 毛损', 'Gross Win / Loss')}</span></div>
-      <div class="risk-cell"><span class="rk">${loc('累计净盈亏', 'Realized PnL')}</span><span class="rv ${realized > 0 ? 'gain' : (realized < 0 ? 'loss' : '')}">${realized >= 0 ? '+' : ''}$${realized.toFixed(2)}</span><span class="rs">${loc(`单笔均值 $${avgPnl.toFixed(2)}`, `Avg $${avgPnl.toFixed(2)}/tr`)}</span></div>
-      <div class="risk-cell"><span class="rk">${loc('最大回撤参考', 'Drawdown Ref')}</span><span class="rv ${maxDdPct < -0.01 ? 'loss' : ''}">${maxDdPct.toFixed(2)}%</span><span class="rs">${loc(`单笔最大亏 $${maxLossTr.toFixed(2)}`, `Worst $${maxLossTr.toFixed(2)}`)}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('盈亏比 PF', 'Profit Factor')}</span><span class="rv ${pf >= 1.2 ? 'gain' : (pf > 0 ? 'warn-c' : '')}">${pfText}</span><span class="rs">${loc('毛利 / 毛损', 'Gross Win / Loss')}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('已核平仓净盈亏', 'Verified PnL')}</span><span class="rv ${realized > 0 ? 'gain' : (realized < 0 ? 'loss' : '')}">${closed.length ? fmtSignedUsd(realized) : '—'}</span><span class="rs">${closed.length ? loc(`单笔均值 $${avgPnl.toFixed(2)}`, `Avg $${avgPnl.toFixed(2)}/tr`) : '—'}</span></div>
+      <div class="risk-cell"><span class="rk">${loc('最大回撤参考', 'Drawdown Ref')}</span><span class="rv ${maxDdPct < -0.01 ? 'loss' : ''}">${maxDdPct == null ? '—' : maxDdPct.toFixed(2) + '%'}</span><span class="rs">${!closed.length ? '—' : loc(`单笔最大亏 $${maxLossTr.toFixed(2)}`, `Worst $${maxLossTr.toFixed(2)}`)}</span></div>
       <div class="risk-cell"><span class="rk">${loc('活跃持仓 / 实际杠杆', 'Open / Actual Lev')}</span><span class="rv">${posCount} ${loc('笔', 'pos')}</span><span class="rs">${actualLevLabel}</span></div>
     </div>`;
 
   if (closed.length > 0) {
-    const byReason = {};
+    const byReason = Object.create(null);
     for (const tr of closed) {
       const k = String(tr.exit_reason || tr.reason || 'CLOSE');
       const cur = byReason[k] || { trades: 0, wins: 0, pnl: 0 };
-      const p = Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0);
+      const p = tr.pnl_usd;
       cur.trades += 1;
       if (p > 0) cur.wins += 1;
       cur.pnl += p;
       byReason[k] = cur;
     }
-    evoHtml += `<div class="table-box"><table>
+    evoHtml += `<div class="table-box"><table style="table-layout:auto">
       <thead><tr><th>${loc('维度', 'Dimension')}</th><th>${loc('出场类型', 'Exit Type')}</th><th class="num">${loc('笔数', 'Trades')}</th><th class="num">${loc('胜率', 'Win%')}</th><th class="num">${loc('单笔均盈亏', 'Avg PnL')}</th><th class="num">${loc('净盈亏', 'Net PnL')}</th></tr></thead><tbody>`;
     for (const [rsn, st] of Object.entries(byReason)) {
       const wrR = st.trades ? (st.wins / st.trades) * 100 : 0;
@@ -5554,11 +5659,11 @@ function renderCryptoLogsFromCache() {
     : '';
   const verNote = frozenVer ? ` [${frozenVer}]` : '';
   evoHtml += `<div class="card-foot">
-    <div>• ${escapeHtml((closed.length > 0 ? loc(`已完成 ${closed.length} 笔 Alpha-X 合约闭环统计（当前在手 ${posCount} 笔）`, `Tracked ${closed.length} closed Alpha-X trades (${posCount} open)`) : loc('当前加密模拟盘尚无已平仓完整交易记录（开仓并平仓后将自动生成胜率与盈亏归因）', 'No closed crypto trades yet; attribution generates automatically after fills close')) + verNote + driftNote)}</div>
+    <div>${escapeHtml(paperClockText(paper) + verNote + driftNote)}</div>
     <div style="color:var(--ink)">→ ${escapeHtml(loc('绝不盘中无监督乱改参：累计足够样本后统一在研究台做样本外验证与迭代。', 'Never auto-tune intraday; validate changes out-of-sample in Research OS.'))}</div>
   </div>`;
   evoBox.classList.remove('empty');
-  pqSetHtml(evoBox, evoHtml);
+  pqSetHtml(evoBox, paper.ax ? evoHtml : escapeHtml(paperClockText(paper)));
 
   // 2) 卡片二：1:1 复用美股 renderEvents 的 .m3-timeline-list.events-flow 与 .m3-timeline-card 结构
   const rawEvs = [];
@@ -5573,20 +5678,21 @@ function renderCryptoLogsFromCache() {
       summaryOverride: '',
     });
   }
-  for (const tr of closed.toReversed()) {
+  for (const tr of paper.all.toReversed()) {
     if (!tr || typeof tr !== 'object') continue;
     const sym = String(tr.symbol || '').toUpperCase();
     const dir = String(tr.side || tr.direction || '').toUpperCase();
-    const pnl = Number(tr.realized_pnl_usd ?? tr.pnl_usd ?? 0);
+    const pnl = tr.pnl_usd;
+    const result = closed.includes(tr) ? fmtSignedUsd(pnl) : loc('盈亏待核', 'PnL pending');
     const ep = Number(tr.entry_price || 0);
     const xp = Number(tr.exit_price || 0);
     const rsn = String(tr.exit_reason || tr.reason || 'CLOSE');
     rawEvs.push({
       event: 'fill',
-      severity: pnl < 0 ? 'WARNING' : 'INFO',
-      time: String(tr.closed_at || tr.exit_time || tr.ts || ''),
+      severity: closed.includes(tr) && pnl < 0 ? 'WARNING' : 'INFO',
+      time: String(tr.closed_utc || tr.closed_at || tr.exit_time || tr.ts || ''),
       data: tr,
-      summaryOverride: `Alpha-X ${sym} ${dir} · ${loc('开', 'In')} $${ep.toFixed(ep >= 10 ? 2 : 4)} → ${loc('平', 'Out')} $${xp.toFixed(xp >= 10 ? 2 : 4)} · ${pnl >= 0 ? '+' : ''}$${pnl.toFixed(2)} (${rsn})`,
+      summaryOverride: `Alpha-X ${sym} ${dir === 'LONG' ? loc('平多', 'Close long') : dir === 'SHORT' ? loc('平空', 'Close short') : dir} · ${loc('开', 'In')} $${ep.toFixed(ep >= 10 ? 2 : 4)} → ${loc('平', 'Out')} $${xp.toFixed(xp >= 10 ? 2 : 4)} · ${result} (${rsn})`,
     });
   }
   rawEvs.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
@@ -5691,7 +5797,7 @@ async function loadPredictionOverview() {
 }
 
 async function togglePredictionAuto() {
-  const btn = document.getElementById('btnPredAutoToggle');
+  const btn = $('btnPredAutoToggle');
   const curEnabled = Boolean(_predictionCache && _predictionCache.auto_status && _predictionCache.auto_status.enabled);
   const nextEnabled = !curEnabled;
   if (btn) btn.disabled = true;
@@ -5700,7 +5806,7 @@ async function togglePredictionAuto() {
     if (!res.ok || !d.ok) throw new Error(d.error || 'Toggle failed');
     await loadPredictionOverview();
   } catch (err) {
-    const meta = document.getElementById('predScanMeta');
+    const meta = $('predScanMeta');
     if (meta) meta.textContent = String(err.message || err);
   } finally {
     if (btn) btn.disabled = false;
@@ -5708,9 +5814,9 @@ async function togglePredictionAuto() {
 }
 
 async function scanPrediction(useLlm) {
-  const meta = document.getElementById('predScanMeta');
-  const btn = document.getElementById('btnScanPred');
-  const qVal = String(document.getElementById('predSearchInput')?.value || '').trim();
+  const meta = $('predScanMeta');
+  const btn = $('btnScanPred');
+  const qVal = String($('predSearchInput')?.value || '').trim();
   if (_curPredHorizon === 'route_a_events' && !useLlm) {
     if (btn) btn.disabled = true;
     if (meta) meta.textContent = loc('正在刷新 Deribit 期权曲面事件与 CLOB L2 实盘深度…', 'Refreshing Deribit option-surface events & CLOB L2 depth...');
@@ -5916,8 +6022,8 @@ function ingestPredictionEventsForNotif(d) {
 }
 
 async function placeBestPredBet(marketId, forcedSide) {
-  const meta = document.getElementById('predScanMeta');
-  const btn = !marketId ? document.getElementById('btnPredBetBest') : null;
+  const meta = $('predScanMeta');
+  const btn = !marketId ? $('btnPredBetBest') : null;
   if (btn) btn.disabled = true;
   try {
     const payload = {};
@@ -5942,7 +6048,7 @@ async function placeBestPredBet(marketId, forcedSide) {
 }
 
 async function closePredPositionEarly(marketId) {
-  const meta = document.getElementById('predScanMeta');
+  const meta = $('predScanMeta');
   try {
     const { res, data: d } = await postJsonApi('/api/prediction/close-early', {
       market_id: marketId,
@@ -6309,12 +6415,12 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
   const pSettled = (lg.settled || []).toReversed();
   const pLogs = auto.recent_events || [];
 
-  const elPosC = document.getElementById('predTabPosCount');
-  const elSetC = document.getElementById('predTabSetCount');
-  const elLogC = document.getElementById('predTabLogCount');
-  const elArbC = document.getElementById('predTabArbCount');
+  const elPosC = $('predTabPosCount');
+  const elSetC = $('predTabSetCount');
+  const elLogC = $('predTabLogCount');
+  const elArbC = $('predTabArbCount');
   const archList = Array.isArray(d.archived_ledgers) ? d.archived_ledgers : [];
-  const tabsBar = document.getElementById('predLedgerTabs');
+  const tabsBar = $('predLedgerTabs');
   if (tabsBar && !tabsBar.querySelector('button[data-tab="archives"]')) {
     const abtn = document.createElement('button');
     abtn.type = 'button';
@@ -6323,8 +6429,8 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
     abtn.addEventListener('click', () => setPredLedgerTab('archives'));
     tabsBar.appendChild(abtn);
   }
-  const elArchLbl = document.getElementById('predTabArchLabel');
-  const elArchC = document.getElementById('predTabArchCount');
+  const elArchLbl = $('predTabArchLabel');
+  const elArchC = $('predTabArchCount');
   if (elArchLbl) elArchLbl.textContent = loc('历史归档', 'Archives');
   if (elArchC) elArchC.textContent = `(${archList.length})`;
   const arbOps = (d.arb_scan && Array.isArray(d.arb_scan.opportunities)) ? d.arb_scan.opportunities : [];
@@ -6332,9 +6438,9 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
   if (elSetC) elSetC.textContent = `(${pSettled.length})`;
   if (elLogC) elLogC.textContent = `(${pLogs.length})`;
   if (elArbC) elArbC.textContent = `(${arbOps.length})`;
-  document.getElementById('predPosCountPill').textContent = `${pPos.length} ${loc('活跃', 'open')} · ${pSettled.length} ${loc('历史', 'closed')}`;
+  $('predPosCountPill').textContent = `${pPos.length} ${loc('活跃', 'open')} · ${pSettled.length} ${loc('历史', 'closed')}`;
 
-  const posBox = document.getElementById('predLedgerBox');
+  const posBox = $('predLedgerBox');
   if (!posBox) return;
 
   if (_predLedgerTab === 'archives') {
@@ -6364,7 +6470,7 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
       }
     }
     pqSetHtml(posBox, ah); posBox.classList.remove('empty');
-    const selEl = document.getElementById('predArchiveSelect');
+    const selEl = $('predArchiveSelect');
     if (selEl) selEl.addEventListener('change', (ev) => { const nextF = String(ev.target && ev.target.value ? ev.target.value : '').trim(); if (nextF) loadPredArchiveDetail(nextF, false); });
     return;
   }
@@ -6503,10 +6609,10 @@ function renderPredictionLedgerPanel(d, forceRedraw = false) {
 }
 
 function renderPredictionEnginePanel(d, forceRedraw = false) {
-  const engBox = document.getElementById('predEngineBox');
+  const engBox = $('predEngineBox');
   if (!engBox || !d) return;
   const arbOps = Array.isArray(d.arbitrage && d.arbitrage.opportunities) ? d.arbitrage.opportunities : [];
-  const arbCntEl = document.getElementById('predTabArbCount');
+  const arbCntEl = $('predTabArbCount');
   if (arbCntEl) arbCntEl.textContent = `(${arbOps.length})`;
 
   if (_predEngineTab === 'routea') {
@@ -6726,7 +6832,7 @@ function _renderPredictionArbRadar(d) {
       <div class="pred-lab-controls">
         <span class="pill pill-info" style="font-size:11.5px;">${loc('完备集 Dutch Book (ΣAsk < 1.00) + 行权价/跨期单调倒挂', 'Complete-Set Dutch Book + Strike/Calendar Monotonicity')}</span>
         ${apPillArb}
-        ${arb ? `<span class="sec-sub">${loc('已扫描', 'Scanned')} ${arb.events_scanned || 0} ${loc('事件', 'events')} · CLOB L2 ${arb.clob_books_loaded || 0} · ${loc('全腿可执行', 'CLOB Verified')} <b class="gain">${arb.executable_count || 0}</b></span>` : ''}
+        ${arb ? `<span class="sec-sub">${loc('已扫描', 'Scanned')} ${arb.events_scanned || 0} ${loc('事件', 'events')} · CLOB L2 ${arb.clob_books_loaded || 0} · ${loc('价差样本', 'Spreads')} ${ops.length}</span>` : ''}
       </div>
       <button type="button" class="btn btn-primary" id="btnScanPredArb" ${_predArbScanning ? 'disabled' : ''} onclick="scanPredArbitrage()">
         ${_predArbScanning ? loc('正在全站扫描多候选套利…', 'Scanning Combinatorial Arbs...') : loc('立即刷新套利雷达', 'Refresh Arb Radar')}
@@ -6734,7 +6840,7 @@ function _renderPredictionArbRadar(d) {
     </div>`;
 
   if (ops.length === 0) {
-    html += `<div class="empty" style="padding:22px 16px;">${loc('组合套利雷达已接入 7×24 全自动后台巡检（每 90 秒自动抓取全站 NegRisk 与跨期盘并执行全腿 CLOB 深度核验），首次扫描完成后将自动呈现。', 'Combinatorial Arb Radar runs automatically every 90s with full-leg CLOB depth verification.')}</div>`;
+    html += `<div class="empty" style="padding:22px 16px;">${loc('暂无可展示的价差样本', 'No spread samples available')}</div>`;
   } else {
     html += `<div class="table-box pred-ledger-scroll"><table class="pred-macro-table">
       <colgroup>
@@ -6748,22 +6854,19 @@ function _renderPredictionArbRadar(d) {
       <thead><tr>
         <th>${loc('组合套利事件与逐腿明细', 'Combinatorial Arb & Legs')}</th>
         <th class="num">${loc('单位成本 / 兑付', 'Cost / Pay')}</th>
-        <th class="num">${loc('扣费净 ROI', 'Net ROI')}</th>
+        <th class="num">${loc('情景收益率', 'Scenario ROI')}</th>
         <th class="num">${loc('容量上限', 'Capacity')}</th>
         <th class="ctr">${loc('套利状态', 'Status')}</th>
-        <th class="ctr">${loc('原子执行', 'Execute')}</th>
+        <th class="ctr">${loc('模拟操作', 'Paper action')}</th>
       </tr></thead><tbody>`;
     for (const o of ops) {
-      const allClob = o.all_legs_clob_verified !== undefined ? Boolean(o.all_legs_clob_verified) : (Number(o.clob_leg_count || 0) >= Number(o.leg_count || 1));
-      const exec = Boolean(o.executable && allClob);
-      const roi = Number(o.guaranteed_roi_pct || 0);
-      const stPillCls = exec ? 'pill-gain' : (!allClob && roi > 0 ? 'pill-warn' : 'pill-mute');
-      const stPillTxt = exec
-        ? loc('全腿 CLOB', 'CLOB Verified')
-        : (!allClob && roi > 0 ? loc('Gamma参考', 'Gamma Only') : loc('平价监控', 'Parity Watch'));
-      const stPillTip = exec
-        ? loc('全部腿已通过真实 CLOB L2 卖盘深度与容量校验，可锁定套利', 'All legs verified on live CLOB L2 depth')
-        : (!allClob && roi > 0 ? loc('缺少全部腿真实 CLOB 卖盘深度，仅作 Gamma 中间价参考，禁止盲目建仓', 'Missing full-leg live CLOB ask depth; Gamma snapshot reference only') : '');
+      const exec = arb.ok === true && arb.observe_only === false && o.observe_only === false
+        && o.executable === true && o.all_legs_clob_verified === true && /^cs_(yes|no)_\d+$/.test(o.arb_id);
+      const roi = exec ? o.guaranteed_roi_pct : o.hypothetical_roi_pct;
+      const payout = exec ? o.guaranteed_payout_per_unit : o.hypothetical_payout_per_unit;
+      const stPillCls = exec ? 'pill-info' : 'pill-mute';
+      const stPillTxt = exec ? loc('模拟待复核', 'Paper review') : loc('仅观察', 'Observe only');
+      const stPillTip = loc('组合成交、费用与裁决均有不确定性', 'Execution, fees and settlement can vary');
       const legTags = (o.legs || []).slice(0, 6).map(lg => `<span class="pred-arb-leg-tag">${escapeHtml(lg.side)} ${escapeHtml(String(lg.label || '').slice(0, 18))} ${(Number(lg.ask_price || 0) * 100).toFixed(1)}¢</span>`).join('');
       const moreLegs = (o.legs || []).length > 6 ? `<span class="pred-arb-leg-tag">+${o.legs.length - 6} ${loc('腿', 'legs')}</span>` : '';
       html += `<tr>
@@ -6776,13 +6879,13 @@ function _renderPredictionArbRadar(d) {
           <div class="pred-q-en">${escapeHtml(localizeBackendText(o.risk_note || ''))} · ${o.leg_count || 0} ${loc('腿', 'legs')} (CLOB ${o.clob_leg_count || 0}/${o.leg_count || 0})</div>
           <div class="pred-arb-legs">${legTags}${moreLegs}</div>
         </td>
-        <td class="num"><b>$${Number(o.cost_per_unit || 0).toFixed(4)}</b><div class="pred-q-en">${loc('保底', 'Min')} $${Number(o.guaranteed_payout_per_unit || 1).toFixed(2)}</div></td>
-        <td class="num ${exec && roi > 0 ? 'gain' : 'muted'}" style="font-weight:800">${roi >= 0 ? '+' : ''}${roi.toFixed(2)}%</td>
+        <td class="num"><b>${Number.isFinite(o.cost_per_unit) ? '$' + o.cost_per_unit.toFixed(4) : '—'}</b><div class="pred-q-en">${loc('假设兑付', 'Scenario')} ${Number.isFinite(payout) ? '$' + payout.toFixed(2) : '—'}</div></td>
+        <td class="num muted" style="font-weight:800">${Number.isFinite(roi) ? (roi > 0 ? '+' : '') + roi.toFixed(2) + '%' : '—'}</td>
         <td class="num muted">${fmtCompactUsd(o.capacity_usd)}</td>
         <td class="ctr"><span class="pill ${stPillCls}" title="${escapeHtml(stPillTip)}">${stPillTxt}</span></td>
         <td class="ctr">${exec
           ? `<button type="button" class="btn btn-primary" style="padding:4px 9px;font-size:11.5px;" onclick="executePredArbBasket('${escapeHtml(o.arb_id)}')">${loc('成套建仓 $50', 'Arb $50')}</button>`
-          : `<span class="muted" style="font-size:11px;">${!allClob && roi > 0 ? loc('等待实盘深度', 'Need CLOB') : loc('无错价', 'No Gap')}</span>`}</td>
+          : `<span class="muted" style="font-size:11px;">—</span>`}</td>
       </tr>`;
     }
     html += '</tbody></table></div>';
@@ -6792,14 +6895,14 @@ function _renderPredictionArbRadar(d) {
     html += `<div class="table-box"><table><thead><tr>
       <th>${loc('已持仓模拟套利篮子', 'Open Paper Arb Baskets')}</th>
       <th class="num">${loc('组合总成本', 'Cost')}</th>
-      <th class="num">${loc('最低保底兑付', 'Min Payout')}</th>
-      <th class="num">${loc('锁定利润 / ROI', 'Locked Profit')}</th>
+      <th class="num">${loc('情景兑付', 'Scenario payout')}</th>
+      <th class="num">${loc('情景损益 / 收益率', 'Scenario P&L / ROI')}</th>
       <th class="num">${loc('建仓时间', 'Opened')}</th>
     </tr></thead><tbody>${baskets.map(b => `<tr>
       <td><b>${escapeHtml(b.title)}</b> <span class="muted">(${(b.legs || []).length} 腿)</span></td>
       <td class="num">${fmtUsd(b.cost_usd)}</td>
       <td class="num">${fmtUsd(b.min_payout_usd)}</td>
-      <td class="num gain" style="font-weight:700">${fmtSignedUsd(b.locked_profit_usd)} (+${Number(b.guaranteed_roi_pct || 0).toFixed(2)}%)</td>
+      <td class="num" style="font-weight:700">${fmtSignedUsd(b.locked_profit_usd)} (${Number.isFinite(b.guaranteed_roi_pct) ? b.guaranteed_roi_pct.toFixed(2)+'%' : '—'})</td>
       <td class="num muted">${fmtBjTime(b.opened_utc)}</td>
     </tr>`).join('')}</tbody></table></div>`;
   }
@@ -6861,7 +6964,7 @@ function _renderRouteAPanel(d) {
           <span class="apple-gate-title">${loc('支柱 A · 组合逻辑套利（完备集 + 单调性 · 逐腿条款审计 + All-or-None 原子深度）', 'Pillar A · Combinatorial Arb (Complete-Set + Monotonicity · Atomic Depth & Rule Audit)')}</span>
           <span class="apple-gate-tag">${loc('已扫事件', 'Scanned')} ${arb.events_scanned || 0} · CLOB ${arb.clob_books_loaded || 0} · ${loc('已剔除出方向性 Brier', 'Excluded from Dir Brier')}</span>
         </div>
-        <span class="apple-gate-val">${loc('真套利', 'True Arbs')} ${arb.executable_count || 0} · ${loc('在仓', 'open')} ${arbPos.open} ($${Number(arbPos.stake_usd || 0).toFixed(0)})</span>
+        <span class="apple-gate-val">${loc('模拟候选', 'Paper candidates')} ${arb.executable_count || 0} · ${loc('在仓', 'open')} ${arbPos.open} ($${Number(arbPos.stake_usd || 0).toFixed(0)})</span>
       </div>
       <div class="apple-gate-row">
         <span class="apple-dot ${derRows.length > 0 ? 'ok' : 'warn'}"></span>
@@ -7030,14 +7133,13 @@ function _renderPrismMakePanel() {
     </div>`;
 
   if (bt) {
-    const settleTag = bt.settlement_source ? ` · ${escapeHtml(bt.settlement_source)}` : '';
-    const verdictRow = bt.honest_verdict
-      ? `<div class="apple-gate-row"><span class="apple-dot ${bt.pure_spread_pnl_usd >= 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('诚实结算诊断', 'Honest Settlement Verdict')}</span><span class="apple-gate-tag">${escapeHtml(bt.honest_verdict)}</span></div><span class="apple-gate-val">${loc('胜率', 'WR')} ${Number(bt.market_win_rate_pct || 0).toFixed(1)}%</span></div>`
-      : '';
+    const verified = bt.zero_lookahead_verified === true && bt.research_only === true &&
+      bt.resolution_verified === false && bt.settlement_source === 'CLOB_MARK_TO_MARKET';
+    const title = verified ? loc('逐帧盘口模拟 · 未正式结算', 'Order book replay · Unsettled')
+      : loc('回放证据不足 · 仅供诊断', 'Incomplete evidence · Diagnostic only');
     html += `<div class="apple-gate-list" style="margin:10px 0;">
-      <div class="apple-gate-row"><span class="apple-dot ok"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('严格零未来函数 L2 因果回测结论（滞后 ≥1 帧真实穿透下界）', 'Zero-Lookahead Causal L2 Maker Audit (Lag >= 1 Frame)')}${settleTag}</span></div><span class="apple-gate-val">${bt.markets_tested} ${loc('市场', 'mkts')} · ${bt.total_raw_frames} ${loc('帧', 'frames')} · ${bt.total_fills} ${loc('成交', 'fills')}</span></div>
-      <div class="apple-gate-row"><span class="apple-dot ${bt.total_pnl_with_rebate_usd >= 0 ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${loc('纯点差净盈亏 / 含 20bps Maker 返佣 / 前后半段 IS-OOS 切分', 'Pure Spread PnL / With 20bps Rebate / Chronological IS-OOS')}</span></div><span class="apple-gate-val">$${Number(bt.pure_spread_pnl_usd || 0).toFixed(2)} / $${Number(bt.total_pnl_with_rebate_usd || 0).toFixed(2)} · IS $${Number(bt.is_half_pnl_usd || 0).toFixed(2)} vs OOS $${Number(bt.oos_half_pnl_usd || 0).toFixed(2)}</span></div>
-      ${verdictRow}
+      <div class="apple-gate-row"><span class="apple-dot ${verified ? 'ok' : 'warn'}"></span><div class="apple-gate-main"><span class="apple-gate-title">${title}</span></div><span class="apple-gate-val">${Number(bt.markets_tested || 0)} ${loc('市场', 'mkts')} · ${Number(bt.total_raw_frames || 0)} ${loc('帧', 'frames')} · ${Number(bt.total_fills || 0)} ${loc('模拟成交', 'simulated fills')}</span></div>
+      ${verified ? `<div class="apple-gate-row"><div class="apple-gate-main"><span class="apple-gate-title">${loc('模拟盯市损益 · 不计返佣', 'Simulated mark to market · No rebates')}</span></div><span class="apple-gate-val">$${Number(bt.pure_spread_pnl_usd).toFixed(2)}</span></div>` : ''}
     </div>`;
   }
 
@@ -7735,10 +7837,10 @@ function renderPredictionOverview(d) {
 
   // 0) 预测市场执行模式与实盘开关指挥条（明确区分模拟盘 vs Polymarket CLOB 实盘）
   const predLiveOn = Boolean(cfg.prediction_live_enabled);
-  const pModePill = document.getElementById('predModePill');
-  const pModeDesc = document.getElementById('predModeDesc');
-  const pLiveBtn = document.getElementById('btnPredLiveToggle');
-  const pBar = document.getElementById('predExecModeBar');
+  const pModePill = $('predModePill');
+  const pModeDesc = $('predModeDesc');
+  const pLiveBtn = $('btnPredLiveToggle');
+  const pBar = $('predExecModeBar');
   const liveGate = d.live_gate || {};
   const gatePassed = Boolean(liveGate.all_passed);
   const paperCapDisp = Number(lg.initial_capital_usd ?? cfg.prediction_paper_capital_usd ?? 1000);
@@ -7764,11 +7866,11 @@ function renderPredictionOverview(d) {
   }
 
   // 1) 顶部自治驾驶舱状态同步（含 Hawkes 连败冷静熔断可视态）
-  const autoPill = document.getElementById('predAutoPill');
-  const autoText = document.getElementById('predAutoText');
-  const autoBtn = document.getElementById('btnPredAutoToggle');
-  const autoSum = document.getElementById('predAutoSummary');
-  const autoStats = document.getElementById('predAutoStats');
+  const autoPill = $('predAutoPill');
+  const autoText = $('predAutoText');
+  const autoBtn = $('btnPredAutoToggle');
+  const autoSum = $('predAutoSummary');
+  const autoStats = $('predAutoStats');
   const isAutoOn = Boolean(auto.enabled || auto.running);
   const isHalted = Boolean(auto.daily_loss_halted);
   const sg = auto.streak_guard || {};
@@ -7815,35 +7917,35 @@ function renderPredictionOverview(d) {
   const dirRealized = lg.directional_realized_pnl_usd != null
     ? Number(lg.directional_realized_pnl_usd)
     : Number(lg.realized_pnl_usd || 0);
-  document.getElementById('predEquityVal').textContent = fmtUsd(eq);
-  document.getElementById('predCashFoot').innerHTML = loc(
+  $('predEquityVal').textContent = fmtUsd(eq);
+  $('predCashFoot').innerHTML = loc(
     `可用 ${fmtUsd(lg.cash_usd ?? 1000)} · 浮盈 <b class="${upnlTotal >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(upnlTotal)}</b> · 定向已结 <b class="${dirRealized >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dirRealized)}</b>`,
     `Cash ${fmtUsd(lg.cash_usd ?? 1000)} · uPnL <b class="${upnlTotal >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(upnlTotal)}</b> · Dir Realized <b class="${dirRealized >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dirRealized)}</b>`
   );
 
   const brier = lg.brier_score;
   const brierCount = Number(lg.brier_resolved_count ?? lg.resolved_count ?? 0);
-  document.getElementById('predBrierVal').textContent = typeof brier === 'number' ? brier.toFixed(4) : loc('待结算', 'Pending');
-  document.getElementById('predResolvedPill').textContent = `${brierCount} ${loc('笔校准', 'brier')}`;
+  $('predBrierVal').textContent = typeof brier === 'number' ? brier.toFixed(4) : loc('待结算', 'Pending');
+  $('predResolvedPill').textContent = `${brierCount} ${loc('笔校准', 'brier')}`;
   if (typeof lg.market_baseline_brier === 'number' && typeof brier === 'number') {
     const beat = brier < lg.market_baseline_brier;
-    document.getElementById('predBrierSub').innerHTML = loc(
+    $('predBrierSub').innerHTML = loc(
       `市场基线 ${lg.market_baseline_brier.toFixed(4)} · <b class="${beat ? 'gain' : 'loss'}">${beat ? '领先市场' : '待优化'}</b>`,
       `Mkt Base ${lg.market_baseline_brier.toFixed(4)} · <b class="${beat ? 'gain' : 'loss'}">${beat ? 'Beating Market' : 'Lagging'}</b>`
     );
   } else {
-    document.getElementById('predBrierSub').textContent = loc('Brier < 0.20 即优于随机，越低越精准', 'Lower Brier = sharper probability calibration');
+    $('predBrierSub').textContent = loc('Brier < 0.20 即优于随机，越低越精准', 'Lower Brier = sharper probability calibration');
   }
 
   const derActionable = Number(der.actionable_count || derRows.filter(r => r.action === 'BET_YES' || r.action === 'BET_NO').length || 0);
   const derClobCount = derRows.filter(r => String(r.book_source || '') === 'CLOB_L2').length;
   const clobCount = (isRouteA && derRows.length > 0) ? derClobCount : Number((scan && scan.clob_l2_count) || 0);
   const effEdgeCount = (isRouteA && _curPredHorizon === 'route_a_events') ? derActionable : Number((scan && scan.actionable_count) || 0);
-  document.getElementById('predEdgeCount').textContent = String(effEdgeCount);
-  document.getElementById('predMinEdgePill').textContent = isRouteA
+  $('predEdgeCount').textContent = String(effEdgeCount);
+  $('predMinEdgePill').textContent = isRouteA
     ? loc('走廊 12¢–72¢', '12c–72c Corridor')
     : `Edge >= ${Number((scan && scan.min_edge_pct) || cfg.prediction_min_edge_pct || 6).toFixed(1)}%`;
-  document.getElementById('predKellyFoot').textContent = (isRouteA && derRows.length > 0)
+  $('predKellyFoot').textContent = (isRouteA && derRows.length > 0)
     ? loc(
       `Deribit 匹配 ${derRows.length} 场 · CLOB L2 ${derClobCount} 场 · ${Number(cfg.prediction_kelly_fraction || 0.25).toFixed(2)}× 凯利`,
       `Deribit ${derRows.length} mkts · CLOB L2 ${derClobCount} · ${Number(cfg.prediction_kelly_fraction || 0.25).toFixed(2)}x Kelly`
@@ -7855,24 +7957,24 @@ function renderPredictionOverview(d) {
 
   // 实盘准入进度条（100 笔样本外校准）+ 单日熔断线
   const gatePct = Math.min(100, Math.round((brierCount / 100) * 100));
-  const gateValEl = document.getElementById('predGateVal');
-  const gateBarEl = document.getElementById('predGateBar');
+  const gateValEl = $('predGateVal');
+  const gateBarEl = $('predGateBar');
   if (gateValEl) gateValEl.textContent = loc(`${brierCount} / 100 笔校准`, `${brierCount} / 100 Brier`);
   if (gateBarEl) gateBarEl.style.width = `${gatePct}%`;
   const dailyPnl = Number(auto.daily_pnl_usd || 0);
   const maxStakeDisp = Math.max(1, Number(cfg.prediction_max_stake_usd || 50));
-  document.getElementById('predLiveFoot').innerHTML = loc(
+  $('predLiveFoot').innerHTML = loc(
     `今日 <b class="${dailyPnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dailyPnl)}</b> · 熔断 -${Number(cfg.prediction_daily_loss_cap_pct || 15).toFixed(0)}% · 单笔 $${maxStakeDisp.toFixed(0)}`,
     `Today <b class="${dailyPnl >= 0 ? 'gain' : 'loss'}">${fmtSignedUsd(dailyPnl)}</b> · Cap -${Number(cfg.prediction_daily_loss_cap_pct || 15).toFixed(0)}% · $${maxStakeDisp.toFixed(0)}/bet`
   );
 
   // 3) 盘口主区：默认呈现 Route A 事件预测高清卡片矩阵；切换宏观/全部市场时展示机构校准表
-  const meta = document.getElementById('predScanMeta');
-  const badge = document.getElementById('predScanBadge');
-  const clobBadge = document.getElementById('predClobBadge');
-  const matTitle = document.getElementById('predMatrixTitle');
-  const matSub = document.getElementById('predMatrixSub');
-  const box = document.getElementById('predScanBox');
+  const meta = $('predScanMeta');
+  const badge = $('predScanBadge');
+  const clobBadge = $('predClobBadge');
+  const matTitle = $('predMatrixTitle');
+  const matSub = $('predMatrixSub');
+  const box = $('predScanBox');
 
   if (clobBadge) {
     const ch = (scan && scan.clob_health) || (auto && auto.clob_health) || null;
@@ -7889,7 +7991,7 @@ function renderPredictionOverview(d) {
     }
   }
 
-  const qVal = String(document.getElementById('predSearchInput')?.value || '').trim();
+  const qVal = String($('predSearchInput')?.value || '').trim();
   const useRouteAEvents = (_curPredHorizon === 'route_a_events') && isRouteA;
 
   if (useRouteAEvents) {
@@ -7958,7 +8060,7 @@ function _flashRtChange(el, key, newVal) {
 }
 
 function _updateRealtimeBadge(domain, st) {
-  const wsEl = document.getElementById('wsRealtimePill');
+  const wsEl = $('wsRealtimePill');
   if (!wsEl) return;
   wsEl.style.display = 'inline-flex';
   if (domain === 'crypto') {
@@ -7975,30 +8077,31 @@ function _updateRealtimeBadge(domain, st) {
   const srcMap = {
     schwab_live: loc('Schwab 实时', 'Schwab Live'),
     ibkr_live: loc('IBKR 实时', 'IBKR Live'),
-    public_us_live: loc('美股实时源', 'US Live Feed'),
+    public_us_live: loc('美股公开参考价', 'Public reference'),
   };
   if (st && st.connected) {
-    const label = srcMap[st.source] || loc('美股实时流', 'US Live');
+    const label = srcMap[st.source] || loc('美股行情', 'US quotes');
     const latStr = typeof st.avg_latency_ms === 'number' ? ` · ${Math.round(st.avg_latency_ms)}ms` : '';
     wsEl.className = 'pill pill-gain';
     wsEl.textContent = `${label}${latStr} · ${loc('1s 盯市', '1s Tick')}`;
   } else {
     wsEl.className = 'pill pill-info';
-    wsEl.textContent = loc('美股实时流同步中 · 1s 盯市', 'US Feed Syncing · 1s Tick');
+    wsEl.textContent = st?.polls ? loc('暂无新报价', 'No fresh quotes') : loc('美股行情同步中', 'Syncing quotes');
   }
 }
 
 function applyCryptoRealtimeMtm(payload) {
-  if (!payload || !payload.mtm) return;
+  if (!payload?.mtm || payload.venue !== _activeVenueId || payload.domain !== 'crypto' ||
+      !paperLedger(_cryptoOmniCache)) return;
   const mtm = payload.mtm;
   _updateRealtimeBadge('crypto', payload.ws_status || null);
 
-  const eqEl = document.getElementById('futEquityVal');
+  const eqEl = $('futEquityVal');
   if (eqEl && typeof mtm.equity_usd === 'number') {
     eqEl.textContent = fmtUsd(mtm.equity_usd);
     _flashRtChange(eqEl, 'c:eq', mtm.equity_usd);
   }
-  const upEl = document.getElementById('futUpnlVal');
+  const upEl = $('futUpnlVal');
   if (upEl && typeof mtm.unrealized_pnl_usd === 'number') {
     const up = Number(mtm.unrealized_pnl_usd);
     const ret = Number(mtm.return_pct || 0);
@@ -8060,30 +8163,38 @@ function applyCryptoRealtimeMtm(payload) {
 }
 
 function applyTradfiRealtimeMtm(payload) {
-  if (!payload || !payload.mtm) return;
+  if (!payload?.mtm || payload.domain !== 'tradfi' || _activeDomain !== 'tradfi'
+      || payload.venue !== _activeVenueId || (_tabPinnedVenue && payload.venue !== _tabPinnedVenue)
+      || (payload.feed_status?.venue && payload.feed_status.venue !== payload.venue)) return;
   const mtm = payload.mtm;
   _updateRealtimeBadge('tradfi', payload.feed_status || null);
   if (typeof renderUsIndicesFromMtm === 'function') {
+    _lastUsTickAt = Date.now();
     renderUsIndicesFromMtm(mtm, payload.feed_status || null);
   }
 
+  const snapshot = _lastData?.status;
+  if (_lastData?.system?.venue !== payload.venue || _lastData.account_source === 'unavailable'
+      || payload.account_source !== 'paper_snapshot' || snapshot?.mode !== 'paper'
+      || snapshot.venue !== payload.venue || snapshot.domain !== 'tradfi'
+      || !snapshot.updated_at || snapshot.updated_at !== payload.account_updated_at) return;
   const hasLivePos = Array.isArray(mtm.updated_positions) && mtm.updated_positions.length > 0;
   if (hasLivePos) {
-    const eqEl = document.getElementById('equityVal');
+    const eqEl = $('equityVal');
     if (eqEl && typeof mtm.equity_usd === 'number' && mtm.equity_usd > 0) {
       eqEl.textContent = fmtUsd(mtm.equity_usd);
       _flashRtChange(eqEl, 't:eq', mtm.equity_usd);
     }
-    const dEl = document.getElementById('dailyPnlVal');
+    const dEl = $('pnlVal');
     if (dEl && typeof mtm.daily_pnl_usd === 'number') {
       dEl.textContent = fmtSignedUsd(mtm.daily_pnl_usd);
       dEl.className = 'kpi-num ' + pnlClass(mtm.daily_pnl_usd);
       _flashRtChange(dEl, 't:dpnl', mtm.daily_pnl_usd);
     }
     if (mtm.total_cost_usd > 0) {
-      const pOpenEl = document.getElementById('paperOpenPnlVal');
-      const pPctPill = document.getElementById('paperOpenPctPill');
-      const pOpenSub = document.getElementById('paperOpenSub');
+      const pOpenEl = $('paperOpenPnlVal');
+      const pPctPill = $('paperOpenPctPill');
+      const pOpenSub = $('paperOpenSub');
       if (pOpenEl) {
         pOpenEl.textContent = fmtSignedUsd(mtm.open_pnl_usd);
         pOpenEl.className = 'kpi-num ' + pnlClass(mtm.open_pnl_usd);
@@ -8107,7 +8218,8 @@ function applyTradfiRealtimeMtm(payload) {
     const p = posMap[sym];
     const pxEl = document.querySelector(`[data-rt-tpos-px="${sym}"]`);
     if (pxEl && p.last_price > 0) {
-      pxEl.innerHTML = `<b>$${Number(p.last_price).toFixed(2)}</b> <span class="muted">/ $${Number(p.avg_price || 0).toFixed(2)}</span>`;
+      const avg = p.avg_price > 0 ? '$' + Number(p.avg_price).toFixed(2) : '-';
+      pxEl.innerHTML = `<b>$${Number(p.last_price).toFixed(2)}</b> <span class="muted">/ ${avg}</span>`;
       _flashRtChange(pxEl, `t:pospx:${sym}`, Number(p.last_price));
     }
     const mvEl = document.querySelector(`[data-rt-tpos-mv="${sym}"]`);
@@ -8115,9 +8227,9 @@ function applyTradfiRealtimeMtm(payload) {
       mvEl.textContent = '$' + Number(p.market_value).toFixed(2);
     }
     const pnlEl = document.querySelector(`[data-rt-tpos-pnl="${sym}"]`);
-    if (pnlEl && p.market_value > 0) {
-      const diff = Number(p.open_pnl_usd || 0);
-      const pct = Number(p.open_pnl_pct || 0);
+    if (pnlEl && p.market_value > 0 && Number.isFinite(p.open_pnl_usd) && Number.isFinite(p.open_pnl_pct)) {
+      const diff = p.open_pnl_usd;
+      const pct = p.open_pnl_pct;
       pnlEl.className = 'num ' + pnlClass(diff);
       pnlEl.textContent = `${fmtSignedUsd(diff)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)`;
       _flashRtChange(pnlEl, `t:pospnl:${sym}`, diff);
@@ -8128,7 +8240,7 @@ function applyTradfiRealtimeMtm(payload) {
 let _lastTopbarSyncMs = 0;
 
 function updateTopbarSyncTime(isoStr, safePaused = false) {
-  const stamp = document.getElementById('updatedAt');
+  const stamp = $('updatedAt');
   if (!stamp || !isoStr) return;
   const dt = new Date(isoStr);
   const ms = dt.getTime();
@@ -8180,6 +8292,11 @@ async function pollRealtimeMtm() {
   const klineSym = (typeof window.getActiveKlineSymbol === 'function')
     ? String(window.getActiveKlineSymbol(domain === 'crypto' ? 'crypto' : 'tradfi') || '')
     : '';
+  // 盯市只会更新价格。定期重新读取整份账本，才能发现换仓和计算中断。
+  if (domain === 'crypto' && ['derivatives', 'crypto_logs'].includes(_curCryptoSubTab) && Date.now() >= _nextPaperRead) {
+    void loadCryptoOmni();
+  }
+  const version = _venueVersion;
   _mtmInFlight = true;
   try {
     const kParam = klineSym ? `&kline_sym=${encodeURIComponent(klineSym)}` : '';
@@ -8187,8 +8304,10 @@ async function pollRealtimeMtm() {
     const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) return;
     const data = await readJsonSafe(res);
-    if (!data || !data.ok) return;
+    if (!data?.ok || version !== _venueVersion || data.domain !== domain || domain !== _activeDomain
+        || data.venue !== venue || venue !== _activeVenueId || (_tabPinnedVenue && venue !== _tabPinnedVenue)) return;
     if (data.domain === 'crypto') {
+      if (_activeDomain !== 'crypto' || data.venue !== _activeVenueId) return;
       applyCryptoRealtimeMtm(data);
       if (typeof window.updateCryptoKlineLiveTick === 'function') {
         const ticksOut = {};
@@ -8214,20 +8333,24 @@ async function pollRealtimeMtm() {
         window.updateCryptoKlineLiveTick(ticksOut);
       }
     } else {
+      if (data.feed_status?.venue && data.feed_status.venue !== venue) return;
       applyTradfiRealtimeMtm(data);
       if (typeof window.updateTradfiKlineLiveTick === 'function') {
         const tOut = {};
         const qm = data.quotes || {};
         for (const k of Object.keys(qm)) {
           const qp = Number((qm[k] && qm[k].price) || 0);
-          if (qp > 0) tOut[k] = { last: qp, ts_ms: Number(qm[k].ts_ms || 0) };
+          const stamp = Number(qm[k].ts_ms);
+          if (qp > 0 && qm[k].source === venue + '_live' && stamp > 0 && stamp <= qm[k].received_ms
+              && qm[k].received_ms <= Date.now() && Date.now() - stamp <= 30000) {
+            tOut[k] = { last: qp, ts_ms: stamp };
+          }
         }
         if (data.mtm) {
           const pm = data.mtm.positions || {};
-          for (const k of Object.keys(pm)) {
-            if (pm[k] && Number(pm[k].last_price) > 0) tOut[k] = { last: Number(pm[k].last_price) };
-          }
-          if (typeof window.syncKlineContextFromDashboard === 'function') {
+          if (data.account_source === 'paper_snapshot' && data.account_updated_at
+              && data.account_updated_at === _lastData?.status?.updated_at && _lastData.status.venue === venue
+              && typeof window.syncKlineContextFromDashboard === 'function') {
             window.syncKlineContextFromDashboard({ tradfiVenue: data.venue, tradfiPositions: Object.keys(pm) });
           }
         }
@@ -8261,7 +8384,7 @@ function syncCoreBarsVisibility() {
     hidden = localStorage.getItem('pq-hide-core-bars') === '1';
   } catch (_) {}
   document.documentElement.dataset.hideCoreBars = hidden ? '1' : '0';
-  const cb = document.getElementById('cfgShowCoreBars');
+  const cb = $('cfgShowCoreBars');
   if (cb) cb.checked = !hidden;
 }
 
@@ -8274,8 +8397,8 @@ function setCoreBarsHidden(hidden) {
 }
 
 function _syncSurvivalCollapseUi() {
-  const card = document.getElementById('survivalDisciplineCard');
-  const btn = document.getElementById('survivalToggleBtn');
+  const card = $('survivalDisciplineCard');
+  const btn = $('survivalToggleBtn');
   if (!card) return;
   let collapsed = true;
   try {
@@ -8291,7 +8414,7 @@ function _syncSurvivalCollapseUi() {
 syncCoreBarsVisibility();
 
 function toggleSurvivalCard() {
-  const card = document.getElementById('survivalDisciplineCard');
+  const card = $('survivalDisciplineCard');
   if (!card) return;
   const next = !card.classList.contains('collapsed');
   try {
@@ -8299,7 +8422,7 @@ function toggleSurvivalCard() {
   } catch (_) {}
   _syncSurvivalCollapseUi();
   if (!next) {
-    const body = document.getElementById('survivalDisciplineBody');
+    const body = $('survivalDisciplineBody');
     const rep = _survivalLastData || (typeof _lastData !== 'undefined' && _lastData && _lastData.survival_discipline) || null;
     if (body && !body.innerHTML.trim() && rep) {
       renderSurvivalDisciplineCard(rep);
@@ -8336,17 +8459,17 @@ function renderSurvivalDisciplineCard(rep) {
 
   const score = Number(rep.room_for_error_score ?? 0);
   const grade = String(rep.survival_grade || 'BALANCED');
-  const pill = document.getElementById('survivalScorePill');
+  const pill = $('survivalScorePill');
   if (pill) {
     pill.textContent = `${score} / 100 · ${grade === 'FORTRESS' ? loc('稳健容错', 'Fortress') : (grade === 'BALANCED' ? loc('平衡容错', 'Balanced') : loc('高危偏脆', 'Fragile'))}`;
     pill.className = `pill ${grade === 'FORTRESS' ? 'pill-gain' : (grade === 'BALANCED' ? 'pill-info' : 'pill-warn')}`;
   }
-  const headTxt = document.getElementById('survivalHeadlineText');
+  const headTxt = $('survivalHeadlineText');
   if (headTxt) {
     headTxt.textContent = loc(rep.headline_cn || '', rep.headline_en || '');
   }
 
-  const body = document.getElementById('survivalDisciplineBody');
+  const body = $('survivalDisciplineBody');
   if (!body) return;
   const bb = rep.barbell || {};
   const fr = rep.friction_audit || {};

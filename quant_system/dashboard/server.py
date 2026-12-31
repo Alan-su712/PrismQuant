@@ -99,7 +99,7 @@ from quant_system.paths import (
     RUNTIME,
     STATUS_PATH,
 )
-from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config
+from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH, load_runtime_config, parse_strict_json
 from quant_system.secrets_store import default_secrets_path, default_vault_path, get_vault_for_path
 from quant_system.security import HostSecuritySentinel, TamperEvidentAuditChain
 
@@ -565,7 +565,8 @@ class _Handler(BaseHTTPRequestHandler):
         hdrs = getattr(self, "headers", None)
         req_ver = str(getattr(self, "request_version", "") or "")
         conn_hdr = str((hdrs.get("Connection") if hdrs is not None else "") or "").strip().lower()
-        keep_alive = bool(hdrs is not None and req_ver.startswith("HTTP/1.1") and "close" not in conn_hdr)
+        keep_alive = bool(hdrs is not None and req_ver.startswith("HTTP/1.1") and "close" not in conn_hdr
+                          and not getattr(self, "close_connection", False))
         try:
             if etag and status == 200:
                 inm = str((hdrs.get("If-None-Match") if hdrs is not None else None) or "").strip()
@@ -789,30 +790,38 @@ class _Handler(BaseHTTPRequestHandler):
                 pass
         return False
 
+    def _read_body_bytes(self, max_bytes: int = 1_048_576) -> tuple[bytes | None, str | None, int]:
+        """长度有歧义时关闭连接，不把残余字节当作下一次请求。"""
+        lengths = [value for name, value in self.headers.items() if name.lower() == "content-length"]
+        if any(name.lower() == "transfer-encoding" for name in self.headers):
+            self.close_connection = True
+            return None, "不支持 Transfer-Encoding 分块请求", 400
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            self.close_connection = True
+            return None, "无效的 Content-Length", 400
+        digits = lengths[0].lstrip("0") or "0"
+        if len(digits) > len(str(max_bytes)) or int(digits) > max_bytes:
+            self.close_connection = True
+            return None, "请求体超过上限", 413
+        length = int(digits)
+        try:
+            raw = self.rfile.read(length) if length else b""
+        except OSError:
+            raw = None
+        if raw is None or len(raw) != length:
+            self.close_connection = True
+            return None, "请求体不完整", 400
+        return raw, None, 200
+
     def _read_json_body(self, max_bytes: int = 1_048_576) -> tuple[dict | None, str | None]:
-        """受限读取并解析 POST JSON 请求体，同时拒绝未声明长度的分块流。"""
-        if self.headers.get("Transfer-Encoding"):
-            return None, "不支持 Transfer-Encoding 分块请求，请提供明确 Content-Length"
-        raw_len = self.headers.get("Content-Length")
-        if not raw_len:
+        raw, error, _ = self._read_body_bytes(max_bytes)
+        if raw is None:
+            return None, error
+        if not raw:
             return {}, None
         try:
-            length = int(raw_len)
-        except ValueError:
-            return None, "无效的 Content-Length"
-        if length < 0:
-            return None, "无效的 Content-Length"
-        if length == 0:
-            return {}, None
-        if length > max_bytes:
-            return None, f"请求体超过上限 ({max_bytes} bytes)"
-        raw = self.rfile.read(length)
-        text = raw.decode("utf-8", errors="replace").strip()
-        if not text:
-            return {}, None
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
+            parsed = parse_strict_json(raw)
+        except (ValueError, RecursionError):
             return None, "请求体不是合法的 JSON 对象"
         if not isinstance(parsed, dict):
             return None, "请求体必须是 JSON 对象"
@@ -873,10 +882,11 @@ class _Handler(BaseHTTPRequestHandler):
             )
             totp_on = False
             try:
-                totp_on = bool(srv.security_vault.status().get("enrolled"))
+                totp_on = srv.security_vault.is_enrolled()
             except Exception:
                 totp_on = False
             st_payload = srv.auth_manager.status(admin_tok, is_fresh_workspace=is_fresh, totp_enrolled=totp_on)
+            st_payload["login_mfa_required"] = False
             if isinstance(st_payload, dict):
                 if srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
                     st_payload["pre_auth_token"] = srv.pre_auth_token
@@ -1032,15 +1042,14 @@ class _Handler(BaseHTTPRequestHandler):
 
         path = parsed_url.path
         if path == "/api/system/github-webhook":
-            try:
-                raw_len = int(self.headers.get("Content-Length", "0") or "0")
-            except ValueError:
-                self._send_json({"ok": False, "error": "无效的 Content-Length"}, 400)
+            raw_bytes, error, status = self._read_body_bytes()
+            if not raw_bytes:
+                self._send_json({"ok": False, "error": error or "Webhook 请求体为空"}, status if error else 400)
                 return
-            if raw_len < 0 or raw_len > 1_048_576:
-                self._send_json({"ok": False, "error": "Webhook 负载体积超限（上限 1MB）"}, 413)
+            names = [name.lower() for name in self.headers]
+            if names.count("x-github-event") > 1 or names.count("x-hub-signature-256") > 1:
+                self._send_json({"ok": False, "error": "Webhook 事件或签名重复"}, 400)
                 return
-            raw_bytes = self.rfile.read(raw_len) if raw_len > 0 else b"{}"
             try:
                 from quant_system.github_updater import handle_github_webhook_event
 
@@ -1052,10 +1061,8 @@ class _Handler(BaseHTTPRequestHandler):
                     secrets_path=srv.secrets_path,
                 )
                 self._send_json(wh_res, st_code)
-            except Exception as err:  # noqa: BLE001
-                from quant_system.engine.journal import sanitize_text
-
-                self._send_json({"ok": False, "error": sanitize_text(f"Webhook 处理失败：{type(err).__name__}: {err}")}, 500)
+            except Exception:  # noqa: BLE001
+                self._send_json({"ok": False, "error": "Webhook 处理失败"}, 500)
             return
 
         if not self._verify_dashboard_token(srv, qs):
@@ -1231,7 +1238,9 @@ class _Handler(BaseHTTPRequestHandler):
                     self._pending_admin_cookie = build_session_cookie_header("", clear=True)
             self._send_json(payload, st_code)
             return
-        if srv.auth_manager.is_enabled() and not srv.auth_manager.is_authenticated(admin_tok):
+        original_auth = srv.auth_manager
+        login_required = original_auth.is_enabled()
+        if login_required and not original_auth.is_authenticated(admin_tok):
             self._send_json(
                 {
                     "ok": False,
@@ -1259,7 +1268,16 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if handle_research_os_post(self, srv, path, body):
             return
-        if handle_trading_terminal_post(self, srv, path, body):
+
+        def original_session() -> bool:
+            # 只核验入口处的登录会话，重新登录不能延续旧请求的确认。
+            return bool(login_required and admin_tok and original_auth.is_authenticated(admin_tok)
+                        and original_auth.is_enabled() and srv.auth_manager is original_auth)
+
+        def session_current() -> bool:
+            return srv.auth_manager is original_auth and original_auth.session_current(admin_tok)
+
+        if handle_trading_terminal_post(self, srv, path, body, session_check=original_session, session_current=session_current):
             return
         if handle_institutional_post(self, srv, path, body):
             return
@@ -1293,6 +1311,10 @@ def serve(
     dashboard_token: str | None = None,
     open_browser: bool = False,
 ) -> int:
+    if os.name == "nt":
+        from quant_system.net.dashboard_egress import install_dashboard_egress
+
+        install_dashboard_egress(host, port)
     try:
         server = create_server(
             host,
@@ -1309,7 +1331,7 @@ def serve(
         return 1
     display_host = DEFAULT_HOST if host == "0.0.0.0" else host
     url = f"http://{display_host}:{server.server_port}/"
-    print(f"PrismQuant v0.41.0 看板与操作台已启动：{url} (bind={host})", flush=True)
+    print(f"PrismQuant v0.42.0 看板与操作台已启动：{url} (bind={host})", flush=True)
     try:
         from quant_system.broker import schwab_oauth
 
@@ -1323,6 +1345,7 @@ def serve(
         rt_cfg_boot = load_runtime_config(server.runtime_config_path)
         pred_runner = get_prediction_auto_runner(
             runtime_config_path=server.runtime_config_path,
+            kill_switch_path=server.kill_switch_path,
             secrets_path=server.secrets_path,
         )
         if rt_cfg_boot.prediction_auto_enabled:
@@ -1338,7 +1361,8 @@ def serve(
                 runtime_config_path=server.runtime_config_path,
                 secrets_path=server.secrets_path,
                 kill_switch_path=server.kill_switch_path,
-                risk_radar_path=server.resolved_risk_radar_path(),
+                # 只传显式指定的路径。定时任务会按实际券商单独选址。
+                risk_radar_path=server.risk_radar_path,
                 options_snapshots_dir=server.options_snapshots_dir,
                 paper_ledger_path=server.paper_ledger_path,
                 h19_watchlist_path=server.h19_watchlist_path,

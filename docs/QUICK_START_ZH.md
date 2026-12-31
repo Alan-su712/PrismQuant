@@ -1,5 +1,10 @@
 # PrismQuant v0.41.0 — 快速开始指南
 
+## 三端怎样协作
+
+桌面和网页均从研究台进入实验室。在操作台输入 `lab` 查看报告目录。输入 `lab us 1 1` 打开第一项对照。可把 `us` 换成 `crypto` 或 `prediction`。研究报告由本机单独提供。没有报告也可以查看公开证据和使用回测功能。
+
+
 > [<- 返回首页](../README_ZH_CN.md) | [English](QUICK_START.md) · **简体中文**  
 > 关联文档：[资产与模块盘点](ASSET_INVENTORY_ZH.md) · [新手量化知识科普手册](QUANT_BEGINNER_GUIDE.md) · [AI Agent 与 MCP 接入指南](AGENT_INTEGRATION_ZH.md) · [数据说明与 PIT 边界](DATA_SPECIFICATION_ZH.md) · [实盘上线手册](GO_LIVE_RUNBOOK.md) · [声明与证据账本](CLAIMS_ZH.md)
 

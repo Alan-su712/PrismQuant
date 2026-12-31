@@ -94,3 +94,17 @@ jobs:
       - name: Run pytest suite
         run: |
           pytest tests -q
+
+      - name: 配置桌面测试环境
+        if: matrix.os == 'windows-latest' && matrix.python-version == '3.12'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: 核验桌面资产遮罩和市场隔离
+        if: matrix.os == 'windows-latest' && matrix.python-version == '3.12'
+        run: dotnet run --project tests/desktop/PrivacyCheck.csproj -c Release
+
+      - name: 核验终端行情联动、布局及逐笔确认
+        if: matrix.os == 'windows-latest' && matrix.python-version == '3.12'
+        run: dotnet run --project tests/desktop-terminal/TerminalCheck.csproj -c Release

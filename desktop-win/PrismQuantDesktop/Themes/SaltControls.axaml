@@ -1,0 +1,82 @@
+<!-- 根据 SaltUI 的选择图标和开关改写，版权与变更见 Assets/SaltUI-NOTICE.txt。 -->
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:PrismQuantDesktop.Services"
+        xmlns:controls="using:PrismQuantDesktop.Controls">
+  <Styles.Resources>
+    <StreamGeometry x:Key="SaltCheck">M12 2 C6.48 2 2 6.48 2 12 s4.48 10 10 10 s10 -4.48 10 -10 S17.52 2 12 2 Z</StreamGeometry>
+    <StreamGeometry x:Key="SaltUncheck">M12 2 C6.48 2 2 6.48 2 12 s4.48 10 10 10 s10 -4.48 10 -10 S17.52 2 12 2 Z M12 20 c-4.42 0 -8 -3.58 -8 -8 s3.58 -8 8 -8 s8 3.58 8 8 s-3.58 8 -8 8 Z</StreamGeometry>
+  </Styles.Resources>
+  <Style Selector="CheckBox">
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid ColumnDefinitions="Auto,*" Background="Transparent" RenderOptions.EdgeMode="Antialias" RenderOptions.TextRenderingMode="Antialias">
+          <Panel Width="{x:Static ui:UiScale.ItemIcon}" Height="{x:Static ui:UiScale.ItemIcon}" VerticalAlignment="Center">
+            <Path Name="Choice" Data="{StaticResource SaltUncheck}" Fill="{DynamicResource TextMutedBrush}" Stretch="Uniform"/>
+            <Viewbox Name="CheckMark" IsVisible="False" Stretch="Uniform">
+              <Canvas Width="20" Height="20">
+                <Path Name="Tick" Data="M4.6 10 L8.2 13.6 L15.4 6.4" Stroke="{DynamicResource SurfaceDialogBrush}"
+                      StrokeThickness="2" StrokeLineCap="Round" StrokeJoin="Round"/>
+              </Canvas>
+            </Viewbox>
+            <Border Name="Partial" IsVisible="False" Background="{DynamicResource HighlightBrush}"
+                    CornerRadius="{x:Static ui:UiScale.Small}" Height="{x:Static ui:UiScale.StrokeHeight}" Margin="{x:Static ui:UiScale.CompactPadding}"/>
+          </Panel>
+          <ContentPresenter Grid.Column="1" Name="PART_ContentPresenter" Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}" Foreground="{TemplateBinding Foreground}"
+                            VerticalContentAlignment="Center" RecognizesAccessKey="True"/>
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="CheckBox:checked /template/ Path#Choice">
+    <Setter Property="Data" Value="{StaticResource SaltCheck}"/>
+    <Setter Property="Fill" Value="{DynamicResource AccentBlueTextBrush}"/>
+  </Style>
+  <Style Selector="CheckBox:checked /template/ Viewbox#CheckMark">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="CheckBox:indeterminate /template/ Border#Partial">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="CheckBox:pointerover /template/ Path#Choice">
+    <Setter Property="Fill" Value="{DynamicResource HighlightBrush}"/>
+  </Style>
+  <Style Selector="ToggleSwitch">
+    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+    <Setter Property="KnobTransitions" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Grid ColumnDefinitions="Auto,*" Background="Transparent" ColumnSpacing="{x:Static ui:UiScale.ItemGap}">
+          <Panel Width="{x:Static ui:UiScale.SwitchWidth}" Height="{x:Static ui:UiScale.SwitchHeight}" VerticalAlignment="Center">
+            <Border Name="Track" Background="{DynamicResource SwitchTrackBrush}" CornerRadius="{x:Static ui:UiScale.Pill}"/>
+            <Canvas Name="PART_SwitchKnob" Width="{x:Static ui:UiScale.SwitchTravel}" HorizontalAlignment="Left">
+              <Panel Name="PART_MovingKnobs" Width="{x:Static ui:UiScale.SwitchHeight}" Height="{x:Static ui:UiScale.SwitchHeight}" Background="Transparent" Canvas.Left="0">
+                <controls:SaltSwitchMark Checked="{TemplateBinding IsChecked}"/>
+              </Panel>
+            </Canvas>
+          </Panel>
+          <ContentPresenter Grid.Column="1" Name="PART_OffContentPresenter" Content="{TemplateBinding OffContent}" ContentTemplate="{TemplateBinding OffContentTemplate}"
+                            VerticalAlignment="Center" Foreground="{TemplateBinding Foreground}" />
+          <ContentPresenter Grid.Column="1" Name="PART_OnContentPresenter" Content="{TemplateBinding OnContent}" ContentTemplate="{TemplateBinding OnContentTemplate}"
+                            VerticalAlignment="Center" Foreground="{TemplateBinding Foreground}" IsVisible="False"/>
+        </Grid>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ToggleSwitch:checked /template/ Border#Track">
+    <Setter Property="Background" Value="{DynamicResource SwitchActiveBrush}"/>
+  </Style>
+  <Style Selector="ToggleSwitch:checked /template/ ContentPresenter#PART_OnContentPresenter">
+    <Setter Property="IsVisible" Value="True"/>
+  </Style>
+  <Style Selector="ToggleSwitch:checked /template/ ContentPresenter#PART_OffContentPresenter">
+    <Setter Property="IsVisible" Value="False"/>
+  </Style>
+  <Style Selector="ToggleSwitch:disabled, CheckBox:disabled">
+    <Setter Property="Opacity" Value="0.55"/>
+    <Setter Property="Cursor" Value="Arrow"/>
+  </Style>
+</Styles>

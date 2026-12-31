@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import math
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -560,6 +559,7 @@ class _FailingLiveAdapter:
     def __init__(self, *, fail_flatten: bool = True, fail_reduce: bool = False) -> None:
         self.fail_flatten = fail_flatten
         self.fail_reduce = fail_reduce
+        self.stop_sequence = 0
         self.flatten_calls: list[str] = []
         self.reduce_calls: list[tuple[str, str, float]] = []
         self.exchange_positions: list[dict[str, Any]] = []
@@ -594,25 +594,34 @@ class _FailingLiveAdapter:
         if self.fail_flatten:
             raise RuntimeError("exchange 503 flatten timeout")
         self.exchange_positions = [p for p in self.exchange_positions if p.get("symbol") != symbol]
-        return {"symbol": symbol, "closed": ["ok"]}
+        return {"symbol": symbol, "flat_confirmed": True, "closed_orders": [{"status": "FILLED", "executedQty": 1}]}
+
+    def place_stop_market_order(self, **kwargs: Any) -> dict[str, Any]:
+        self.stop_sequence += 1
+        return {"orderId": f"stop-{self.stop_sequence}", "status": "NEW", **kwargs}
+
+    def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
+        return {"orderId": order_id, "status": "CANCELED"}
 
     def reduce_position(self, symbol: str, side: str, quantity: float, **kwargs: Any) -> dict[str, Any]:
         self.reduce_calls.append((symbol, side, quantity))
         if self.fail_reduce:
             raise RuntimeError("exchange 503 reduce timeout")
-        return {"symbol": symbol, "side": side, "quantity": quantity}
+        return {"symbol": symbol, "side": side, "quantity": quantity, "status": "FILLED", "executedQty": quantity,
+                "orderId": 12, "reduceOnly": True}
 
 
 class _StaticWsFeed:
-    def __init__(self, marks: dict[str, float]) -> None:
+    def __init__(self, marks: dict[str, float], now: datetime) -> None:
         self._marks = dict(marks)
+        self._now = now
 
     def all_snapshots(self) -> dict[str, dict[str, Any]]:
-        now_ms = int(time.time() * 1000)
+        now_ms = int(self._now.timestamp() * 1000)
         return {s: {"mark_price": px, "last_update_ms": now_ms} for s, px in self._marks.items()}
 
 
-def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_path: Path) -> None:
+def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_path: Path, futures_history) -> None:
     """验证 WS 快通道补传 funding_intervals_sec，并在实盘平仓/减仓失败时恢复快照、标 pending_reconcile 与对账保护。"""
     t0 = datetime(2026, 12, 16, 0, 0, tzinfo=timezone.utc)
 
@@ -641,7 +650,7 @@ def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_p
 
     ws_f = crypto_runner.step_ws_fast_positions(
         "binance",
-        _StaticWsFeed({"FASTUSDT": 100.0}),
+        _StaticWsFeed({"FASTUSDT": 100.0}, t0 + timedelta(hours=4)),
         runtime_config_path=cfg_paper,
         kill_switch_path=tmp_path / "KS",
         state_path=st_fund,
@@ -671,10 +680,6 @@ def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_p
     st_live = tmp_path / "ws_live_fail.json"
     att_live = tmp_path / "ws_live_fail_att.json"
     # 满足 Phase VIII CryptoLiveGate >= 5 笔闭环模拟盘门槛（绝不放松生产门禁）
-    (tmp_path / "futures_paper_ledger.json").write_text(
-        json.dumps({"closed_trades": [{"id": i, "pnl_usd": 1.0} for i in range(5)]}),
-        encoding="utf-8",
-    )
     fsm_l = ConvexityExecutionFSM("binance", state_path=st_live, attribution_path=att_live, initial_capital_usd=500.0)
     op_l = fsm_l.try_open_from_signal(
         _make_signal("SOLUSDT", "LONG", entry=100.0, stop=98.0, tp=110.0, leverage=5),
@@ -691,7 +696,7 @@ def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_p
     ad_fail.exchange_positions = [{"symbol": "SOLUSDT", "side": "LONG", "quantity": orig_qty}]
     res_fail = crypto_runner.step_ws_fast_positions(
         "binance",
-        _StaticWsFeed({"SOLUSDT": 97.0}),  # 触发 SERVER_STOP_MARKET
+        _StaticWsFeed({"SOLUSDT": 97.0}, t0 + timedelta(minutes=2)),  # 触发 SERVER_STOP_MARKET
         allow_live_execution=True,
         runtime_config_path=cfg_live,
         secrets_path=tmp_path / "sec.json",
@@ -721,7 +726,7 @@ def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_p
     ad_fail.flatten_calls.clear()
     res_next = crypto_runner.step_ws_fast_positions(
         "binance",
-        _StaticWsFeed({"SOLUSDT": 96.0}),
+        _StaticWsFeed({"SOLUSDT": 96.0}, t0 + timedelta(minutes=3)),
         allow_live_execution=True,
         runtime_config_path=cfg_live,
         secrets_path=tmp_path / "sec.json",
@@ -779,7 +784,7 @@ def test_step_ws_fast_positions_funding_intervals_and_fail_closed_recovery(tmp_p
     ad_red_fail = _FailingLiveAdapter(fail_flatten=False, fail_reduce=True)
     res_ptp = crypto_runner.step_ws_fast_positions(
         "binance",
-        _StaticWsFeed({"ETHUSDT": 105.0}),  # +2.5R -> 触发 PARTIAL_TP_40PCT
+        _StaticWsFeed({"ETHUSDT": 105.0}, t0 + timedelta(minutes=2)),  # +2.5R -> 触发 PARTIAL_TP_40PCT
         allow_live_execution=True,
         runtime_config_path=cfg_live,
         secrets_path=tmp_path / "sec.json",

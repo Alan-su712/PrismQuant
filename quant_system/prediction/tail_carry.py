@@ -17,6 +17,7 @@ from typing import Any
 
 from quant_system.io_utils import atomic_write_json
 from quant_system.paths import PREDICTION_TAIL_CARRY_SCAN_PATH
+from quant_system.prediction.fee_model import fee_assumption
 from quant_system.prediction.polymarket_client import (
     PolymarketClient,
     decode_transport_result,
@@ -196,7 +197,8 @@ def scan_tail_carry_opportunities(
         elif require_clob_l2:
             depth_ok = False
 
-        fee_prob = compute_polymarket_taker_fee_rate(eff_ask) if bool(item["market"].get("feesEnabled", True)) else 0.0
+        fees_enabled = item["market"].get("feesEnabled") is not False
+        fee_prob = compute_polymarket_taker_fee_rate(eff_ask) if fees_enabled else 0.0
         haircut = float(item["rule_audit"]["dispute_haircut_prob"])
         exp_payout = 1.0 - haircut
         net_profit_unit = exp_payout - eff_ask - fee_prob
@@ -221,7 +223,9 @@ def scan_tail_carry_opportunities(
             "calibrated_prob_yes": round(1.0 - haircut if item["side"] == "YES" else haircut, 4),
             "market_prob_yes": item["market_prob_yes"],
             "dispute_haircut_prob": round(haircut, 4),
-            "taker_fee_pct": round(fee_prob * 100.0, 2),
+            **fee_assumption(fees_enabled),
+            "fee_per_share_usd": fee_prob,
+            "taker_fee_pct": round(fee_prob / eff_ask * 100, 4) if eff_ask > 0 else None,
             "net_roi_pct": hurdle["net_roi_pct"],
             "net_apy_pct": hurdle["net_apy_pct"],
             "excess_apy_pct": hurdle["excess_apy_pct"],

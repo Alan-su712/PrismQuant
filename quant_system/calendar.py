@@ -16,6 +16,14 @@ AFTER_HOURS_CLOSE = time(20, 0)
 EARLY_AFTER_HOURS_CLOSE = time(17, 0)
 OVERNIGHT_OPEN = time(21, 0)
 
+# 临时休市不进入全年假期缓存。仅核实到公告日期，保守地从美东次日零点起可见。
+# 依据为芝加哥交易所 2012 年 10 月 28、29 日通知及纽交所 2018 年 12 月 1 日公告。
+_CLOSURE_KNOWN_FROM = {
+    date(2012, 10, 29): date(2012, 10, 29),
+    date(2012, 10, 30): date(2012, 10, 30),
+    date(2018, 12, 5): date(2018, 12, 2),
+}
+
 US_SESSION_MODES = ("regular", "extended", "23h")
 US_ACTIVE_PHASES_BY_MODE: dict[str, frozenset[str]] = {
     "regular": frozenset({"regular"}),
@@ -87,14 +95,17 @@ def nyse_holidays(year: int) -> set[date]:
     return set(_nyse_holidays_cached(year))
 
 
-def is_trading_day(day: date) -> bool:
-    """判断是否为美股常规开市日（排除周末与 NYSE 节假日）。"""
+def is_trading_day(day: date, *, as_of: date | None = None) -> bool:
+    """默认核对当日实际开市情况。查询未来日程须传入决策时的美东日期。"""
+    known_from = _CLOSURE_KNOWN_FROM.get(day)
+    if known_from is not None and (as_of or day) >= known_from:
+        return False
     return day.weekday() < 5 and day not in _nyse_holidays_cached(day.year)
 
 
-def is_early_close_day(day: date) -> bool:
+def is_early_close_day(day: date, *, as_of: date | None = None) -> bool:
     """判断是否为半日市（13:00 ET 收盘）：感恩节次日、平安夜（非假日工作日）。"""
-    if not is_trading_day(day):
+    if not is_trading_day(day, as_of=as_of):
         return False
     thanksgiving = _nth_weekday(day.year, 11, 3, 4)
     day_after_thanksgiving = thanksgiving + timedelta(days=1)
@@ -115,11 +126,11 @@ def to_et(dt: datetime) -> datetime:
     return dt.astimezone(ET)
 
 
-def session_bounds(day: date) -> tuple[datetime, datetime] | None:
+def session_bounds(day: date, *, as_of: date | None = None) -> tuple[datetime, datetime] | None:
     """返回交易日常规时段的 (开盘, 收盘) 美东时间；非交易日返回 None。"""
-    if not is_trading_day(day):
+    if not is_trading_day(day, as_of=as_of):
         return None
-    close_t = EARLY_CLOSE if is_early_close_day(day) else REGULAR_CLOSE
+    close_t = EARLY_CLOSE if is_early_close_day(day, as_of=as_of) else REGULAR_CLOSE
     return (
         datetime.combine(day, MARKET_OPEN, tzinfo=ET),
         datetime.combine(day, close_t, tzinfo=ET),
@@ -170,7 +181,7 @@ def us_session_phase(dt: datetime) -> str:
     # 2) 晚间 21:00–24:00 ET：归属次日（例如周日 21:00 开启周一交易日夜盘；周五 21:00 次日周六不开市）
     if t >= OVERNIGHT_OPEN:
         next_day = day + timedelta(days=1)
-        return "overnight" if is_trading_day(next_day) else "closed"
+        return "overnight" if is_trading_day(next_day, as_of=day) else "closed"
 
     # 3) 日间 04:00–21:00 ET：按当日是否为开市日细分
     if not is_trading_day(day):
@@ -188,7 +199,7 @@ def us_session_phase(dt: datetime) -> str:
         return "after_hours"
     # ah_close (20:00 / 半日市 17:00) 至 21:00 ET：若次日为交易日则属每日清算维护窗，否则休市（如周五晚 20:00 后）
     next_day = day + timedelta(days=1)
-    return "maintenance" if is_trading_day(next_day) else "closed"
+    return "maintenance" if is_trading_day(next_day, as_of=day) else "closed"
 
 
 def is_extended_23h_session(dt: datetime) -> bool:
@@ -278,7 +289,7 @@ def next_session_info(now: datetime | None = None, *, session_mode: str = "regul
         found = None
         for _ in range(14):
             day += timedelta(days=1)
-            found = session_bounds(day)
+            found = session_bounds(day, as_of=ref.date())
             if found is not None:
                 break
         start_dt, end_dt = found  # type: ignore[misc]
@@ -287,9 +298,11 @@ def next_session_info(now: datetime | None = None, *, session_mode: str = "regul
         day = ref.date() + timedelta(days=offset)
         if day.weekday() >= 5:
             continue
-        if day in (nyse_holidays(day.year) | nyse_holidays(day.year + 1)):
+        if day in _CLOSURE_KNOWN_FROM and ref.date() >= _CLOSURE_KNOWN_FROM[day]:
+            alerts.append(f"{day.isoformat()} 为美股临时休市日")
+        elif day in (nyse_holidays(day.year) | nyse_holidays(day.year + 1)):
             alerts.append(f"{day.isoformat()} 为美股法定休市日")
-        elif is_early_close_day(day):
+        elif is_early_close_day(day, as_of=ref.date()):
             alerts.append(f"{day.isoformat()} 为半日市（美东 13:00 收盘）")
     return {
         "now_et": ref.strftime("%Y-%m-%d %H:%M:%S"),

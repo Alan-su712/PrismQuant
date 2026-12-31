@@ -667,6 +667,7 @@ const I18N = {
     dev_json_group: '原始 user_config.json 实时编辑器（零密钥）',
     btn_apply_json: '校验并热应用 JSON', btn_fmt_json: '格式化', btn_copy_json: '复制 JSON',
     nav_lab: '实验室',
+    lab_reports: '实验室 · 三组研究对照', lab_us: '美股', lab_crypto: '加密市场', lab_reload: '核对文件',
     card_lab_title: '实验室',
     card_lab_sub: '测试阶段前沿实验功能，请谨慎使用 · 黑天鹅压力沙盒 · 期权 GEX 与左尾密度 · 红蓝对抗投委会 · RMT 黎曼测地突变 · 抗过拟合审计',
     lab_tab_stress: '黑天鹅压力沙盒',
@@ -1221,7 +1222,7 @@ const I18N = {
     vault_badge_unset: '基础加密',
     vault_badge_locked: '金库 · 急停锁死',
     vault_badge_sealed: '金库 · 已封存',
-    vault_badge_unsealed: '实盘 · 已就绪',
+    vault_badge_unsealed: '金库 · 已解锁',
     nav_security_vault: '安全金库与 MFA',
     sv_title: '安全金库与 MFA',
     sv_sub: '四要素零信任密码学金库：离线 Authenticator 二维码 MFA + 交易密码 / 安全问题 / 本地 .pqkey 安全密钥三槽独立封装，实盘 API Key 封存态内存清零、急停强认证恢复与防篡改哈希链审计。',
@@ -1435,6 +1436,7 @@ function _refreshAllLocalizedViews() {
   if (typeof renderNotifCenter === 'function') renderNotifCenter();
   if (typeof window.rerenderRiskCenter === 'function') window.rerenderRiskCenter();
   if (typeof window.refreshResearchOsI18n === 'function') window.refreshResearchOsI18n();
+  window.refreshKlineI18n?.();
   if (typeof window.refreshTradingTerminalI18n === 'function') window.refreshTradingTerminalI18n();
   if (_settingsSnap) populateSettingsDrawer(_settingsSnap, { syncLangFromCfg: false });
   if (_lastSecurityStatus) {

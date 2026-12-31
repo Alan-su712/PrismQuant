@@ -99,7 +99,7 @@ def _run_seed(
     return subprocess.run(
         [sys.executable, str(SCRIPT), "--source", str(source), "--target", str(target), *extra],
         cwd=source,
-        env=env,
+        env={**env, "PYTHONIOENCODING": "utf-8"},
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -281,8 +281,9 @@ def test_modified_approved_ledger_blocks_seed(tmp_path: Path, source_repo: dict[
     source = source_repo["repo"]
     env = source_repo["env"]
     (source / "research/trials.csv").write_text("private", encoding="utf-8")
-    _git(source, env, "add", "-f", "research/trials.csv")
-    _git(source, env, "commit", "-m", "追加私有试验")
+    assert _git(source, env, "add", "-f", "research/trials.csv").returncode == 0
+    assert _git(source, env, "commit", "-m", "追加私有试验").returncode == 0
     result = _run_seed(source, env, tmp_path / "target", "--json")
-    assert result.returncode != 0
+    assert result.returncode == 1
+    assert json.loads(result.stdout) == {"ok": False, "error": "科研证据发生变化，禁止导出"}
     assert not (tmp_path / "target").exists()

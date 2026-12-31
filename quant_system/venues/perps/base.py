@@ -14,6 +14,27 @@ from quant_system.security.host_sentinel import HostSecuritySentinel
 from quant_system.venues.base import TransportFn, make_json_transport, to_float
 
 
+def observed_funding_pct(raw: Any) -> float | None:
+    """保留公开接口的原始单期百分数，缺报与真实零费率分开。"""
+    if isinstance(raw, bool):
+        return None
+    try:
+        value = float(raw) * 100.0
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def observed_perp_prices(mark: Any, index: Any) -> dict[str, float | None]:
+    """现货成交价不能代替永续标记价，指数缺失时基差未知。"""
+    mark, index = to_float(mark), to_float(index)
+    basis = (mark - index) / index * 10000 if mark > 0 and index > 0 else None
+    return {
+        "observed_mark_price": mark if mark > 0 else None,
+        "observed_basis_bps": round(basis, 2) if basis is not None and math.isfinite(basis) else None,
+    }
+
+
 def quantize_step(value: float, step: float, *, rounding: str = "down") -> float:
     """按交易所 stepSize / tickSize 精确规整数值，杜绝浮点尾数导致 -1111 精度拒单。"""
     val = float(value)
@@ -233,6 +254,33 @@ def normalize_perp_client_order_id(
         digest = hashlib.sha256(src.encode("utf-8")).hexdigest()[:12]
         cleaned = f"{required_prefix or prefix or 'PQ'}{digest}"[:lim]
     return cleaned
+
+
+def confirmed_stop_id(report: Any, symbol: str, side: str, *, quantity: float | None = None,
+                      stop_price: float | None = None) -> str:
+    """编号与有效状态缺一不可，显式回报的标的、方向和只减仓属性必须相符。"""
+    if not isinstance(report, dict) or report.get("ok") is False:
+        return ""
+    oid = report.get("orderId") or report.get("order_id")
+    if type(oid) not in (int, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", str(oid)) or not str(oid).strip("0"):
+        return ""
+    if str(report.get("status", "")).strip().upper() not in {"NEW", "OPEN", "WORKING", "UNTRIGGERED"}:
+        return ""
+    if str(report.get("symbol", symbol)).upper() != symbol or str(report.get("side", side)).upper() != side:
+        return ""
+    if str(report.get("type", report.get("order_type", "STOP_MARKET"))).upper() not in {"STOP_MARKET", "STOP", "STOP_LOSS"}:
+        return ""
+    if any(k in report for k in ("reduceOnly", "reduce_only", "closePosition", "close_position")) and not is_protective_order_record(report):
+        return ""
+    if quantity is not None and not parse_bool_flag(report.get("closePosition", report.get("close_position"))):
+        for key in ("origQty", "quantity", "qty"):
+            if key in report and to_float(report[key], -1) != quantity:
+                return ""
+    if stop_price is not None:
+        for key in ("stopPrice", "stop_price", "triggerPrice"):
+            if key in report and to_float(report[key], -1) != stop_price:
+                return ""
+    return str(oid).strip()
 
 
 def is_protective_order_record(ord_item: Any) -> bool:

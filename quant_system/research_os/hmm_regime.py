@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
+import struct
 from typing import Any, Mapping, Sequence
 
 import numpy as np
 
 REGIME_LABELS: tuple[str, ...] = ("trend_up", "trend_down", "range", "high_vol")
+CAUSAL_HMM_VERSION = "prefix24-v1"
 
 REGIME_META: dict[str, dict[str, str]] = {
     "trend_up": {
@@ -87,7 +90,8 @@ def compute_candles_fingerprint(candles: Sequence[Mapping[str, Any]]) -> str:
         h_val = _safe_pos_price(bar.get("h"), 0.0)
         l_val = _safe_pos_price(bar.get("l"), 0.0)
         c_val = _safe_pos_price(bar.get("c"), 0.0)
-        h.update(f"{t_val},{o_val:.8g},{h_val:.8g},{l_val:.8g},{c_val:.8g};".encode("ascii"))
+        # 八位有效数字会吞掉小价差，折内缓存须与实际送入模型的双精度价格一致。
+        h.update(str(t_val).encode("ascii") + b":" + struct.pack(">dddd", o_val, h_val, l_val, c_val))
     return h.hexdigest()[:24]
 
 
@@ -100,8 +104,10 @@ def compute_regimes_fingerprint(
     train_end_idx: int,
     causal_mode: bool,
 ) -> str:
-    """将状态序列与因果拟合元数据（market/interval/train_end/causal_mode/candles_fp）绑定为不可伪造摘要。"""
+    """将状态序列与拟合口径、市场、训练边界及行情输入绑定，供旧结果失效重算。"""
     h = hashlib.sha256()
+    if causal_mode:
+        h.update(CAUSAL_HMM_VERSION.encode("ascii"))
     header = (
         f"m={canonicalize_market(market)}|iv={str(interval or '').strip().lower()}|"
         f"te={int(train_end_idx)}|c={int(bool(causal_mode))}|cfp={candles_fingerprint}|n={len(regimes)}|"
@@ -280,6 +286,9 @@ _NUMBA_TRIED = False
 def _get_numba_kernels() -> dict | None:
     """惰性加载 numba 加速核（可选依赖 accel-cpu）。不可用时返回 None，走纯 NumPy 兜底。"""
     global _NUMBA_KERNELS, _NUMBA_TRIED
+    # 隔离进程禁用即时编译时直接走现有数组实现，避免载入不工作的编译器。
+    if os.environ.get("NUMBA_DISABLE_JIT") == "1":
+        return None
     if _NUMBA_TRIED:
         return _NUMBA_KERNELS
     _NUMBA_TRIED = True
@@ -287,7 +296,17 @@ def _get_numba_kernels() -> dict | None:
         from numba import njit  # type: ignore[import-not-found]
     except Exception:  # pragma: no cover - 环境无 numba 时走纯 NumPy
         return None
+    try:
+        _NUMBA_KERNELS = _build_numba_kernels(njit)
+    except (OSError, RuntimeError) as exc:
+        # 只读环境可能在注册加速函数时就拒绝缓存。首次也要走同一条备用计算路径。
+        if isinstance(exc, RuntimeError) and "cache" not in str(exc).lower():
+            raise
+        return None
+    return _NUMBA_KERNELS
 
+
+def _build_numba_kernels(njit) -> dict:
     @njit(cache=True, fastmath=False)
     def _forward_kernel(log_pi, log_A, log_B):  # pragma: no cover - 由 numba 编译
         T, K = log_B.shape
@@ -386,13 +405,12 @@ def _get_numba_kernels() -> dict | None:
             states[t] = ptr[t + 1, states[t + 1]]
         return states
 
-    _NUMBA_KERNELS = {
+    return {
         "forward": _forward_kernel,
         "backward": _backward_kernel,
         "xi_sum": _xi_sum_kernel,
         "viterbi": _viterbi_kernel,
     }
-    return _NUMBA_KERNELS
 
 
 def _init_deterministic_centers(obs: np.ndarray, n_states: int = 4) -> tuple[np.ndarray, np.ndarray]:
@@ -658,8 +676,8 @@ def fit_hmm_regimes(
     """对输入 OHLCV K 线序列拟合 4-State Gaussian HMM 并返回完整体制诊断与区间带。
 
     当传入 train_end（例如 80/20 切分点）或 causal_only=True 时：
-    - 观测标准化、Baum-Welch 参数学习与语义状态映射严格仅使用 [:fit_end] 样本内数据；
-    - 全段体制标签使用纯因果前向滤波 P(S_t | X_{1:t})，禁用 Viterbi 回溯与双向平滑，实现 0 前视泄漏。
+    - 前 24 根中性预热，此后每次可用历史翻倍才重估，绝不重写已经发出的标签；
+    - 显式训练截止时按该边界重估一次，样本外冻结模型，仅做前向滤波。
     """
     canon_mkt = canonicalize_market(market)
     n = len(candles)
@@ -682,12 +700,12 @@ def fit_hmm_regimes(
             "causal_mode": bool(causal_only or train_end is not None),
         }
 
-    if causal_only and train_end is not None and not (24 <= int(train_end) < n):
+    if train_end is not None and not (24 <= int(train_end) < n):
         labels = ["range"] * n
         return {
             "ok": False,
             "error": (
-                f"causal_only=True 要求 24 <= train_end < len(candles)"
+                f"指定训练截止或 causal_only=True 要求 24 <= train_end < len(candles)"
                 f"（当前 train_end={int(train_end)}, n={n}），禁止静默退化为全样本非因果 HMM"
             ),
             "count": n,
@@ -725,34 +743,45 @@ def fit_hmm_regimes(
             "train_end_idx": n,
         }
 
-    if train_end is not None and 24 <= int(train_end) < n:
-        fit_end = int(train_end)
-        use_causal = True
-    elif causal_only and train_end is None and n > 24:
-        # causal_only=True 且未显式指定 train_end 时，自动取严格样本内切分点做真实因果拟合
-        fit_end = max(24, min(n - 1, max(30, int(n * 0.6)) if n >= 50 else int(n * 0.6)))
-        use_causal = fit_end < n
-    else:
-        fit_end = int(train_end) if (train_end is not None and 24 <= int(train_end) <= n) else n
-        use_causal = False
-
-    obs, log_ret, rv = _build_hmm_observations(candles, fit_end=fit_end if use_causal else None)
+    use_causal = causal_only or train_end is not None
+    warmup = 24 if use_causal else 0
+    posteriors: list[dict[str, float]] = []
     if use_causal:
-        train_states, train_gamma, A, means, vars_, log_likelihood = _baum_welch_diag(
-            obs[:fit_end], n_states=4, n_iter=n_iter
-        )
-        sem_map = _map_states_to_semantics(train_states, log_ret[:fit_end], rv[:fit_end], means, n_states=4)
-        inv_map = {lbl: k for k, lbl in sem_map.items()}
-        pi_est = np.maximum(np.mean(train_gamma, axis=0), 1e-4)
-        pi_est /= np.sum(pi_est)
-        states, gamma = _forward_filter_causal(obs, A, means, vars_, pi=pi_est)
-        labels = [sem_map[int(s)] for s in states]
+        # 无显式切点时也使用固定历史长度，追加行情不能移动过去的重估日。
+        last_fit = int(train_end) if train_end is not None else n - 1
+        cuts = [warmup]
+        while 2 * cuts[-1] <= last_fit:
+            cuts.append(2 * cuts[-1])
+        if train_end is not None and cuts[-1] != last_fit:
+            cuts.append(last_fit)
+        fit_end = cuts[-1]
+        labels = ["range"] * warmup
+        posteriors = [dict.fromkeys(REGIME_LABELS, 0.25) for _ in range(warmup)]
+        for start, stop in zip(cuts, cuts[1:] + [n]):
+            # 标准化、初始波动率填充和状态含义也只能使用本段开始前的观测。
+            obs, log_ret, rv = _build_hmm_observations(candles[:stop], fit_end=start)
+            train_states, train_gamma, A, means, vars_, log_likelihood = _baum_welch_diag(
+                obs[:start], n_states=4, n_iter=n_iter
+            )
+            sem_map = _map_states_to_semantics(train_states, log_ret[:start], rv[:start], means, n_states=4)
+            inv_map = {lbl: k for k, lbl in sem_map.items()}
+            pi_est = np.maximum(np.mean(train_gamma, axis=0), 1e-4)
+            pi_est /= np.sum(pi_est)
+            states, gamma = _forward_filter_causal(obs, A, means, vars_, pi=pi_est)
+            labels.extend(sem_map[int(s)] for s in states[start:])
+            posteriors.extend(
+                {lbl: round(float(row[inv_map[lbl]]), 4) for lbl in REGIME_LABELS}
+                for row in gamma[start:]
+            )
     else:
+        fit_end = n
+        obs, log_ret, rv = _build_hmm_observations(candles)
         states, gamma, A, means, _vars, log_likelihood = _baum_welch_diag(obs, n_states=4, n_iter=n_iter)
         sem_map = _map_states_to_semantics(states, log_ret, rv, means, n_states=4)
         inv_map = {lbl: k for k, lbl in sem_map.items()}
         raw_labels = [sem_map[int(s)] for s in states]
         labels = _smooth_micro_flips(raw_labels, min_run=max(1, int(smooth_min_run)))
+        posteriors = [{lbl: round(float(row[inv_map[lbl]]), 4) for lbl in REGIME_LABELS} for row in gamma]
 
     # 构造与 REGIME_LABELS 顺序对齐的 4x4 转移矩阵
     tm: list[list[float]] = []
@@ -760,19 +789,13 @@ def fit_hmm_regimes(
         rk = inv_map[row_lbl]
         tm.append([round(float(A[rk, inv_map[col_lbl]]), 4) for col_lbl in REGIME_LABELS])
 
-    # 每根 K 线对应的语义后验概率
-    posteriors: list[dict[str, float]] = []
-    for t in range(n):
-        row = {lbl: round(float(gamma[t, inv_map[lbl]]), 4) for lbl in REGIME_LABELS}
-        posteriors.append(row)
-
     # 合并连续体制区间带（供前端 K 线直接叠绘背景）
     segments: list[dict[str, Any]] = []
     i = 0
     while i < n:
         j = i
         reg = labels[i]
-        while j < n and labels[j] == reg:
+        while j < n and labels[j] == reg and (i >= warmup or j < warmup):
             j += 1
         c_start = _safe_pos_price(candles[i].get("o"), _safe_pos_price(candles[i].get("c"), 0.0))
         c_end = _safe_pos_price(candles[j - 1].get("c"), c_start)
@@ -784,6 +807,7 @@ def fit_hmm_regimes(
             "start_ts": int(candles[i].get("t") or 0),
             "end_ts": int(candles[j - 1].get("t") or 0),
             "regime": reg,
+            **({"warmup": i < warmup} if use_causal else {}),
             "bar_count": j - i,
             "avg_prob": round(avg_prob, 4),
             "return_pct": round(seg_ret, 3),
@@ -847,6 +871,7 @@ def fit_hmm_regimes(
         "interval": norm_iv,
         "bars_per_year": bpy,
         "causal_mode": use_causal,
+        **({"warmup_bars": warmup} if use_causal else {}),
         "train_end_idx": fit_end,
         "candles_fingerprint": candles_fp,
         "provenance_hash": prov_hash,
@@ -865,6 +890,14 @@ def fit_hmm_regimes(
         "regime_stats": regime_stats,
         "regime_meta": REGIME_META,
     }
+
+
+def _lag_one_correlation(values: np.ndarray) -> float:
+    """任一侧为常量时相关性无定义，沿用原来的零修正。"""
+    if values.size < 5 or np.ptp(values[:-1]) == 0 or np.ptp(values[1:]) == 0:
+        return 0.0
+    rho = float(np.corrcoef(values[:-1], values[1:])[0, 1])
+    return rho if math.isfinite(rho) else 0.0
 
 
 def decompose_strategy_by_regime(
@@ -973,9 +1006,7 @@ def decompose_strategy_by_regime(
             d_sd = float(np.std(daily_r, ddof=1)) if daily_r.size > 1 else 0.0
             d_mu = float(np.mean(daily_r))
             if d_sd > 1e-12:
-                rho1 = float(np.corrcoef(daily_r[:-1], daily_r[1:])[0, 1]) if daily_r.size >= 5 else 0.0
-                if not math.isfinite(rho1):
-                    rho1 = 0.0
+                rho1 = _lag_one_correlation(daily_r)
                 lo_adj = math.sqrt(max(0.5, 1.0 + 2.0 * max(-0.25, min(0.65, rho1))))
                 shrink = math.sqrt(min(1.0, n_days / 14.0))
                 sharpe = float(((d_mu / d_sd) * math.sqrt(ann_days) / lo_adj) * shrink)
@@ -983,9 +1014,7 @@ def decompose_strategy_by_regime(
                 sharpe = 0.0
         elif std_bar > 1e-12 and cnt >= 3 and eff_days >= 3.0:
             # 无时间戳稀疏体制 / 非整数 bars_per_day / 日频及低频：按实际出现频率 sqrt(bpy * cnt / n) 年化
-            rho1 = float(np.corrcoef(sub[:-1], sub[1:])[0, 1]) if cnt >= 5 else 0.0
-            if not math.isfinite(rho1):
-                rho1 = 0.0
+            rho1 = _lag_one_correlation(sub)
             lo_adj = math.sqrt(max(0.5, 1.0 + 2.0 * max(-0.25, min(0.65, rho1))))
             shrink = math.sqrt(min(1.0, eff_days / 14.0))
             sharpe = float(((mean_r / std_bar) * math.sqrt(max(eff_bpy, 1e-6)) / lo_adj) * shrink)

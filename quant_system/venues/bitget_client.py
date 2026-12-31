@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
+    confirmed_fill,
+    SpotPosition,
     TransportFn,
     VenueCapabilities,
     decode_transport_result,
@@ -24,6 +27,12 @@ from quant_system.venues.base import (
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
+    spot_limit_terms,
+    spot_available,
+    verified_spot_open_orders,
+    verified_spot_order,
+    verified_spot_submission,
+    verify_order_terms,
     unpack_place_limit_args,
 )
 
@@ -145,7 +154,11 @@ class BitgetSpotClient:
         }
         url = f"{self.base_url}{path}" + (f"?{query_str}" if query_str else "")
         res = self._transport(method.upper(), url, headers, body_str.encode("utf-8") if body_str else None, self.timeout)
-        return _unwrap_bitget(decode_transport_result(res, "Bitget Spot"), "Bitget Spot")
+        payload = decode_transport_result(res, "Bitget Spot")
+        data = _unwrap_bitget(payload, "Bitget Spot")
+        if path == "/api/v2/spot/trade/unfilled-orders" and not str(payload.get("code", "")).strip():
+            raise BrokerError("blocked", "Bitget 现货挂单缺少返回状态")
+        return data
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
         want = {from_venue_symbol(s, "bitget") for s in symbols if str(s or "").strip()}
@@ -219,26 +232,36 @@ class BitgetSpotClient:
         data = self._signed_request("GET", "/api/v2/spot/account/assets")
         cash = 0.0
         positions: dict[str, Position] = {}
-        if isinstance(data, list):
-            for row in data:
-                if not isinstance(row, dict):
-                    continue
-                coin = str(row.get("coin") or "").strip().upper()
-                avail = to_float(row.get("available"), 0.0)
-                frozen = to_float(row.get("frozen"), 0.0)
-                total = avail + frozen
-                if coin in {"USDT", "USDC", "USD"}:
-                    cash += total
-                elif total > 1e-10 and coin:
-                    sym = f"{coin}USDT"
-                    positions[sym] = Position(symbol=sym, quantity=total, avg_price=0.0, market_value=0.0)
+        if not isinstance(data, list):
+            raise BrokerError("blocked", "Bitget 现货账户余额明细无效")
+        seen: set[str] = set()
+        for row in data:
+            if not isinstance(row, dict) or not isinstance(row.get("coin"), str):
+                raise BrokerError("blocked", "Bitget 现货资产明细无效")
+            coin = row["coin"].strip().upper()
+            if not coin or coin in seen:
+                raise BrokerError("blocked", "Bitget 资产币种缺失或重复")
+            seen.add(coin)
+            avail = to_float(row.get("available"), -1.0)
+            frozen = to_float(row.get("frozen"), -1.0)
+            locked = to_float(row.get("locked", 0), -1.0)
+            total = avail + frozen + locked
+            if min(avail, frozen, locked) < 0 or not math.isfinite(total):
+                raise BrokerError("blocked", "Bitget 可用或冻结数量无效")
+            avail = spot_available(row["available"])
+            if coin == "USDT":
+                cash = avail
+            elif total > 0:
+                sym = f"{coin}USDT"
+                positions[sym] = SpotPosition(symbol=sym, quantity=total, available_quantity=avail, avg_price=0.0, market_value=0.0)
         if positions:
             try:
                 qs = self.quotes(list(positions.keys()))
                 for sym, pos in list(positions.items()):
                     if sym in qs:
                         px = qs[sym].last
-                        positions[sym] = Position(symbol=sym, quantity=pos.quantity, avg_price=px, market_value=pos.quantity * px)
+                        positions[sym] = SpotPosition(symbol=sym, quantity=pos.quantity, available_quantity=pos.available_quantity,
+                                                      avg_price=px, market_value=pos.quantity * px)
             except BrokerError:
                 pass
         return str(account_id or "bitget_spot"), cash, positions
@@ -246,49 +269,51 @@ class BitgetSpotClient:
     def open_orders(self, account_id: str | None = None, *, now: datetime | None = None) -> list[OpenOrder]:
         del account_id
         now_dt = ensure_utc(now) if now is not None else ensure_utc(self._clock())
-        data = self._signed_request("GET", "/api/v2/spot/trade/unfilled-orders")
+        page_size = 100
+        data = self._signed_request("GET", "/api/v2/spot/trade/unfilled-orders", params={"limit": page_size})
+        rows = verified_spot_open_orders(data, "size")
+        if len(rows) >= page_size:
+            raise BrokerError("blocked", "Bitget 现货挂单首个分页已满，无法核实完整列表")
         out: list[OpenOrder] = []
-        if isinstance(data, list):
-            for row in data:
-                if not isinstance(row, dict):
-                    continue
-                out.append(
-                    OpenOrder(
-                        order_id=str(row.get("orderId") or ""),
-                        symbol=from_venue_symbol(str(row.get("symbol") or ""), "bitget"),
-                        side=str(row.get("side") or "buy").upper(),
-                        quantity=to_float(row.get("size"), 0.0),
-                        filled_quantity=to_float(row.get("baseVolume"), 0.0),
-                        limit_price=to_float(row.get("priceAvg") or row.get("price"), 0.0),
-                        status=_normalize_bitget_status(row.get("status")),
-                        created_at=ms_to_utc(row.get("cTime"), fallback=now_dt),
-                    )
+        for row in rows:
+            out.append(
+                OpenOrder(
+                    order_id=str(row["orderId"]).strip(),
+                    symbol=from_venue_symbol(row["symbol"], "bitget"),
+                    side=row["side"].strip().upper(),
+                    quantity=to_float(row["size"]),
+                    filled_quantity=to_float(row.get("baseVolume"), 0.0),
+                    limit_price=to_float(row.get("priceAvg") or row.get("price"), 0.0),
+                    status=_normalize_bitget_status(row.get("status")),
+                    created_at=ms_to_utc(row.get("cTime"), fallback=now_dt),
                 )
+            )
         return out
 
     supports_native_client_order_id = True
 
-    def place_limit(self, *args: Any, **kwargs: Any) -> str:
+    def place_limit(self, *args: Any, report_submission: Any = None, **kwargs: Any) -> str:
         client_order_id = kwargs.pop("client_order_id", None) or kwargs.pop("clientOid", None)
         _acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         clean_side = str(side or "").strip().lower()
         if clean_side not in {"buy", "sell"}:
             raise BrokerError("rejected", f"Bitget 不支持的下单方向: {side}")
+        size, price = spot_limit_terms(self, sym, clean_side, qty, limit_price, report_submission)
         body: dict[str, Any] = {
             "symbol": to_venue_symbol(sym, "bitget"),
             "side": clean_side,
             "orderType": "limit",
             "force": "gtc",
-            "price": f"{limit_price:.6f}".rstrip("0").rstrip("."),
-            "size": f"{qty:.6f}".rstrip("0").rstrip("."),
+            "price": price,
+            "size": size,
         }
         if client_order_id is not None and str(client_order_id).strip():
             body["clientOid"] = str(client_order_id).strip()[:40]
         data = self._signed_request("POST", "/api/v2/spot/trade/place-order", body=body)
-        oid = str(data.get("orderId") or "") if isinstance(data, dict) else ""
-        if not oid:
-            raise BrokerError("rejected", f"Bitget 下单未返回 orderId: {data}")
-        return oid
+        return verified_spot_submission(
+            data, body["symbol"], clean_side, float(size), body.get("clientOid"), quantity_key="size",
+            client_key="clientOid", fill_key="baseVolume", report=report_submission, price=float(price),
+        )
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
         _acct, order_id, sym = unpack_order_ref_args(*args, **kwargs)
@@ -316,27 +341,27 @@ class BitgetSpotClient:
             if is_order_not_found_error(err):
                 return None
             raise
-        item = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else None)
-        if not isinstance(item, dict) or not str(item.get("orderId") or "").strip():
+        if not data:
             return None
+        item = verified_spot_order(data, to_venue_symbol(symbol or "", self.venue_id), client_ref=("clientOid", cid))
         return {
-            "order_id": str(item.get("orderId") or "").strip(),
-            "client_order_id": str(item.get("clientOid") or cid),
-            "symbol": from_venue_symbol(str(item.get("symbol") or symbol or ""), "bitget"),
+            "order_id": str(item["orderId"]).strip(),
+            "client_order_id": item["clientOid"],
+            "symbol": from_venue_symbol(item["symbol"], "bitget"),
             "side": str(item.get("side") or "").strip().upper(),
             "quantity": to_float(item.get("size"), 0.0),
-            "filled_quantity": to_float(item.get("baseVolume"), 0.0),
+            "filled_quantity": confirmed_fill(item.get("baseVolume"), item.get("status")),
             "limit_price": to_float(item.get("price"), 0.0),
             "status": _normalize_bitget_status(item.get("status")),
         }
 
-    def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
-        _acct, order_id, _sym = unpack_order_ref_args(*args, **kwargs)
+    def get_order_status(self, *args: Any, expected_order: dict | None = None, **kwargs: Any) -> tuple[str, float]:
+        _acct, order_id, sym = unpack_order_ref_args(*args, **kwargs)
         data = self._signed_request("GET", "/api/v2/spot/trade/orderInfo", params={"orderId": order_id})
-        item = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
-        if not isinstance(item, dict):
-            return "UNKNOWN", 0.0
-        return _normalize_bitget_status(item.get("status")), to_float(item.get("baseVolume"), 0.0)
+        item = verified_spot_order(data, to_venue_symbol(sym or "", self.venue_id), order_id)
+        verify_order_terms(item, expected_order, "size", "clientOid")
+        status = _normalize_bitget_status(item.get("status"))
+        return status, confirmed_fill(item.get("baseVolume"), status)
 
     def test_connection(self) -> dict[str, Any]:
         t0 = time.monotonic()

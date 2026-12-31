@@ -130,6 +130,8 @@ def _call_http_getter(getter: Callable[..., Any], url: str, timeout: float) -> A
 
 
 def _default_http_get_text(url: str, timeout: float = 10.0) -> str:
+    from quant_system.venues.base import open_url_live
+
     req = urllib.request.Request(
         url,
         headers={
@@ -137,7 +139,7 @@ def _default_http_get_text(url: str, timeout: float = 10.0) -> str:
             "Accept": "text/csv,text/plain,*/*",
         },
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_url_live(req, timeout=timeout) as resp:
         return resp.read(16 * 1024 * 1024).decode("utf-8", errors="replace")
 
 
@@ -256,6 +258,8 @@ def sync_sec_edgar_pit_to_warehouse(
     def _live_get_json(url: str, timeout: float = 12.0) -> Any:
         import gzip
 
+        from quant_system.venues.base import open_url_live
+
         sec_8k_reader.throttle_sec_request()
         req = urllib.request.Request(
             url,
@@ -265,7 +269,7 @@ def sync_sec_edgar_pit_to_warehouse(
                 "Accept-Encoding": "gzip, deflate",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_url_live(req, timeout=timeout) as resp:
             raw_bytes = resp.read(16 * 1024 * 1024)
             if str(resp.headers.get("Content-Encoding") or "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
                 raw_bytes = gzip.decompress(raw_bytes)

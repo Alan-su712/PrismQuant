@@ -382,6 +382,8 @@ def test_p0_s2_http_5xx_and_408_classified_as_network_and_preserve_wal(
 
 
 class _SlowFailCloseAdapter:
+    observed_at = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+
     profile = ExchangeProfile(
         venue_id="binance",
         display_name="Binance",
@@ -485,16 +487,12 @@ class _SlowFailCloseAdapter:
 
 
 def test_p0_s3_slow_loops_rollback_on_sync_failure_and_block_reopen(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, futures_history
 ) -> None:
     """Alpha-X 与 Meta-Carry 4h 两大慢循环在 sync_live_fsm_events 失败时必须恢复持仓、写 pending_reconcile 并阻断同标的重开。"""
     t0 = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
-    atomic_write_json(
-        tmp_path / "futures_paper_ledger.json",
-        {"fills": [{"symbol": "SOLUSDT", "idx": i} for i in range(5)]},
-    )
-
     for strat_mode in ("alpha_x", "meta_carry_4h"):
+        futures_history(strategy=strat_mode)
         cfg_p = tmp_path / f"rt_{strat_mode}.json"
         save_runtime_config(
             UserRuntimeConfig(
@@ -533,6 +531,7 @@ def test_p0_s3_slow_loops_rollback_on_sync_failure_and_block_reopen(
 
         # 价格跌破止损 98.0 -> 95.0，触发 CLOSED 事件，但 flatten_position 报错！
         ad = _SlowFailCloseAdapter(mark_px=95.0, fail_flatten=True)
+        ad.observed_at = t0 + timedelta(minutes=10)
         if strat_mode == "meta_carry_4h":
             monkeypatch.setattr(
                 "quant_system.research_os.institutional_portfolio_engine.compute_live_crypto_meta_carry_weights",
@@ -560,7 +559,7 @@ def test_p0_s3_slow_loops_rollback_on_sync_failure_and_block_reopen(
 
 
 def test_p0_s3_kill_monitor_backoff_velocity_breaker_isolation_and_min_paper_trades(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, futures_history
 ) -> None:
     """验证 _CryptoKillMonitor 清空后退避 3~5s 与 429 进一步退避、速度熔断器按 (venue, ks) 隔离、以及 <5 笔模拟闭环被 CryptoLiveGate 拦截。"""
     # 1) 熔断器实例隔离
@@ -645,7 +644,7 @@ def test_p0_s3_kill_monitor_backoff_velocity_breaker_isolation_and_min_paper_tra
         cfg_no_pt,
     )
     # 仅写入 2 笔模拟闭环（< 5 笔门槛）
-    atomic_write_json(sub_dir / "futures_paper_ledger.json", {"fills": [{"idx": 0}, {"idx": 1}]})
+    futures_history(root=sub_dir, count=2)
     ad_blk = _SlowFailCloseAdapter(mark_px=100.0, fail_flatten=False)
     res_blk = crypto_runner.run_alpha_x_cycle(
         venue_id="binance",
@@ -753,11 +752,13 @@ def test_p0_s4_s5_q1_perp_adapters_leverage_okx_ctval_bybit_uta_flatten_order_an
         p = urllib.parse.urlparse(url).path
         bn_seq.append(f"{method} {p}")
         if p == "/fapi/v2/positionRisk":
-            return [{"symbol": "BTCUSDT", "positionAmt": "0.1"}]
+            return [{"symbol": "BTCUSDT", "positionAmt": "0" if "POST /fapi/v1/order" in bn_seq else "0.1"}]
         if p == "/fapi/v1/order" and method == "POST":
             if bn_fail_close["on"]:
                 raise BrokerError("network", "close order failed")
-            return {"orderId": 1, "status": "FILLED"}
+            return {"orderId": 1, "status": "FILLED", "executedQty": "0.1", "symbol": "BTCUSDT", "side": "SELL"}
+        if p == "/fapi/v1/openOrders":
+            return [{"symbol": "BTCUSDT", "reduceOnly": True}]
         return {"code": 200}
 
     bn_fl = BinanceFuturesClient(api_key="k", api_secret="s", transport=_bn_flat_tr)

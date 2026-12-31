@@ -12,7 +12,7 @@
 
 ### 本地優先的開源量化研究與交易作業系統
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · 基於 Lumen OS 2.0 (`v0.41.0`) · 專為獨立量化交易者打造的機構級研究與執行底座**
+**A [PRISM Studio](https://github.com/prismquant-studio) project · 基於 Lumen OS 2.0 (`v0.42.0`) · 專為獨立量化交易者打造的機構級研究與執行底座**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · **繁體中文** · [日本語](README_JA.md) · [한국어](README_KO.md) · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 

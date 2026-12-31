@@ -77,6 +77,9 @@ def _is_valid_public_ipv4(ip: str) -> bool:
 def _discover_fastest_schwab_edge_ip(*, force: bool = False) -> str | None:
     """通过官方 DoH 并发探测就近 Akamai 边缘 IP（严格校验 api.schwabapi.com TLS 证书），绕开代理 TUN 绕路。"""
     global _FASTEST_EDGE_IP, _FASTEST_EDGE_TS
+    from quant_system.net.market_proxy import market_proxy
+    if market_proxy():
+        return None
     now = time.monotonic()
     with _EDGE_IP_LOCK:
         if not force and _FASTEST_EDGE_IP and (now - _FASTEST_EDGE_TS) < 1800.0:
@@ -139,6 +142,9 @@ def _discover_fastest_schwab_edge_ip(*, force: bool = False) -> str | None:
 
 
 def _has_explicit_user_proxy() -> bool:
+    from quant_system.net.market_proxy import market_proxy
+    if market_proxy():
+        return True
     try:
         from quant_system.runtime_config import load_runtime_config
 
@@ -178,7 +184,11 @@ def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_dir
         def handle_request(self, request: httpx.Request) -> httpx.Response:
             global _LAST_SCHWAB_ACTIVITY_TS, _FASTEST_EDGE_IP
             _LAST_SCHWAB_ACTIVITY_TS = time.monotonic()
-            edge_ip = self._get_edge_ip()
+            from quant_system.net.market_proxy import market_proxy
+            pin = market_proxy()
+            if pin and proxy_url != pin:
+                raise httpx.ConnectError("行情代理已切换", request=request)
+            edge_ip = None if pin else self._get_edge_ip()
             if edge_ip and request.url.host == _SCHWAB_API_HOST and request.url.scheme == "https":
                 edge_url = request.url.copy_with(host=edge_ip)
                 headers = request.headers.copy()
@@ -206,7 +216,11 @@ def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_dir
                         return self._fallback_transport.handle_request(request)
                     raise
             self.fallback_hits += 1
-            return self._fallback_transport.handle_request(request)
+            response = self._fallback_transport.handle_request(request)
+            if pin and request.method in {"GET", "HEAD"} and pin != market_proxy():
+                response.close()
+                raise httpx.ReadError("行情代理已切换", request=request)
+            return response
 
         def close(self) -> None:
             for tr in (self._edge_transport, self._fallback_transport):
@@ -220,17 +234,23 @@ def _build_schwab_low_latency_transport(proxy_url: str | None, *, allow_edge_dir
 
 def _install_low_latency_transport(schwab_client: object, proxy_map: dict[str, str]) -> None:
     """升级 schwab-py 默认 5 秒即断的 httpx 连接池至 90s Keep-Alive + 就近边缘路由（同步清掉 _mounts 里的旧代理传输器）。"""
+    from quant_system.net.market_proxy import market_proxy
+    pin = market_proxy()
     try:
         import httpx
     except ImportError:
+        if pin:
+            raise SchwabOAuthError("无法启用指定行情代理") from None
         return
     session = getattr(schwab_client, "session", None)
-    if session is None:
-        return
     old_tr = getattr(session, "_transport", None)
     if not isinstance(old_tr, httpx.BaseTransport):
+        if pin:
+            raise SchwabOAuthError("当前嘉信客户端不支持指定行情代理")
         return
     proxy_url = str(proxy_map.get("https") or proxy_map.get("http") or "").strip() or None
+    if pin and proxy_url != pin:
+        raise SchwabOAuthError("行情代理已切换")
     allow_edge = not _has_explicit_user_proxy()
     new_tr = _build_schwab_low_latency_transport(proxy_url, allow_edge_direct=allow_edge)
     old_mounts = getattr(session, "_mounts", None)
@@ -318,6 +338,9 @@ def warmup_client_async(*, keepalive: bool = True) -> bool:
 
 
 def _current_proxy_map() -> dict[str, str]:
+    from quant_system.net.market_proxy import market_proxy
+    if pin := market_proxy():
+        return {"http": pin, "https": pin}
     try:
         from quant_system.venues.base import _resolve_live_proxies
 
@@ -644,14 +667,15 @@ def client():
                 from schwab.auth import client_from_access_functions
         except ImportError:
             raise SchwabOAuthError("缺少嘉信 OAuth 组件，请先安装项目依赖") from None
-        _CLIENT = client_from_access_functions(
+        candidate = client_from_access_functions(
             client_id,
             client_secret,
             _read_token,
             save_token,
             enforce_enums=False,
         )
-        _install_low_latency_transport(_CLIENT, proxy_map)
+        _install_low_latency_transport(candidate, proxy_map)
+        _CLIENT = candidate
         _CLIENT_STORE_MTIME_NS = mtime
         _CLIENT_STORE_PATH = store_path_sig
         _CLIENT_PROXY_SIG = proxy_sig

@@ -685,12 +685,15 @@ def test_okx_spot_and_swap_auto_failover_and_no_post_replay() -> None:
     assert len(swap_urls) == 2
 
 
-def test_make_json_transport_idempotent_retry_and_localhost_bypass(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_make_json_transport_idempotent_retry_and_localhost_bypass(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """验证底层传输层：POST 绝不自动重试、GET 允许重试、localhost/127.0.0.1（如 IBKR）强制绕过外部代理直连。"""
     import urllib.error
     from quant_system.broker.base import BrokerError
     from quant_system.venues import base as vbase
 
+    pin = tmp_path / "market.pin"
+    pin.write_text("http://127.0.0.1:7892")
+    monkeypatch.setenv("PRISMQUANT_MARKET_PROXY_FILE", str(pin))
     # 1. localhost / 127.0.0.1 必须强制绕过外部代理
     monkeypatch.setattr(vbase.urllib.request, "getproxies", lambda: {"http": "http://127.0.0.1:7892", "https": "http://127.0.0.1:7892"})
     assert vbase._resolve_live_proxies("https://localhost:5000/v1/api/iserver/auth/status") == {}
@@ -722,7 +725,7 @@ def test_make_json_transport_idempotent_retry_and_localhost_bypass(monkeypatch: 
     assert [m for m, th in calls if th == main_thread] == ["GET", "GET", "GET"]
 
 
-def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     """验证 Bybit/OKX WebSocket 备用域名轮换与 Schwab OAuth 代理变更自动重建客户端。"""
     from quant_system.prism_core.realtime.ws_stream import CryptoRealtimeFeed
     from quant_system.broker import schwab_oauth
@@ -741,7 +744,11 @@ def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: 
     assert o0 == "wss://ws.okx.com:8443/ws/v5/public"
     assert o1 == "wss://wsmy.okx.com:8443/ws/v5/public"
 
-    # Schwab proxy-watch：代理指纹变动后强制重建客户端并关闭旧 session
+    import httpx
+    pin = tmp_path / "market.pin"
+    pin.write_text("http://127.0.0.1:7890")
+    monkeypatch.setenv("PRISMQUANT_MARKET_PROXY_FILE", str(pin))
+    # 代理绑定变动后必须重建嘉信客户端并关闭旧连接。
     closed_sessions: list[int] = []
     created_count = 0
 
@@ -751,22 +758,22 @@ def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: 
             self.token = {"access_token": "tok"}
 
         def close(self) -> None:
+            self._transport.close()
             closed_sessions.append(self.idx)
 
     class FakeClient:
         def __init__(self, idx: int) -> None:
             self.session = FakeSession(idx)
+            self.session._transport = httpx.MockTransport(lambda _: pytest.fail("意外访问外网"))
 
     def fake_factory(*args, **kwargs):
         nonlocal created_count
         created_count += 1
         return FakeClient(created_count)
 
-    proxy_state = {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
     import os
 
     _saved_proxy_env = {k: os.environ.get(k) for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
-    monkeypatch.setattr(schwab_oauth, "_current_proxy_map", lambda: dict(proxy_state))
     monkeypatch.setattr(schwab_oauth, "_store_mtime_ns", lambda: 12345)
     monkeypatch.setattr(schwab_oauth, "_read_store", lambda: {"client_id": "cid", "client_secret": "csec"})
     monkeypatch.setattr(schwab_oauth, "_read_token", lambda: {"token": {"access_token": "tok"}})
@@ -779,9 +786,7 @@ def test_ws_stream_rotates_backup_endpoints_and_schwab_proxy_watch(monkeypatch: 
         c2 = schwab_oauth.client()
         assert c1 is c2
         assert created_count == 1
-        # 切换系统代理端口 -> 自动重建客户端并关闭旧 session
-        proxy_state["http"] = "http://127.0.0.1:7892"
-        proxy_state["https"] = "http://127.0.0.1:7892"
+        pin.write_text("http://127.0.0.1:7892")
         c3 = schwab_oauth.client()
         assert c3 is not c1
         assert created_count == 2
@@ -829,7 +834,7 @@ def test_all_crypto_clients_auto_recover_from_clock_drift_errors() -> None:
         req_ts = int(headers["X-BAPI-TIMESTAMP"])
         if req_ts - server_ms > 1000:
             return {"retCode": 10002, "retMsg": "invalid request, please check your server timestamp or recv_window"}
-        return {"retCode": 0, "retMsg": "OK", "result": {"list": [{"coin": [{"coin": "USDT", "walletBalance": "88.0", "usdValue": "88.0"}]}]}}
+        return {"retCode": 0, "retMsg": "OK", "result": {"list": [{"coin": [{"coin": "USDT", "walletBalance": "88.0", "locked": "0", "usdValue": "88.0"}]}]}}
 
     bb = BybitSpotClient(api_key="k", api_secret="s", transport=bb_transport, clock=lambda: local_ahead_dt)
     _, cash_bb, _ = bb.account_snapshot()
@@ -927,8 +932,11 @@ def test_schwab_token_bucket_burst_account_hash_cache_and_ibkr_conid_cache() -> 
     ibkr_client.clear_ibkr_process_caches()
 
 
-def test_schwab_edge_transport_keepalive_and_failover(monkeypatch: pytest.MonkeyPatch) -> None:
-    """验证嘉信专用 Transport 具备 90s Keep-Alive、SNI 边缘直连与异常无缝回退能力。"""
+def test_schwab_edge_transport_keepalive_and_failover(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """保留 90 秒连接池。即使发现边缘地址，代理故障也不能触发直连。"""
+    pin = tmp_path / "market.pin"
+    pin.write_text("http://127.0.0.1:7892")
+    monkeypatch.setenv("PRISMQUANT_MARKET_PROXY_FILE", str(pin))
     import httpx
     from quant_system.broker import schwab_oauth
 
@@ -938,33 +946,26 @@ def test_schwab_edge_transport_keepalive_and_failover(monkeypatch: pytest.Monkey
         assert tr._edge_transport._pool._keepalive_expiry == 90.0
         assert tr._fallback_transport._pool._keepalive_expiry == 90.0
 
-        # 模拟发现最快官方边缘 IP，验证发往 api.schwabapi.com 的请求走边缘 IP + 严格 SNI
-        seen_edge: list[tuple[str, str, str]] = []
-        seen_fallback: list[str] = []
+        seen = []
 
-        def fake_edge(req: httpx.Request) -> httpx.Response:
-            seen_edge.append((req.url.host, req.headers.get("host", ""), str((req.extensions or {}).get("sni_hostname", ""))))
-            if len(seen_edge) == 2:
-                raise httpx.ConnectError("edge ip unreachable")
+        def via_proxy(req: httpx.Request) -> httpx.Response:
+            seen.append((req.url.host, req.headers["host"]))
+            if len(seen) == 2:
+                raise httpx.ConnectError("模拟代理断开")
             return httpx.Response(200, json={"ok": True})
 
-        def fake_fb(req: httpx.Request) -> httpx.Response:
-            seen_fallback.append(req.url.host)
-            return httpx.Response(200, json={"fallback": True})
-
-        monkeypatch.setattr(tr._edge_transport, "handle_request", fake_edge)
-        monkeypatch.setattr(tr._fallback_transport, "handle_request", fake_fb)
-        monkeypatch.setattr(schwab_oauth, "_FASTEST_EDGE_IP", "23.61.202.75")
-
-        r1 = tr.handle_request(httpx.Request("GET", "https://api.schwabapi.com/marketdata/v1/quotes?symbols=SPY"))
-        assert r1.status_code == 200
-        assert seen_edge[0] == ("23.61.202.75", "api.schwabapi.com", "api.schwabapi.com")
-
-        # 第 2 次边缘 IP 断连 -> 自动清空坏边缘 IP 并无缝回退默认域名链路
-        r2 = tr.handle_request(httpx.Request("GET", "https://api.schwabapi.com/marketdata/v1/quotes?symbols=SPY"))
-        assert r2.status_code == 200
-        assert seen_fallback == ["api.schwabapi.com"]
-        assert schwab_oauth._FASTEST_EDGE_IP is None
+        monkeypatch.setattr(tr._edge_transport, "handle_request", lambda _: pytest.fail("绕过指定代理"))
+        monkeypatch.setattr(tr._fallback_transport, "handle_request", via_proxy)
+        monkeypatch.setattr(schwab_oauth, "_FASTEST_EDGE_IP", "192.0.2.1")
+        req = httpx.Request("GET", "https://api.schwabapi.com/marketdata/v1/quotes?symbols=SPY")
+        assert tr.handle_request(req).status_code == 200
+        with pytest.raises(httpx.ConnectError, match="模拟代理断开"):
+            tr.handle_request(req)
+        pin.write_text("http://127.0.0.1:7893")
+        with pytest.raises(httpx.ConnectError, match="行情代理已切换"):
+            tr.handle_request(req)
+        assert seen == [("api.schwabapi.com", "api.schwabapi.com")] * 2
+        assert tr.edge_hits == 0
     finally:
         tr.close()
 

@@ -23,7 +23,7 @@ public sealed class CodeViewerDialog : Window
 
         var shell = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Dialog,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(18, 14),
         };
@@ -31,8 +31,8 @@ public sealed class CodeViewerDialog : Window
 
         var grid = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
         var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 10) };
-        var titleTb = new TextBlock { Text = title, FontSize = 14.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var titleTb = new TextBlock { Text = title, FontSize = UiScale.Label, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Gap };
         var copyBtn = new Button { Content = "复制全部", Classes = { "ghost" }, Padding = new Thickness(10, 4) };
         copyBtn.Click += async (_, _) =>
         {
@@ -43,7 +43,7 @@ public sealed class CodeViewerDialog : Window
             }
             catch { }
         };
-        var closeBtn = new Button { Content = UiFactory.MakeIcon("IconClose", 12), Classes = { "icon-btn" }, Width = 28, Height = 28 };
+        var closeBtn = new Button { Content = UiFactory.MakeIcon("IconClose", 12), Classes = { "icon-btn" }, Width = 28, Height = UiScale.DenseRow };
         closeBtn.Click += (_, _) => Close();
         btnRow.Children.Add(copyBtn);
         btnRow.Children.Add(closeBtn);
@@ -59,8 +59,8 @@ public sealed class CodeViewerDialog : Window
             IsReadOnly = true,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
-            FontSize = 12,
-            CornerRadius = new CornerRadius(8),
+            FontSize = UiScale.Caption,
+            CornerRadius = UiScale.Medium,
             VerticalContentAlignment = VerticalAlignment.Top,
         };
         tb.Bind(TextBox.FontFamilyProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("FontMono"));
@@ -74,9 +74,9 @@ public sealed class CodeViewerDialog : Window
 
         Title = LocaleService.Tr(Title);
         LocaleService.ApplyToTree(this);
+        NativeWindowChrome.ApplyWin11Acrylic(this);
         Opened += (_, _) =>
         {
-            NativeWindowChrome.ApplyWin11Acrylic(this);
             LocaleService.ApplyToTree(this);
             MotionEngine.PlayDialogIn(shell);
         };

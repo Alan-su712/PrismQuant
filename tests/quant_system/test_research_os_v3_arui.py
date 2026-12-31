@@ -62,7 +62,7 @@ def test_footprint_va_migration_and_duckdb_persistence(tmp_path: Path) -> None:
 
     res = build_footprint_and_va_migration(loaded, num_bars=12, price_levels=14, source="unit_test_ticks")
     assert res["ok"] is True
-    assert res["is_real_ticks"] is True
+    assert res["is_real_ticks"] is False and res["data_kind"] == "unverified"
     assert len(res["footprint_bars"]) == 12
     assert res["va_migration"]["direction"] == "up_shift"
     assert res["va_migration"]["poc_shift_bps"] > 50.0

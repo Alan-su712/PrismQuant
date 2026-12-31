@@ -7,17 +7,13 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Controls;
 
-/// <summary>
-/// Lumen AI Co-Pilot 独立可自由拖动居中亚克力指挥官窗口（Ctrl+J 呼出）：
-/// - 真正接入后端 POST /api/copilot/chat，直连用户配置的真实大模型（Ollama / DeepSeek / OpenAI / Gemini / Qwen / OpenRouter 等）
-/// - 自动注入嘉信实盘只读账户与 8 笔持仓、Alpha-X 加密、Polymarket 预测与风控预警作为只读上下文
-/// - 支持真正的多轮上下文对话记忆、真实模型标识与耗时展示，绝不使用假模板冒充 AI
-/// </summary>
-public sealed class LumenCopilotWindow : Window
+/// <summary>本机诊断和模型对话隔离，本机结果不加入对话历史。</summary>
+public sealed partial class LumenCopilotWindow : Window
 {
     private readonly WorkstationHost _host;
     private readonly Func<string> _getActiveContext;
@@ -26,7 +22,7 @@ public sealed class LumenCopilotWindow : Window
     private readonly TextBlock _ctxBadgeTxt;
     private readonly TextBlock _modelBadgeTxt;
     private readonly SkiaThinkingOrbControl _headerOrb = new() { Width = 34, Height = 34, State = ThinkingOrbState.Idle, Margin = new Thickness(0, 0, 8, 0) };
-    private readonly StackPanel _feedSp = new() { Spacing = 10 };
+    private readonly StackPanel _feedSp = new() { Spacing = UiScale.Gap };
     private readonly ScrollViewer _feedScroll;
     private readonly TextBox _promptBox;
     private readonly Button _btnSend;
@@ -34,13 +30,25 @@ public sealed class LumenCopilotWindow : Window
     private CancellationTokenSource? _activeGenCts;
     private bool _userScrolledUp;
     private bool _busy;
+    private bool _closingSession;
+
+    internal void EndSession()
+    {
+        _closingSession = true;
+        _activeGenCts?.Cancel();
+        _pin = null;
+        _chatHistory.Clear();
+        _promptBox.Text = "";
+        _feedSp.Children.Clear();
+        Close();
+    }
 
     public LumenCopilotWindow(WorkstationHost host, Func<string> getActiveContext)
     {
         _host = host;
         _getActiveContext = getActiveContext;
 
-        Title = "Lumen AI Co-Pilot 指挥官";
+        Title = "AI Copilot";
         Width = 680;
         Height = 660;
         MinWidth = 480;
@@ -58,27 +66,34 @@ public sealed class LumenCopilotWindow : Window
             Background = Brushes.Transparent,
         };
         var logo = _headerOrb;
-        var titleSp = new StackPanel { Spacing = 3 };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(new TextBlock { Text = "Lumen AI Co-Pilot 指挥官", FontSize = 14.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        var modelBadge = UiFactory.Badge("真实大模型直连", out _modelBadgeTxt, "#22C55E", "#2422C55E");
+        var titleSp = new StackPanel { Spacing = UiScale.Unit };
+        var titleRow = new Grid { ColumnDefinitions = new("Auto,*"), ColumnSpacing = UiScale.Gap, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new TextBlock { Text = "AI Copilot", Tag = "keep_locale", FontSize = UiScale.Label, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var modelBadge = UiFactory.Badge("模型待核对", out _modelBadgeTxt, "#94A3B8", "#2494A3B8");
+        _modelBadgeTxt.Bind(TextBlock.ForegroundProperty, UiFactory.DynRes("TextPrimaryBrush"));
+        _modelBadgeTxt.TextTrimming = TextTrimming.CharacterEllipsis;
+        modelBadge.HorizontalAlignment = HorizontalAlignment.Left;
+        Grid.SetColumn(modelBadge, 1);
         titleRow.Children.Add(modelBadge);
         var ctxBadge = UiFactory.Badge("上下文：同步中…", out _ctxBadgeTxt, "#A78BFA", "#24A78BFA");
+        _ctxBadgeTxt.Bind(TextBlock.ForegroundProperty, UiFactory.DynRes("TextPrimaryBrush"));
         ctxBadge.HorizontalAlignment = HorizontalAlignment.Left;
         titleSp.Children.Add(titleRow);
         titleSp.Children.Add(ctxBadge);
 
-        var hdrBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        var bCfgLlm = new Button { Content = "切换模型", Classes = { "ghost" }, Padding = new Thickness(8, 3.5), FontSize = 11 };
+        var hdrBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit, VerticalAlignment = VerticalAlignment.Center };
+        var bCfgLlm = new Button { Content = "切换模型", Classes = { "ghost" }, Padding = new Thickness(8, 3.5), FontSize = UiScale.Caption };
         bCfgLlm.Click += (_, _) => _host.NavigateToSettingsSection("llm");
-        var bClear = new Button { Content = "清空对话", Classes = { "ghost" }, Padding = new Thickness(8, 3.5), FontSize = 11 };
+        var bClear = new Button { Content = "清空对话", Classes = { "ghost" }, Padding = new Thickness(8, 3.5), FontSize = UiScale.Caption };
         bClear.Click += (_, _) =>
         {
+            CancelActiveGeneration();
+            _pin = null;
             _chatHistory.Clear();
             _feedSp.Children.Clear();
-            AddMessageCard("Lumen Co-Pilot", "多轮对话记忆已清空。你可以自由提问任何量化问题、让我分析你的嘉信实盘持仓，或审批 MCP Agent 提案。", isUser: false);
+            AddMessageCard("Lumen Co-Pilot", "已清空对话。本机检查可在模型离线时使用。", isUser: false);
         };
-        var bClose = new Button { Content = UiFactory.MakeIcon("IconClose", 12), Classes = { "icon-btn" }, Width = 28, Height = 28 };
+        var bClose = new Button { Content = UiFactory.MakeIcon("IconClose", 12), Classes = { "icon-btn" }, Width = 28, Height = UiScale.DenseRow };
         bClose.Click += (_, _) => Hide();
         hdrBtns.Children.Add(bCfgLlm); hdrBtns.Children.Add(bClear); hdrBtns.Children.Add(bClose);
 
@@ -86,26 +101,27 @@ public sealed class LumenCopilotWindow : Window
         hdr.Children.Add(logo); hdr.Children.Add(titleSp); hdr.Children.Add(hdrBtns);
         hdr.PointerPressed += (_, e) =>
         {
-            if (e.Source is Button) return;
+            if (e.Source is Button || e.Source is Visual child && child.FindAncestorOfType<Button>() != null) return;
             if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) BeginMoveDrag(e);
         };
 
-        var hdrWrap = new Border { BorderThickness = new Thickness(0, 0, 0, 1), Child = hdr };
+        var hdrWrap = new Border { Child = hdr };
         hdrWrap.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
         // ─── 2. 快捷机构指令胶囊 ──────────────────────────────────────
         var quickWrap = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 10, 16, 6) };
+        AddResearchTools(quickWrap);
         foreach (var (lbl, q) in new[]
         {
-            ("分析嘉信实盘持仓与风险", "请逐项分析我嘉信理财（Charles Schwab）实盘账户当前的净值、盈亏、单票集中度风险，并给出具体的降集中度与对冲建议"),
-            ("今日跨市场作战简报", "请结合我当前美股实盘、模拟盘、Alpha-X 加密和 Polymarket 预测市场数据，生成一份简洁的今日作战简报"),
-            ("诊断组合风控与杠杆", "请检查我跨市场的仓位、现金缓冲与保证金风险，告诉我最需要优先处理的 3 个风险点"),
-            ("拉取 Agent 待审批提案", "__PROPOSALS__"),
-            ("执行全市场对账审计", "__RECONCILE__"),
+            ("实盘持仓", "__LIVE__"),
+            ("账户来源", "__SOURCES__"),
+            ("持仓集中度", "__WEIGHTS__"),
+            ("待审批提案", "__PROPOSALS__"),
+            ("读取对账结果", "__RECONCILE__"),
         })
         {
             string capQ = q;
-            var btn = new Button { Content = lbl, Classes = { "ghost" }, Padding = new Thickness(9, 4), FontSize = 11.5, Margin = new Thickness(0, 0, 6, 6) };
+            var btn = new Button { Content = lbl, Classes = { "ghost" }, Padding = new Thickness(9, 4), FontSize = UiScale.Caption, Margin = new Thickness(0, 0, 6, 6) };
             btn.Click += async (_, _) => await HandlePromptAsync(capQ);
             quickWrap.Children.Add(btn);
         }
@@ -116,9 +132,9 @@ public sealed class LumenCopilotWindow : Window
         {
             Content = "↓ 新内容 · 回到最新",
             Classes = { "primary" },
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(12, 4),
-            FontSize = 11,
+            CornerRadius = UiScale.Medium,
+            Padding = UiScale.ButtonPadding,
+            FontSize = UiScale.Caption,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 0, 10),
@@ -143,8 +159,10 @@ public sealed class LumenCopilotWindow : Window
         feedHost.Children.Add(_btnJumpBottom);
 
         // ─── 4. 底部输入区（DawnUI `09/prompt-composer`：发送键在原位变形为「停止」键） ─
-        _promptBox = UiFactory.MakeInput("自由提问或输入「分析我的嘉信实盘账户」，按 Enter 发送…");
-        _promptBox.MinHeight = 36;
+        _promptBox = UiFactory.MakeInput("向模型提问，回车发送");
+        _promptBox.Classes.Add("login-field");
+        _promptBox.CornerRadius = UiScale.Medium;
+        _promptBox.MinHeight = UiScale.Tab;
         _promptBox.KeyDown += async (_, e) =>
         {
             if (e.Key == Key.Enter)
@@ -153,7 +171,7 @@ public sealed class LumenCopilotWindow : Window
                 await SubmitFromBoxAsync();
             }
         };
-        _btnSend = new Button { Content = "发送", Classes = { "primary" }, Padding = new Thickness(16, 6), MinHeight = 36 };
+        _btnSend = new Button { Content = "发送", Classes = { "primary" }, Padding = new Thickness(16, 6), MinHeight = UiScale.Tab };
         _btnSend.Click += async (_, _) =>
         {
             if (_busy) { CancelActiveGeneration(); return; }
@@ -163,7 +181,7 @@ public sealed class LumenCopilotWindow : Window
         Grid.SetColumn(_promptBox, 0); Grid.SetColumn(_btnSend, 2);
         inputGrid.Children.Add(_promptBox); inputGrid.Children.Add(_btnSend);
 
-        var inputWrap = new Border { BorderThickness = new Thickness(0, 1, 0, 0), Child = inputGrid };
+        var inputWrap = new Border { Child = inputGrid };
         inputWrap.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
         var layout = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
@@ -172,16 +190,16 @@ public sealed class LumenCopilotWindow : Window
 
         var shell = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(0),
-            Child = layout,
+            ClipToBounds = true, Child = layout,
         };
-        shell.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfacePopupGlassBrush"));
+        shell.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceBaseBrush"));
         Content = shell;
 
         Opened += (_, _) =>
         {
-            NativeWindowChrome.ApplyWin11Acrylic(this);
+            NativeWindowChrome.ApplyWin11Chrome(this, NativeWindowChrome.IsCurrentThemeDark, WorkstationTheme.Backdrop);
             RefreshContext();
             LocaleService.ApplyToTree(this);
             _ = RefreshConfiguredModelBadgeAsync();
@@ -190,6 +208,7 @@ public sealed class LumenCopilotWindow : Window
         };
         Closing += (_, e) =>
         {
+            if (_closingSession) return;
             e.Cancel = true;
             Hide();
         };
@@ -198,8 +217,10 @@ public sealed class LumenCopilotWindow : Window
             if (e.Key == Key.Escape) { e.Handled = true; Hide(); }
         };
 
-        AddMessageCard("Lumen Co-Pilot", "你好！我已直连你在「设置 → LLM 大模型网关」中配置的真实大模型，并实时只读挂载你的嘉信理财实盘、加密与预测市场账本。\n拖动顶栏可自由摆放此窗口，直接打字即可多轮自然对话。", isUser: false);
+        Welcome();
     }
+
+    private void Welcome() => AddMessageCard("本机工具", "研究工具先在本机展示摘要，确认后交给模型。账户工具仅在本机显示。输入框会直接发送问题。", false);
 
     private async Task RefreshConfiguredModelBadgeAsync()
     {
@@ -232,15 +253,33 @@ public sealed class LumenCopilotWindow : Window
             Show();
         }
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        NativeWindowChrome.ApplyWin11Acrylic(this);
+        NativeWindowChrome.ApplyWin11Chrome(this, NativeWindowChrome.IsCurrentThemeDark, WorkstationTheme.Backdrop);
         Activate();
         _ = RefreshConfiguredModelBadgeAsync();
         _promptBox.Focus();
     }
 
+    private AccountScope? _context;
     public void RefreshContext()
     {
-        _ctxBadgeTxt.Text = $"上下文：{_getActiveContext()}";
+        var scope = _host.Accounts;
+        if (_context != null && _context != scope)
+        {
+            CancelActiveGeneration();
+            _pin = null;
+            _chatHistory.Clear();
+            _feedSp.Children.Clear();
+            Welcome();
+        }
+        _context = scope;
+        _ctxBadgeTxt.Text = $"{scope.StockName}   /   {scope.CryptoName}";
+    }
+
+    internal void PrepareQuestion(string text, Window owner)
+    {
+        ShowCentered(owner);
+        if (string.IsNullOrWhiteSpace(_promptBox.Text)) _promptBox.Text = text;
+        else _host.Notify("已有未发送的草稿，已保留原文");
     }
 
     public void AskExternally(string question, Window? owner = null)
@@ -268,14 +307,14 @@ public sealed class LumenCopilotWindow : Window
         _headerOrb.State = orbState;
         var orb = new SkiaThinkingOrbControl { Width = 54, Height = 54, State = orbState, VerticalAlignment = VerticalAlignment.Center };
         var timeline = new SkiaAgentTimelineControl([
-            "采集嘉信实盘 / 加密 / 预测三市场账本快照",
-            $"调用 {_modelBadgeTxt.Text} 深度推理",
-            "流式输出定量风控与策略结论",
+            "提交本次请求",
+            "等待响应",
+            "展示结果",
         ]);
 
         var sw = Stopwatch.StartNew();
-        var stTxt = new TextBlock { Text = $"{stageText} (0.0s)", FontSize = 12.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
-        var txtCol = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        var stTxt = new TextBlock { Text = $"{stageText} (0.0s)", FontSize = UiScale.Body, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        var txtCol = new StackPanel { Spacing = UiScale.Unit, VerticalAlignment = VerticalAlignment.Center };
         txtCol.Children.Add(stTxt);
         txtCol.Children.Add(timeline);
 
@@ -285,11 +324,11 @@ public sealed class LumenCopilotWindow : Window
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
-            BorderThickness = new Thickness(1),
+            CornerRadius = UiScale.Medium,
+            BorderThickness = default,
             Child = row,
         };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
+        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceGroupBrush"));
         card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
@@ -306,9 +345,77 @@ public sealed class LumenCopilotWindow : Window
         return (card, timer, stTxt, timeline);
     }
 
-    private async Task HandlePromptAsync(string prompt)
+    private async Task<string> ReadLocalAsync(string command, AccountScope scope)
     {
-        if (_busy) return;
+        async Task<JsonElement> Read(string path)
+        {
+            var res = await _host.Api.GetAsync(path, suppressAuthEvent: true, timeoutSec: 10);
+            return res.Ok && res.Data.GetBool("ok", true) ? res.Data : default;
+        }
+        if (command == "__LIVE__")
+        {
+            var status = await Read(scope.StatusUrl() + "&fresh=1");
+            var radar = _host.ReadStock(status);
+            if (radar.ValueKind != JsonValueKind.Object)
+                return $"{scope.StockName} 暂无可核实的实盘快照，请在首页读取券商快照或检查授权。";
+            var account = radar.GetObj("account");
+            string Money(double? n) => n is double value ? $"${value:N2}" : "—";
+            string stamp = DateTimeOffset.TryParse(radar.GetStr("generated_utc"), out var time)
+                ? time.AtDisplayZone().ToString("MM-dd HH:mm") : "时间待核";
+            var summary = new List<string> { $"{scope.StockName}  ·  实盘只读  ·  {stamp}",
+                $"净值 {Money(account.GetDouble("liquidation_value_usd"))}    现金 {Money(account.GetDouble("cash_balance_usd"))}" };
+            var rows = radar.GetArr("positions");
+            if (rows.Count == 0) summary.Add(radar.TryProp("positions", out var p) && p.ValueKind == JsonValueKind.Array ? "当前无持仓" : "快照未提供持仓明细");
+            foreach (var row in rows.OrderByDescending(x => Math.Abs(x.GetNum("market_value_usd"))).Take(10))
+                summary.Add($"{row.GetStr("symbol", "ticker")}    市值 {Money(row.GetDouble("market_value_usd"))}    浮盈亏 {Money(row.GetDouble("open_pnl_usd", "unrealized_pnl"))}");
+            if (rows.Count > 10) summary.Add($"共 {rows.Count} 项，按市值绝对值列出前十项。");
+            return string.Join("\n", summary);
+        }
+        if (command == "__SOURCES__")
+        {
+            var results = await Task.WhenAll(Read(scope.StatusUrl()), Read(scope.CryptoUrl), Read("/api/settings"));
+            string channel = results[2].GetObj("config").GetStr("venue");
+            var reason = scope.StatusIssue(results[0]);
+            string broker = _host.ReadStock(results[0]).ValueKind == JsonValueKind.Object ? "已有只读快照" : "未见只读快照";
+            string wallet = scope.MatchesCrypto(results[1]) && results[1].GetObj("alpha_x").GetDouble("equity_usd").HasValue
+                ? "已返回净值" : "暂无可核实的净值";
+            return $"交易渠道    {(channel.Length > 0 ? MarketChannel.VenueName(channel) : "未核实")}\n" +
+                $"{scope.StockName}    {(reason.Length == 0 ? "渠道匹配" : reason)}，{broker}\n{scope.CryptoName}    {wallet}\n" +
+                "行情可以独立订阅。美股账户空白时，可回首页点击「读取券商快照」。";
+        }
+        if (command == "__RECONCILE__")
+        {
+            var report = await Read("/api/reconcile/status");
+            var rows = report.GetArr("rows").ToArray();
+            if (!MarketChannel.Confirmed(report, "ok") || rows.Length == 0) return "暂无对账记录。请前往风控核对。";
+            int drift = rows.Count(r => r.GetStr("status") == "DRIFT");
+            return $"最近对账共 {rows.Length} 项，差异 {drift} 项，待核实 {rows.Count(r => r.GetStr("status") is not ("MATCHED" or "DRIFT"))} 项。";
+        }
+        var data = await Read("/api/risk/portfolio-analytics");
+        if (!MarketChannel.Confirmed(data, "ok") || data.GetStr("source") != "actual_ledger_only") return "暂时无法核实持仓来源。";
+        var lines = new List<string>();
+        foreach (var account in data.GetArr("accounts"))
+        {
+            var key = PrismQuantDesktop.Views.RiskVaultView.LedgerKey.From(account);
+            if (!key.Matches(scope) || !(account.GetDouble("nav_usd") > 0)) continue;
+            var weights = data.GetArr("euler_risk_contributions").Where(r =>
+                PrismQuantDesktop.Views.RiskVaultView.LedgerKey.From(r) == key &&
+                r.GetDouble("weight_pct").HasValue && r.GetStr("symbol").Length > 0)
+                .OrderByDescending(r => Math.Abs(r.GetNum("weight_pct"))).Take(3)
+                .Select(r => $"{r.GetStr("symbol")} {r.GetNum("weight_pct"):0.##}%").ToArray();
+            if (weights.Length > 0) lines.Add($"{key.Label}    {string.Join("    ", weights)}");
+        }
+        return lines.Count > 0 ? "按各账户净值计算，列出绝对占比最大的前三项\n" + string.Join("\n", lines) : "没有可核实的持仓权重，请检查账户来源。";
+    }
+
+    private Task HandlePromptAsync(string prompt) => GenerateAsync(prompt, false);
+
+    private async Task GenerateAsync(string prompt, bool research)
+    {
+        if (_busy || _host.PrivacyMasked || _closingSession) return;
+        RefreshContext();
+        var scope = _host.Accounts;
+        long session = DesktopCacheService.SessionVersion;
         _busy = true;
         _activeGenCts?.Dispose();
         _activeGenCts = new CancellationTokenSource();
@@ -317,49 +424,48 @@ public sealed class LumenCopilotWindow : Window
         // DawnUI `09/prompt-composer`：发送键原位变形为红色「停止」键
         _btnSend.Content = LocaleService.T("停止", "Stop");
         UiFactory.SetExclusiveClass(_btnSend, "danger", "primary", true);
-        RefreshContext();
+        bool Current() => !ct.IsCancellationRequested && !_host.PrivacyMasked && !_closingSession &&
+            scope == _host.Accounts && session == DesktopCacheService.SessionVersion;
 
         try
         {
             if (prompt == "__PROPOSALS__")
             {
-                AddMessageCard("你", "拉取待审批 MCP Agent 提案队列", isUser: true);
+                AddMessageCard("你", LocaleService.Tr("拉取待审批 MCP Agent 提案队列"), isUser: true);
                 var (tc, tt, _, tl) = AppendThinkingCard("正在拉取 MCP 审批提案队列…", ThinkingOrbState.Searching);
                 try { await LoadProposalsAsync(); tl.MarkCompleted(true); }
                 finally { tt.Stop(); _feedSp.Children.Remove(tc); }
                 return;
             }
-            if (prompt == "__RECONCILE__")
+            if (!research && (prompt.Contains("我的持仓") || prompt.Contains("查询持仓") || prompt.Contains("读取持仓") ||
+                prompt.Contains("实盘") && (prompt.Contains("持仓") || prompt.Contains("净值") || prompt.Contains("资产") || prompt.Contains("账户") || prompt.Contains("数据"))))
+                prompt = "__LIVE__";
+            if (prompt is "__LIVE__" or "__SOURCES__" or "__WEIGHTS__" or "__RECONCILE__")
             {
-                AddMessageCard("你", "执行全市场账本对账审计", isUser: true);
-                var (tc, tt, _, tl) = AppendThinkingCard("正在比对三市场账本与渠道快照…", ThinkingOrbState.Searching);
+                var (card, timer, _, _) = AppendThinkingCard("读取节点记录…", ThinkingOrbState.Searching);
                 try
                 {
-                    var rec = await _host.Api.PostAsync("/api/reconcile/run", new { });
-                    tt.Stop(); tl.MarkCompleted(rec.Ok); _feedSp.Children.Remove(tc);
-                    if (rec.Ok)
-                    {
-                        int drifts = (int)rec.Data.GetNum("drift_count", 0);
-                        await StreamMessageCardAsync("Lumen Co-Pilot · 对账引擎", drifts == 0
-                            ? $"全市场 {rec.Data.GetNum("domains_checked"):0} 个托管域对账完成，零漂移（RECONCILED），已写入 SHA-256 防篡改审计链。"
-                            : $"⚠ 检测到 {drifts} 项账本漂移！建议立即前往「风控 → 实时对账中心」核查。", ct: ct);
-                        if (drifts > 0) AudioRadarService.PlayRiskSiren();
-                    }
-                    else AddMessageCard("Lumen Co-Pilot", $"对账接口返回错误：{rec.Error}", isUser: false);
+                    string report = await ReadLocalAsync(prompt, scope);
+                    if (Current()) await StreamMessageCardAsync("本机检查", report, showQuickLinks: true, ct: ct);
                 }
-                finally { tt.Stop(); _feedSp.Children.Remove(tc); }
+                finally { timer.Stop(); _feedSp.Children.Remove(card); _headerOrb.State = ThinkingOrbState.Idle; }
                 return;
             }
 
-            AddMessageCard("你", prompt, isUser: true);
-            _chatHistory.Add(new Dictionary<string, string> { ["role"] = "user", ["content"] = prompt });
+            if (prompt.Trim('？', '?', ' ') is "你能做什么" or "你可以做什么" or "你能干什么")
+            {
+                Welcome();
+                return;
+            }
+            if (!research) AddMessageCard("你", prompt, isUser: true);
+            if (!research) _chatHistory.Add(new Dictionary<string, string> { ["role"] = "user", ["content"] = prompt });
             while (_chatHistory.Count > 12) _chatHistory.RemoveAt(0);
 
             var (thinkCard, thinkTimer, _, timeline) = AppendThinkingCard($"正在调用 {_modelBadgeTxt.Text} 进行实时推理…");
 
             try
             {
-                var llmRes = await _host.Api.PostAsync("/api/copilot/chat", new
+                var llmRes = await _host.Api.PostAsync("/api/copilot/chat", research ? (object)new { prompt } : new
                 {
                     prompt,
                     messages = _chatHistory,
@@ -368,12 +474,12 @@ public sealed class LumenCopilotWindow : Window
                 }, suppressAuthEvent: true, timeoutSec: 120);
 
                 thinkTimer.Stop();
-                if (ct.IsCancellationRequested)
+                if (!Current())
                 {
                     timeline.MarkCompleted(false);
                     _headerOrb.State = ThinkingOrbState.Idle;
                     _feedSp.Children.Remove(thinkCard);
-                    AddMessageCard("Lumen Co-Pilot", LocaleService.T("已手动停止本次推理。", "Generation stopped by user."), isUser: false);
+                    if (IsVisible && !_closingSession && !_host.PrivacyMasked) AddMessageCard("AI Copilot", "已停止本次请求。", false);
                     return;
                 }
 
@@ -389,28 +495,26 @@ public sealed class LumenCopilotWindow : Window
                     if (!string.IsNullOrWhiteSpace(mod))
                         _modelBadgeTxt.Text = $"{llmRes.Data.GetStrOr("provider", "llm")} · {mod}";
 
-                    _chatHistory.Add(new Dictionary<string, string> { ["role"] = "assistant", ["content"] = reply });
+                    if (!research) _chatHistory.Add(new Dictionary<string, string> { ["role"] = "assistant", ["content"] = reply });
                     string senderTag = $"Lumen AI · {prov} ({mod}) · {ms / 1000.0:F1}s";
                     _feedSp.Children.Remove(thinkCard);
-                    await StreamMessageCardAsync(senderTag, reply, showQuickLinks: false, ct: ct);
+                    await StreamMessageCardAsync(senderTag, reply, preserveText: true, ct: ct);
                 }
                 else
                 {
                     timeline.MarkCompleted(false);
                     _headerOrb.State = ThinkingOrbState.Error;
                     _feedSp.Children.Remove(thinkCard);
-                    string errMsg = llmRes.Data.ValueKind == JsonValueKind.Object && !string.IsNullOrWhiteSpace(llmRes.Data.GetStr("error"))
-                        ? llmRes.Data.GetStr("error")
-                        : (!string.IsNullOrWhiteSpace(llmRes.Error) ? llmRes.Error : "大模型接口无响应");
-                    AddErrorCardWithConfigLink($"真实大模型调用未成功：{errMsg}");
+                    if (!research && _chatHistory.Count > 0) _chatHistory.RemoveAt(_chatHistory.Count - 1);
+                    AddErrorCardWithConfigLink("未收到模型回复。请检查模型服务是否已启动、地址与模型名称是否正确。上方本机工具仍可使用。");
                 }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
                 _headerOrb.State = ThinkingOrbState.Error;
                 thinkTimer.Stop();
                 _feedSp.Children.Remove(thinkCard);
-                AddErrorCardWithConfigLink($"调用大模型出现异常：{ex.Message}");
+                if (Current()) AddErrorCardWithConfigLink("模型请求失败，请检查网关连接。");
             }
         }
         finally
@@ -424,28 +528,28 @@ public sealed class LumenCopilotWindow : Window
 
     private void AddErrorCardWithConfigLink(string errText)
     {
-        var sp = new StackPanel { Spacing = 8 };
+        var sp = new StackPanel { Spacing = UiScale.Gap };
         sp.Children.Add(new TextBlock
         {
             Text = $"Lumen AI · 连接提示 · {DateTime.Now:HH:mm:ss}",
-            FontSize = 10.5,
+            FontSize = UiScale.Micro,
             Classes = { "caption", "mono" },
             Foreground = new SolidColorBrush(Color.Parse("#F59E0B")),
         });
-        sp.Children.Add(new TextBlock { Text = errText, FontSize = 12, TextWrapping = TextWrapping.Wrap, LineHeight = 18 });
-        var btn = new Button { Content = "前往配置 LLM 大模型网关 →", Classes = { "primary" }, Padding = new Thickness(12, 5), FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Left };
+        sp.Children.Add(new TextBlock { Text = errText, FontSize = UiScale.Caption, TextWrapping = TextWrapping.Wrap, LineHeight = 18 });
+        var btn = new Button { Content = "前往配置 LLM 大模型网关 →", Classes = { "primary" }, Padding = new Thickness(12, 5), FontSize = UiScale.Caption, HorizontalAlignment = HorizontalAlignment.Left };
         btn.Click += (_, _) => _host.NavigateToSettingsSection("llm");
         sp.Children.Add(btn);
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
-            BorderThickness = new Thickness(1),
+            CornerRadius = UiScale.Medium,
+            BorderThickness = default,
             BorderBrush = new SolidColorBrush(Color.Parse("#66F59E0B")),
             Padding = new Thickness(13, 10),
             Child = sp,
         };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
+        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceGroupBrush"));
         _feedSp.Children.Add(card);
         _feedScroll.ScrollToEnd();
     }
@@ -476,55 +580,47 @@ public sealed class LumenCopilotWindow : Window
         }
     }
 
-    private async Task StreamMessageCardAsync(string sender, string fullText, bool showQuickLinks = false, CancellationToken ct = default)
+    private async Task StreamMessageCardAsync(string sender, string fullText, bool showQuickLinks = false, bool preserveText = false, CancellationToken ct = default)
     {
-        var sp = new StackPanel { Spacing = 5 };
+        var sp = new StackPanel { Spacing = UiScale.Unit };
         sp.Children.Add(new TextBlock
         {
             Text = $"{sender} · {DateTime.Now:HH:mm:ss}",
-            FontSize = 10.5,
+            FontSize = UiScale.Micro,
             Classes = { "caption", "mono" },
             Foreground = UiFactory.ResBrush("AccentBlueTextBrush", "#60A5FA"),
         });
-        var bodyTb = new TextBlock { Text = "", FontSize = 12.5, TextWrapping = TextWrapping.Wrap, LineHeight = 20 };
+        var bodyTb = new TextBlock { Tag = preserveText ? "keep_locale" : null, Text = "", FontSize = UiScale.Body, TextWrapping = TextWrapping.Wrap, LineHeight = 20 };
         sp.Children.Add(bodyTb);
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
-            BorderThickness = new Thickness(1),
+            CornerRadius = UiScale.Medium,
+            BorderThickness = default,
             Padding = new Thickness(13, 10),
             Child = sp,
         };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
+        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceGroupBrush"));
         card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
         _feedSp.Children.Add(card);
 
-        // DawnUI `09/streaming-answer`：支持随时停止并保留已生成文本；用户上滑阅读时不强行抢滚条
-        int step = Math.Max(4, fullText.Length / 48);
-        int written = 0;
-        for (int i = step; i < fullText.Length; i += step)
-        {
-            if (ct.IsCancellationRequested) break;
-            written = i;
-            bodyTb.Text = fullText[..i] + "▍";
-            if (_userScrolledUp) _btnJumpBottom.IsVisible = true;
-            else _feedScroll.ScrollToEnd();
-            try { await Task.Delay(12, ct); } catch (OperationCanceledException) { break; }
-        }
-        bodyTb.Text = ct.IsCancellationRequested && written > 0 ? fullText[..written] : fullText;
+        if (ct.IsCancellationRequested) return;
+        bodyTb.Text = fullText;
+        MotionEngine.PlayTabCrossFade(card, 0);
+        await Task.CompletedTask;
 
         if (showQuickLinks)
         {
             var links = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
             Button LinkBtn(string label, Action act)
             {
-                var b = new Button { Content = label, Classes = { "ghost" }, Padding = new Thickness(9, 3.5), FontSize = 11, Margin = new Thickness(0, 0, 6, 2) };
+                var b = new Button { Content = label, Classes = { "ghost" }, Padding = new Thickness(9, 3.5), FontSize = UiScale.Caption, Margin = new Thickness(0, 0, 6, 2) };
                 b.Click += (_, _) => act();
                 return b;
             }
-            links.Children.Add(LinkBtn("前往组合风控与对账 →", () => _host.Navigate("risk")));
-            links.Children.Add(LinkBtn("前往图表交易 →", () => _host.Navigate("trade")));
+            links.Children.Add(LinkBtn("实盘持仓 →", () => { Hide(); _host.Navigate("live"); }));
+            links.Children.Add(LinkBtn("风控与对账 →", () => { Hide(); _host.Navigate("risk"); }));
+            links.Children.Add(LinkBtn("美股券商设置 →", () => { Hide(); _host.NavigateToSettingsSection("tradfi-broker"); }));
             sp.Children.Add(links);
         }
         _feedScroll.ScrollToEnd();
@@ -532,17 +628,17 @@ public sealed class LumenCopilotWindow : Window
 
     private void AddProposalApprovalCard(string id, string title, string summary)
     {
-        var sp = new StackPanel { Spacing = 6 };
+        var sp = new StackPanel { Spacing = UiScale.Unit };
         var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        hdr.Children.Add(new TextBlock { Text = $"{title} ({id})", FontSize = 12.5, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        hdr.Children.Add(new TextBlock { Text = $"{title} ({id})", FontSize = UiScale.Body, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         var bd = UiFactory.Badge("待审批", out _, "#F59E0B", "#24F59E0B");
         Grid.SetColumn(bd, 1); hdr.Children.Add(bd);
         sp.Children.Add(hdr);
-        sp.Children.Add(new TextBlock { Text = summary, FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap });
+        sp.Children.Add(new TextBlock { Text = summary, FontSize = UiScale.Caption, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap });
 
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var bApprove = new Button { Content = "批准放行", Classes = { "success" }, Padding = new Thickness(10, 4), FontSize = 11 };
-        var bReject = new Button { Content = "驳回", Classes = { "danger" }, Padding = new Thickness(10, 4), FontSize = 11 };
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Gap };
+        var bApprove = new Button { Content = "批准放行", Classes = { "success" }, Padding = new Thickness(10, 4), FontSize = UiScale.Caption };
+        var bReject = new Button { Content = "驳回", Classes = { "danger" }, Padding = new Thickness(10, 4), FontSize = UiScale.Caption };
         bApprove.Click += async (_, _) =>
         {
             var r = await _host.Api.PostAsync("/api/agent-hub/proposals/decide", new { proposal_id = id, decision = "approve", note = "Approved via Lumen Co-Pilot" });
@@ -558,8 +654,8 @@ public sealed class LumenCopilotWindow : Window
         btns.Children.Add(bApprove); btns.Children.Add(bReject);
         sp.Children.Add(btns);
 
-        var card = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), Padding = new Thickness(12, 9), Child = sp };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceCardBrush"));
+        var card = new Border { CornerRadius = UiScale.Medium, BorderThickness = default, Padding = new Thickness(12, 9), Child = sp };
+        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceGroupBrush"));
         card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("AccentBlueBrush"));
         _feedSp.Children.Add(card);
         _feedScroll.ScrollToEnd();
@@ -567,24 +663,24 @@ public sealed class LumenCopilotWindow : Window
 
     private void AddMessageCard(string sender, string text, bool isUser)
     {
-        var sp = new StackPanel { Spacing = 4 };
+        var sp = new StackPanel { Spacing = UiScale.Unit };
         sp.Children.Add(new TextBlock
         {
             Text = $"{sender} · {DateTime.Now:HH:mm:ss}",
-            FontSize = 10.5,
+            FontSize = UiScale.Micro,
             Classes = { "caption", "mono" },
             Foreground = isUser ? UiFactory.ResBrush("AccentBlueTextBrush", "#60A5FA") : UiFactory.ResBrush("TextMutedBrush", "#94A3B8"),
         });
-        sp.Children.Add(new TextBlock { Text = text, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, LineHeight = 20 });
+        sp.Children.Add(new TextBlock { Tag = isUser ? "keep_locale" : null, Text = text, FontSize = UiScale.Body, TextWrapping = TextWrapping.Wrap, LineHeight = 20 });
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(10),
-            BorderThickness = new Thickness(1),
+            CornerRadius = UiScale.Medium,
+            BorderThickness = default,
             Padding = new Thickness(13, 9),
             Child = sp,
         };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(isUser ? "AccentBlueBgBrush" : "SurfaceSubtleBrush"));
+        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(isUser ? "SurfaceSelectedBrush" : "SurfaceGroupBrush"));
         card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
         _feedSp.Children.Add(card);
         _feedScroll.ScrollToEnd();

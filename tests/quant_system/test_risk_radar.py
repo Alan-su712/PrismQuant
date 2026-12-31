@@ -189,6 +189,13 @@ def test_crypto_spot_risk_radar_filters_ld_dust_and_isolates_venues(tmp_path: Pa
     assert rep["account"]["total_market_value_usd"] == 600.0
     assert rep["account"]["liquidation_value_usd"] == 770.5
     assert [p["symbol"] for p in rep["positions"]] == ["BTCUSDT"]
+    position = rep["positions"][0]
+    assert position["last_price"] == 60000
+    assert position["avg_price"] is position["cost_basis_usd"] is None
+    assert position["open_pnl_usd"] is position["open_pnl_pct"] is None
+    assert rep["account"]["total_cost_basis_usd"] is None
+    assert rep["account"]["total_open_pnl_usd"] is rep["account"]["total_open_pnl_pct"] is None
+    assert "总浮动盈亏：未知" in format_risk_radar_summary(rep)
     assert any("LDUSDC" in d for d in rep["dust_filtered"])
     codes = {a["code"] for a in rep["alerts"]}
     assert "SINGLE_STOCK_EXTREME" in codes

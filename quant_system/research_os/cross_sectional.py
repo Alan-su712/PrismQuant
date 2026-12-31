@@ -198,12 +198,34 @@ def cs_neutralize(mat: np.ndarray, risk_exposure: np.ndarray) -> np.ndarray:
     return out
 
 
+def _can_trade_bar(bar: Mapping[str, Any]) -> bool:
+    """老行情可以不带量。显式停牌、无成交或价量字段相互矛盾时禁止执行。"""
+    if bar.get("halted") or bar.get("suspended") or bar.get("tradable", True) is not True:
+        return False
+    try:
+        for key, alias in (("c", "close"), ("v", "volume")):
+            value = None
+            for field in (key, alias):
+                if field not in bar:
+                    continue
+                raw = bar[field]
+                number = float(raw)
+                if isinstance(raw, (bool, np.bool_)) or not math.isfinite(number) or number <= 0:
+                    return False
+                if value is not None and number != value:
+                    return False
+                value = number
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
 def _align_universe_panel(panel_by_sym: Mapping[str, Sequence[dict[str, Any]]]) -> dict[str, Any]:
     """将多标的富数据按严格 Point-In-Time 规则对齐成 (T × N) 面板张量。
 
     严格 PIT 契约（修复 P0-1 / P0-2）：
     1. 严禁按全样本长度 len(bars)>=80 过滤标的，允许早期活跃后退出的短命标的在其有效区间参与；
-    2. 严禁使用依赖全样本总标的数的覆盖率比例构造时间轴，仅要求任意时刻至少 4 个标的真实可观测；
+    2. 仅按当时至少 4 个标的的时间记录构造时间轴，成交资格另行判断；
     3. 严禁将标的上市后的首根未来 K 线回填到上市前；上市前与退市后所有特征张量保持 NaN 且掩码为 False；
     4. 仅在真实观测 bar 上提取微结构特征并精确映射回原时间索引；OI 覆盖掩码仅统计当时真实观测且 oi>0 的记录；
     5. `close_ff` 仅在已上市后用历史真实收盘价前向填充，专门用于已持仓标的退市/缺口估值，绝不伪造因子或掩码。
@@ -218,18 +240,18 @@ def _align_universe_panel(panel_by_sym: Mapping[str, Sequence[dict[str, Any]]]) 
         m: dict[int, dict[str, Any]] = {}
         for b in panel_by_sym[sym]:
             try:
-                t_val = int(b["t"])
-                c_val = float(b.get("c", 0.0))
-            except (KeyError, TypeError, ValueError):
-                continue
-            if not math.isfinite(c_val) or c_val <= 0.0:
-                continue
+                stamp = b["t"]
+                t_val = int(stamp)
+                if isinstance(stamp, (bool, np.bool_)) or float(stamp) != t_val or t_val in m:
+                    return {"ok": False, "error": "同一标的时间戳必须为整数且不能重复"}
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return {"ok": False, "error": "标的缺少有效时间戳"}
             m[t_val] = b
         sym_maps[sym] = m
         for t_val in m:
             ts_counts[t_val] = ts_counts.get(t_val, 0) + 1
 
-    # 固定绝对门槛（>=4 个当期真实可交易标的），确保未来新增/删改标的绝不回溯改变历史时间轴
+    # 保留有记录但全池缺价的时点，避免把上一期误当成本期。
     min_active_syms = 4
     common_ts = sorted([t for t, c in ts_counts.items() if c >= min_active_syms])
     if len(common_ts) < 2:
@@ -240,6 +262,7 @@ def _align_universe_panel(panel_by_sym: Mapping[str, Sequence[dict[str, Any]]]) 
     aligned_bars: dict[str, list[dict[str, Any]]] = {}
     feat_tensors: dict[str, np.ndarray] = {}
     observed_mask = np.zeros((T, N), dtype=bool)
+    tradable_mask = np.zeros((T, N), dtype=bool)
     oi_observed_mask = np.zeros((T, N), dtype=bool)
     bar_age = np.zeros((T, N), dtype=np.int32)
     close_ff = np.full((T, N), np.nan, dtype=np.float64)
@@ -261,10 +284,13 @@ def _align_universe_panel(panel_by_sym: Mapping[str, Sequence[dict[str, Any]]]) 
         age_cnt = 0
         for i_t, t in enumerate(common_ts):
             b = s_map.get(t)
-            if b is not None:
+            if b is not None and "c" in b and _can_trade_bar(b):
+                observed_mask[i_t, j] = True
+                if "volume" in b and "v" not in b:
+                    b = dict(b, v=b["volume"])
                 c_val = float(b["c"])
                 age_cnt += 1
-                observed_mask[i_t, j] = True
+                tradable_mask[i_t, j] = True
                 bar_age[i_t, j] = age_cnt
                 last_real_close = c_val
                 close_ff[i_t, j] = c_val
@@ -278,8 +304,7 @@ def _align_universe_panel(panel_by_sym: Mapping[str, Sequence[dict[str, Any]]]) 
                 real_bars.append(b)
                 real_indices.append(i_t)
             elif math.isfinite(last_real_close):
-                # 上市后缺口/退市后：仅对 close_ff 前向沿用历史真实收盘价供退市估值；
-                # 绝不将 observed_mask/oi_observed_mask 置 True，绝不复制历史 oi/funding_rate
+                # 停牌或缺口仅用最近可交易收盘价估值，不回填成交资格或衍生品特征。
                 bar_age[i_t, j] = age_cnt
                 close_ff[i_t, j] = last_real_close
                 filled.append({
@@ -329,7 +354,6 @@ def _align_universe_panel(panel_by_sym: Mapping[str, Sequence[dict[str, Any]]]) 
                 if fn in f:
                     feat_tensors[fn][idx_arr, j] = f[fn]
 
-    tradable_mask = observed_mask.copy()
     return {
         "ok": True,
         "ts": np.array(common_ts, dtype=np.int64),
@@ -509,7 +533,7 @@ def _pit_quantile_count(n_valid: int) -> int:
     """仅根据调仓当下 PIT 有效可交易标的数决定分组数（严禁引用全样本最终 N，修复 Round-2 问题 2）。
 
     规则：
-    - n_valid < 3：无法形成底/中/顶至少 3 组，当期空仓清仓（返回 0）；
+    - n_valid < 3：无法形成底/中/顶至少 3 组，可调目标归零（返回 0）；
     - n_valid >= 3：q_t = min(5, max(3, n_valid // 2))
       （3~7 标的 -> 3 组；8~9 标的 -> 4 组；>=10 标的 -> 5 组）。
     """
@@ -637,7 +661,7 @@ def compute_cs_momentum_factors(panel: dict[str, Any], *, oos_split: int | None 
     ten = panel["tensors"]
     close = ten["close"]
     T, N = close.shape
-    raw_mask = panel.get("observed_mask")
+    raw_mask = panel.get("tradable_mask", panel.get("observed_mask"))
     if raw_mask is None:
         raw_mask = panel.get("listed_mask")
     obs_mask = (
@@ -872,7 +896,6 @@ def run_cross_sectional_momentum_analysis(
     syms = panel["symbols"]
     close = panel["tensors"]["close"]
     close_ff = np.asarray(panel["close_ff"], dtype=np.float64)
-    obs_mask = np.asarray(panel["observed_mask"], dtype=bool)
     tradable_mask = np.asarray(panel["tradable_mask"], dtype=bool)
     oi_obs_mask = np.asarray(panel["oi_observed_mask"], dtype=bool)
     h = max(1, min(48, int(forward_horizon)))
@@ -888,7 +911,7 @@ def run_cross_sectional_momentum_analysis(
     if T < 100 + h:
         return {"ok": False, "error": f"多标的对齐后仅 {T} 根，至少需要 {100 + h} 根"}
 
-    # 从 close[t] 成交持有至 t+h 的实际可实现收益率（中途退市按截至 t+h 的最后真实收盘价 close_ff[t+h] 结算，绝不偷看未来退市）
+    # 统计标签从可交易的 t 收盘价计至 t+h 的最后有效估值，估值不代表可成交。
     fwd_ret = np.full((T, N), np.nan, dtype=np.float64)
     valid_fwd = (
         tradable_mask[:-h]
@@ -904,7 +927,7 @@ def run_cross_sectional_momentum_analysis(
 
     # 严格仅按前 80% 样本内真实观测到的 oi>0 统计 OI 覆盖率（不计未上市、不计回填/占位）
     is_cut = max(1, oos_split)
-    obs_is_total = int(np.sum(obs_mask[:is_cut]))
+    obs_is_total = int(np.sum(tradable_mask[:is_cut]))
     oi_obs_is_total = int(np.sum(oi_obs_mask[:is_cut]))
     is_oi_cov_listed = (float(oi_obs_is_total) / float(obs_is_total)) if obs_is_total > 0 else 0.0
     is_oi_cov_pct = round(is_oi_cov_listed * 100.0, 2)
@@ -918,8 +941,8 @@ def run_cross_sectional_momentum_analysis(
         for fid, fraw in list(all_factors.items()):
             f_adj = np.copy(fraw)
             for t in range(T):
-                etf_t = etf_mask & obs_mask[t]
-                eq_t = eq_mask & obs_mask[t]
+                etf_t = etf_mask & tradable_mask[t]
+                eq_t = eq_mask & tradable_mask[t]
                 if int(np.sum(etf_t)) < 2 or int(np.sum(eq_t)) < 3:
                     continue
                 asset_group_neutralized = True
@@ -1062,10 +1085,11 @@ def run_cross_sectional_momentum_analysis(
 
     # 2) 针对当前选定因子计算组合回测：
     #    - 严格 T-1 信号 (fmat[t-1]) -> T 收盘成交 (close[t]) -> 持有收益 [close[t], close_ff[t+h]]；
-    #    - 严格基于持有期漂移后的真实权重计算换手，含中间清仓与样本末强制清仓；
+    #    - 严格基于持有期漂移后的真实权重计算换手，停牌仓延迟到可成交时清算；
     #    - 覆盖 Q 分组、LS、GP（含 parity 基准）、CTA 全部四类组合。
     target_sign, target_direction = direction_by_fid.get(target_fid, (1, "momentum"))
-    fmat = all_factors[target_fid] * float(target_sign)
+    raw_target = all_factors[target_fid]
+    fmat = raw_target * float(target_sign)
     # 严禁使用全样本最终 N 决定分组数：固定 5 个语义槽位 [0=Bottom, 1=Q2, 2=Mid, 3=Q4, 4=Top]，
     # 每个调仓日仅按当时 PIT 有效可交易标的数 idx_valid.size 动态计算当期分组数 q_t。
     q_slots = 5
@@ -1088,12 +1112,10 @@ def run_cross_sectional_momentum_analysis(
     bench_eq = np.ones(n_steps + 1, dtype=np.float64)
     curve_ts = [int(ts[min(T - 1, 25)])]
     curve_is_oos = [False]
-    ls_rets_is: list[float] = []
-    ls_rets_oos: list[float] = []
-    gp_ls_rets_is: list[float] = []
-    gp_ls_rets_oos: list[float] = []
-    gp_ref_rets_is: list[float] = []
-    gp_ref_rets_oos: list[float] = []
+    returns: dict[str, dict[str, list[float]]] = {
+        phase: {"ls": [], "gp_ls": [], "gp_ref": []} for phase in ("is", "oos")
+    }
+    period_end_ts: dict[str, list[int]] = {"is": [], "oos": []}
     q_turnovers: list[list[float]] = [[] for _ in range(q_slots)]
     ls_turnovers: list[float] = []
     gp_ls_turnovers: list[float] = []
@@ -1125,6 +1147,90 @@ def run_cross_sectional_momentum_analysis(
     gp_ls_liq_cnt = 0
     cta_liq_cnt = 0
 
+    cur_bench_w = np.zeros(N, dtype=np.float64)
+    q_names = ("q1", "q2", "q_mid", "q4", "q_top")
+    unsettled_positions: list[dict[str, Any]] = []
+    deferred_settlements: list[dict[str, Any]] = []
+    deferred_curves: dict[int, dict[str, float]] = {}
+    closing_turns: dict[str, dict[str, float]] = {"is": {}, "oos": {}}
+
+    def _reserve_frozen(leg: str, target: np.ndarray, current: np.ndarray, side_cap: float) -> np.ndarray:
+        """目标只列可调部分。按方向扣除冻结额度后，合并原仓用于估值和真实换手。"""
+        locked = (~tradable_mask[t]) & (current != 0.0)
+        if not locked.any():
+            return target
+        frozen_weights[leg] = {syms[k]: float(current[k]) for k in np.flatnonzero(locked)}
+        for sign in (1, -1):
+            same_side = target * sign > 0.0
+            wanted = float(np.sum(np.abs(target[same_side])))
+            available = max(0.0, side_cap - float(np.maximum(sign * current[locked], 0.0).sum()))
+            if wanted > available:
+                target[same_side] *= available / wanted
+        # 冻结的一侧可能因亏损而超限，另一侧也不能继续占用已耗尽的总额度。
+        available = max(0.0, min(1.0, 2.0 * side_cap) - float(np.abs(current[locked]).sum()))
+        wanted = float(np.abs(target).sum())
+        if wanted > available:
+            target *= available / wanted
+        return np.where(locked, current, target)
+
+    def _record_unsettled(leg: str, weights: np.ndarray, as_of: int) -> None:
+        for k in np.flatnonzero(weights):
+            marks = np.flatnonzero(tradable_mask[:as_of + 1, k])
+            unsettled_positions.append({
+                "segment": segment, "leg": leg, "symbol": syms[k], "weight": float(weights[k]),
+                "as_of_t": int(ts[as_of]), "last_mark_t": int(ts[marks[-1]]) if marks.size else None,
+            })
+
+    def _settle_segment(
+        leg: str, weights: np.ndarray, net: float, gross: float, period_ret: float,
+        charge_borrow: bool, gross_amounts: np.ndarray,
+    ) -> tuple[float, float, float]:
+        """完整期末只平可交易仓。剩余仓逐根尝试平仓，单列后续损益，不穿越训练边界。"""
+        fee = 0.0 if leg == "benchmark" else fee_one_way
+        end = t + h
+        limit = oos_split - 1 if segment == "is" else T - 1
+        tradable = tradable_mask[end]
+        turn = float(np.abs(weights[tradable]).sum())
+        closing_turns[segment][leg] = turn
+        remaining = np.where(tradable, 0.0, weights)
+        factor = max(0.0, 1.0 - turn * fee)
+        net *= factor
+        if turn:
+            period_ret = (1.0 + period_ret) * factor - 1.0
+        if not remaining.any() or net <= 0.0:
+            _record_unsettled(leg, remaining, end)
+            return net, gross, period_ret
+
+        remaining /= factor
+        deferred_curves.setdefault(step_i + 1, {})[leg] = net
+        as_of = end
+        for day in range(end + 1, limit + 1):
+            as_of = day
+            executing = tradable_mask[day] & (remaining != 0.0)
+            ratios = close_ff[day, executing] / close_ff[end, executing]
+            amounts = remaining[executing] * ratios
+            pnl = float(np.sum(amounts - remaining[executing]))
+            delayed_turn = float(np.abs(amounts).sum())
+            borrow = short_borrow_per_step * float(np.maximum(-remaining, 0.0).sum()) / (0.5 * h) if charge_borrow else 0.0
+            factor = max(0.0, 1.0 + pnl - delayed_turn * fee - borrow)
+            if executing.any() or borrow:
+                closing_turns[segment][leg] += delayed_turn
+                deferred_settlements.append({
+                    "segment": segment, "leg": leg, "t": int(ts[day]),
+                    "symbols": [syms[k] for k in np.flatnonzero(executing)],
+                    "turnover": delayed_turn, "fee": delayed_turn * fee,
+                    "borrow": borrow, "net_return": factor - 1.0,
+                })
+                net *= factor
+                # 扣费前的持仓金额不随手续费和借券成本变化。
+                gross = max(0.0, gross + float(gross_amounts[executing] @ (ratios - 1.0)))
+                remaining[executing] = 0.0
+                if not remaining.any() or net <= 0.0:
+                    break
+                remaining /= factor
+        _record_unsettled(leg, remaining, as_of)
+        return net, gross, period_ret
+
     def _step_leg_with_solvency(
         w_target: np.ndarray,
         cur_w: np.ndarray,
@@ -1133,12 +1239,16 @@ def run_cross_sectional_momentum_analysis(
         prev_gross_eq: float,
         is_bankrupt: bool,
         *,
+        leg: str,
+        side_cap: float = 1.0,
         apply_short_borrow: bool = False,
     ) -> tuple[np.ndarray, float, float, float, float, float, bool, bool]:
         """单条组合轨的偿付能力与强平推进：破产后停止交易/计费并锁零净值，严禁 1e-6 续命归一化。"""
         zeros_n = np.zeros(N, dtype=np.float64)
         if is_bankrupt or prev_eq <= 0.0:
             return zeros_n, 0.0, 0.0, 0.0, 0.0, 0.0, True, False
+        w_target = _reserve_frozen(leg, w_target, cur_w, side_cap)
+        fee = 0.0 if leg == "benchmark" else fee_one_way
         turn = float(np.sum(np.abs(w_target - cur_w)))
         g_ret = float(np.dot(w_target, ret_vec))
         borrow_c = (
@@ -1146,19 +1256,19 @@ def run_cross_sectional_momentum_analysis(
             if apply_short_borrow
             else 0.0
         )
-        n_ret = g_ret - turn * fee_one_way - borrow_c
+        n_ret = g_ret - turn * fee - borrow_c
         drifted, d_st = _compute_drifted_weights(
             w_target,
             ret_vec,
-            liquidation_nav=eff_liq_nav,
+            liquidation_nav=0.0 if leg == "benchmark" else eff_liq_nav,
             max_gross_leverage=DEFAULT_MAX_DRIFTED_GROSS,
             return_status=True,
         )
-        # 非破产维护保证金强平（0 < raw_end_nav <= eff_liq_nav）：仓位被强平归零，必须补计强平换手与手续费
+        # 强平也只能卖出或回补当日可成交的部分。
         if bool(d_st["liquidated"]) and (not bool(d_st["bankrupt"])):
-            liq_turn = float(np.sum(np.abs(w_target) * np.maximum(0.0, 1.0 + ret_vec)))
+            liq_turn = float(np.abs(w_target * (1.0 + ret_vec))[tradable_mask[t + h]].sum())
             turn += liq_turn
-            n_ret -= liq_turn * fee_one_way
+            n_ret -= liq_turn * fee
         raw_gross_eq = prev_gross_eq * (1.0 + g_ret)
         raw_net_eq = prev_eq * (1.0 + n_ret)
         hit_bankrupt = (
@@ -1167,17 +1277,29 @@ def run_cross_sectional_momentum_analysis(
             or raw_net_eq <= 0.0
             or (1.0 + n_ret) <= 0.0
         )
+        locked = (~tradable_mask[t + h]) & (w_target != 0.0)
         if hit_bankrupt:
+            _record_unsettled(leg, np.where(locked, w_target, 0.0), t + h)
             next_gross = max(0.0, raw_gross_eq) if (math.isfinite(raw_gross_eq) and (1.0 + g_ret) > 0.0) else 0.0
             return zeros_n, turn, max(-1.0, g_ret), -1.0, next_gross, 0.0, True, True
         next_gross = max(0.0, raw_gross_eq) if math.isfinite(raw_gross_eq) else 0.0
-        return drifted, turn, g_ret, n_ret, next_gross, float(raw_net_eq), False, bool(d_st["liquidated"])
+        # 冻结至复牌期间按扣费后净值还原份额。强平和杠杆裁剪也不能削减未成交仓。
+        if locked.any() or leg in frozen_weights:
+            held = locked if d_st["liquidated"] or d_st["leverage_capped"] else w_target != 0.0
+            drifted[held] = w_target[held] * (1.0 + ret_vec[held]) / (1.0 + n_ret)
+        if segment_last:
+            raw_net_eq, next_gross, n_ret = _settle_segment(
+                leg, drifted, float(raw_net_eq), next_gross, n_ret, apply_short_borrow,
+                prev_gross_eq * w_target * (1.0 + ret_vec),
+            )
+            drifted = zeros_n
+        return drifted, turn, g_ret, n_ret, next_gross, float(raw_net_eq), raw_net_eq <= 0.0, bool(d_st["liquidated"])
 
     # Gârleanu & Pedersen (2013) 样本内衰减率估计 + 最优部分调仓对照参数（零 OOS 泄漏）
     from quant_system.research_os.gp_rebalancer import build_gp_schedule_params, step_gp_weights
 
     gp_params = build_gp_schedule_params(
-        fmat,
+        raw_target[:oos_split],
         oos_split,
         fee_bps_one_way=fee_bps_one_way,
         step=h,
@@ -1188,247 +1310,47 @@ def run_cross_sectional_momentum_analysis(
 
     tsmom_mat = all_factors["tsmom_multi"]
     is_step_count = len(is_rebal_indices)
-    has_is_oos_purge_gap = bool(
-        is_step_count > 0
-        and len(oos_rebal_indices) > 0
-        and (int(is_rebal_indices[-1]) + h) < int(oos_rebal_indices[0])
-    )
     for step_i, t in enumerate(rebal_indices):
-        # IS 末步与 oos_split 之间存在 purge 空白期时，在进入 OOS 首步前强制清仓归零权重，
-        # 防止断层漂移权重跨界继承（并将 IS 期末平仓换手与费率计入 IS 末步而非白嫖免手费）
-        if has_is_oos_purge_gap and step_i == is_step_count:
-            for q in range(q_slots):
-                if (not q_bankrupt[q]) and q_eq[step_i, q] > 0.0:
-                    pt_q = float(np.sum(np.abs(cur_q_w[q])))
-                    if pt_q > 1e-12:
-                        next_q_val = q_eq[step_i, q] * (1.0 - pt_q * fee_one_way)
-                        if (not math.isfinite(next_q_val)) or next_q_val <= 0.0:
-                            q_bankrupt[q] = True
-                            q_eq[step_i, q] = 0.0
-                        else:
-                            q_eq[step_i, q] = next_q_val
-                        if q_turnovers[q]:
-                            q_turnovers[q][-1] += pt_q
-                cur_q_w[q] = 0.0
-
-            if (not ls_bankrupt) and ls_eq[step_i] > 0.0:
-                pt_ls = float(np.sum(np.abs(cur_ls_w)))
-                if pt_ls > 1e-12:
-                    pt_ls_cost = pt_ls * fee_one_way
-                    next_ls_val = ls_eq[step_i] * (1.0 - pt_ls_cost)
-                    if (not math.isfinite(next_ls_val)) or next_ls_val <= 0.0:
-                        ls_bankrupt = True
-                        ls_eq[step_i] = 0.0
-                        if ls_rets_is:
-                            ls_rets_is[-1] = -1.0
-                    else:
-                        ls_eq[step_i] = next_ls_val
-                        if ls_rets_is:
-                            ls_rets_is[-1] = (1.0 + ls_rets_is[-1]) * (1.0 - pt_ls_cost) - 1.0
-                    if ls_turnovers:
-                        ls_turnovers[-1] += pt_ls
-            cur_ls_w = np.zeros(N, dtype=np.float64)
-
-            if (not gp_ref_bankrupt) and gp_ref_eq[step_i] > 0.0:
-                pt_gr = float(np.sum(np.abs(cur_gp_ref_w)))
-                if pt_gr > 1e-12:
-                    pt_gr_cost = pt_gr * fee_one_way
-                    next_gr_val = gp_ref_eq[step_i] * (1.0 - pt_gr_cost)
-                    if (not math.isfinite(next_gr_val)) or next_gr_val <= 0.0:
-                        gp_ref_bankrupt = True
-                        gp_ref_eq[step_i] = 0.0
-                        if gp_ref_rets_is:
-                            gp_ref_rets_is[-1] = -1.0
-                    else:
-                        gp_ref_eq[step_i] = next_gr_val
-                        if gp_ref_rets_is:
-                            gp_ref_rets_is[-1] = (1.0 + gp_ref_rets_is[-1]) * (1.0 - pt_gr_cost) - 1.0
-                    if gp_ref_turnovers:
-                        gp_ref_turnovers[-1] += pt_gr
-            cur_gp_ref_w = np.zeros(N, dtype=np.float64)
-
-            if (not gp_ls_bankrupt) and gp_ls_eq[step_i] > 0.0:
-                pt_gl = float(np.sum(np.abs(cur_gp_ls_w)))
-                if pt_gl > 1e-12:
-                    pt_gl_cost = pt_gl * fee_one_way
-                    next_gl_val = gp_ls_eq[step_i] * (1.0 - pt_gl_cost)
-                    if (not math.isfinite(next_gl_val)) or next_gl_val <= 0.0:
-                        gp_ls_bankrupt = True
-                        gp_ls_eq[step_i] = 0.0
-                        if gp_ls_rets_is:
-                            gp_ls_rets_is[-1] = -1.0
-                    else:
-                        gp_ls_eq[step_i] = next_gl_val
-                        if gp_ls_rets_is:
-                            gp_ls_rets_is[-1] = (1.0 + gp_ls_rets_is[-1]) * (1.0 - pt_gl_cost) - 1.0
-                    if gp_ls_turnovers:
-                        gp_ls_turnovers[-1] += pt_gl
-            cur_gp_ls_w = np.zeros(N, dtype=np.float64)
-
-            if (not cta_bankrupt) and cta_top_eq[step_i] > 0.0:
-                pt_cta = float(np.sum(np.abs(cur_cta_w)))
-                if pt_cta > 1e-12:
-                    next_cta_val = cta_top_eq[step_i] * (1.0 - pt_cta * fee_one_way)
-                    if (not math.isfinite(next_cta_val)) or next_cta_val <= 0.0:
-                        cta_bankrupt = True
-                        cta_top_eq[step_i] = 0.0
-                    else:
-                        cta_top_eq[step_i] = next_cta_val
-                    if cta_turnovers:
-                        cta_turnovers[-1] += pt_cta
-            cur_cta_w = np.zeros(N, dtype=np.float64)
-
+        segment = "is" if t < oos_split else "oos"
+        segment_last = step_i + 1 in (is_step_count, n_steps)
+        frozen_weights: dict[str, dict[str, float]] = {}
         is_step_strict_is = (t + h) < oos_split
         is_step_strict_oos = t >= oos_split
         sig_t = t - 1
-        row = fmat[sig_t]
-        ret_row = fwd_ret[t]
-        ret_clean = np.nan_to_num(ret_row, nan=0.0, posinf=0.0, neginf=0.0)
+        # 训练期只按原方向交易。利用整段训练标签估计的方向仅从样本外第一步生效。
+        row = fmat[sig_t] if is_step_strict_oos else raw_target[sig_t]
+        step_sign = target_sign if is_step_strict_oos else 1
+        step_discount = gp_aim_disc
+        if is_step_strict_is:
+            step_discount = float(build_gp_schedule_params(
+                raw_target[:t], t, fee_bps_one_way=fee_bps_one_way, step=h, kappa_override=gp_kappa_override,
+            )["aim_discount"])
+        # 统计标签只覆盖可成交起点。存量仓按相邻两次历史估值计收益，复牌跳空不可丢弃。
+        priced = np.isfinite(close_ff[t])
+        ret_clean = np.zeros(N, dtype=np.float64)
+        with np.errstate(over="ignore", invalid="ignore"):
+            ret_clean[priced] = (close_ff[t + h, priced] - close_ff[t, priced]) / close_ff[t, priced]
+        if not np.all(np.isfinite(ret_clean)):
+            return {"ok": False, "settlement_complete": False, "error": "截面持有期存在无法计量的收益"}
 
         # P0-2 & P0-3 & Round-2 问题 2：调仓资格与分组数 q_t 严格仅依赖截至 t 已知的 PIT 有效标的数
-        elig_mask = tradable_mask[t] & np.isfinite(row)
+        elig_mask = tradable_mask[sig_t] & tradable_mask[t] & np.isfinite(row)
         idx_valid = np.where(elig_mask)[0]
         q_t = _pit_quantile_count(int(idx_valid.size))
 
-        if q_t < 3:
-            # 当期有效标的不足 3 个、无法分组时目标权重归零：对未破产轨道的既有漂移持仓真实平仓并计换手与费用
-            for q in range(q_slots):
-                if q_bankrupt[q] or q_eq[step_i, q] <= 0.0:
-                    q_bankrupt[q] = True
-                    q_turnovers[q].append(0.0)
-                    cur_q_w[q] = 0.0
-                    q_gross_eq[step_i + 1, q] = 0.0
-                    q_eq[step_i + 1, q] = 0.0
-                    continue
-                turn_q = float(np.sum(np.abs(cur_q_w[q])))
-                q_turnovers[q].append(turn_q)
-                cur_q_w[q] = 0.0
-                q_gross_eq[step_i + 1, q] = q_gross_eq[step_i, q]
-                next_q_eq = q_eq[step_i, q] * (1.0 - turn_q * fee_one_way)
-                if (not math.isfinite(next_q_eq)) or next_q_eq <= 0.0:
-                    q_bankrupt[q] = True
-                    q_eq[step_i + 1, q] = 0.0
-                else:
-                    q_eq[step_i + 1, q] = next_q_eq
-
-            if ls_bankrupt or ls_eq[step_i] <= 0.0:
-                ls_bankrupt = True
-                turn_ls, ls_r = 0.0, 0.0
-                cur_ls_w = np.zeros(N, dtype=np.float64)
-                ls_turnovers.append(0.0)
-                ls_gross_eq[step_i + 1] = 0.0
-                ls_eq[step_i + 1] = 0.0
-            else:
-                turn_ls = float(np.sum(np.abs(cur_ls_w)))
-                cur_ls_w = np.zeros(N, dtype=np.float64)
-                ls_turnovers.append(turn_ls)
-                ls_r = -turn_ls * fee_one_way
-                ls_gross_eq[step_i + 1] = ls_gross_eq[step_i]
-                next_ls_eq = ls_eq[step_i] * (1.0 + ls_r)
-                if (not math.isfinite(next_ls_eq)) or next_ls_eq <= 0.0:
-                    ls_bankrupt = True
-                    ls_r = -1.0
-                    ls_eq[step_i + 1] = 0.0
-                else:
-                    ls_eq[step_i + 1] = next_ls_eq
-
-            if gp_ref_bankrupt or gp_ref_eq[step_i] <= 0.0:
-                gp_ref_bankrupt = True
-                turn_gp_ref, gp_ref_r = 0.0, 0.0
-                cur_gp_ref_w = np.zeros(N, dtype=np.float64)
-                gp_ref_turnovers.append(0.0)
-                gp_ref_gross_eq[step_i + 1] = 0.0
-                gp_ref_eq[step_i + 1] = 0.0
-            else:
-                turn_gp_ref = float(np.sum(np.abs(cur_gp_ref_w)))
-                cur_gp_ref_w = np.zeros(N, dtype=np.float64)
-                gp_ref_turnovers.append(turn_gp_ref)
-                gp_ref_r = -turn_gp_ref * fee_one_way
-                gp_ref_gross_eq[step_i + 1] = gp_ref_gross_eq[step_i]
-                next_gp_ref_eq = gp_ref_eq[step_i] * (1.0 + gp_ref_r)
-                if (not math.isfinite(next_gp_ref_eq)) or next_gp_ref_eq <= 0.0:
-                    gp_ref_bankrupt = True
-                    gp_ref_r = -1.0
-                    gp_ref_eq[step_i + 1] = 0.0
-                else:
-                    gp_ref_eq[step_i + 1] = next_gp_ref_eq
-
-            if gp_ls_bankrupt or gp_ls_eq[step_i] <= 0.0:
-                gp_ls_bankrupt = True
-                turn_gp_ls, gp_ls_r = 0.0, 0.0
-                cur_gp_ls_w = np.zeros(N, dtype=np.float64)
-                gp_ls_turnovers.append(0.0)
-                gp_ls_gross_eq[step_i + 1] = 0.0
-                gp_ls_eq[step_i + 1] = 0.0
-            else:
-                turn_gp_ls = float(np.sum(np.abs(cur_gp_ls_w)))
-                cur_gp_ls_w = np.zeros(N, dtype=np.float64)
-                gp_ls_turnovers.append(turn_gp_ls)
-                gp_ls_r = -turn_gp_ls * fee_one_way
-                gp_ls_gross_eq[step_i + 1] = gp_ls_gross_eq[step_i]
-                next_gp_ls_eq = gp_ls_eq[step_i] * (1.0 + gp_ls_r)
-                if (not math.isfinite(next_gp_ls_eq)) or next_gp_ls_eq <= 0.0:
-                    gp_ls_bankrupt = True
-                    gp_ls_r = -1.0
-                    gp_ls_eq[step_i + 1] = 0.0
-                else:
-                    gp_ls_eq[step_i + 1] = next_gp_ls_eq
-
-            if cta_bankrupt or cta_top_eq[step_i] <= 0.0:
-                cta_bankrupt = True
-                turn_cta, cta_r = 0.0, 0.0
-                cur_cta_w = np.zeros(N, dtype=np.float64)
-                cta_turnovers.append(0.0)
-                cta_top_gross_eq[step_i + 1] = 0.0
-                cta_top_eq[step_i + 1] = 0.0
-            else:
-                turn_cta = float(np.sum(np.abs(cur_cta_w)))
-                cur_cta_w = np.zeros(N, dtype=np.float64)
-                cta_turnovers.append(turn_cta)
-                cta_r = -turn_cta * fee_one_way
-                cta_top_gross_eq[step_i + 1] = cta_top_gross_eq[step_i]
-                next_cta_eq = cta_top_eq[step_i] * (1.0 + cta_r)
-                if (not math.isfinite(next_cta_eq)) or next_cta_eq <= 0.0:
-                    cta_bankrupt = True
-                    cta_top_eq[step_i + 1] = 0.0
-                else:
-                    cta_top_eq[step_i + 1] = next_cta_eq
-
-            bench_eq[step_i + 1] = bench_eq[step_i]
-            if is_step_strict_is:
-                ls_rets_is.append(ls_r)
-                gp_ls_rets_is.append(gp_ls_r)
-                gp_ref_rets_is.append(gp_ref_r)
-            elif is_step_strict_oos:
-                ls_rets_oos.append(ls_r)
-                gp_ls_rets_oos.append(gp_ls_r)
-                gp_ref_rets_oos.append(gp_ref_r)
-            rebal_audit.append({
-                "t": int(t),
-                "signal_t": int(sig_t),
-                "exit_t": int(min(T - 1, t + h)),
-                "q_cnt": 0,
-                "universe": [syms[k] for k in idx_valid],
-                "q_weights": {"q1": {}, "q_mid": {}, "q_top": {}},
-                "ls_weights": {},
-                "cta_weights": {},
-                "gp_ls_weights": {},
-                "turnovers": {
-                    "ls": turn_ls,
-                    "gp_ls": turn_gp_ls,
-                    "gp_ref": turn_gp_ref,
-                    "cta": turn_cta,
-                },
-            })
-            curve_ts.append(int(ts[min(T - 1, t + h)]))
-            curve_is_oos.append(is_step_strict_oos)
-            continue
-
-        bench_eq[step_i + 1] = max(0.0, bench_eq[step_i] * (1.0 + float(np.mean(ret_clean[idx_valid]))))
-
-        order = idx_valid[np.argsort(row[idx_valid], kind="mergesort")]
-        chunks = np.array_split(order, q_t)
+        # 无法分组时清空可调目标，各轨仍持有冻结仓并计入损益。
+        w_bench = np.zeros(N, dtype=np.float64)
+        if q_t:
+            w_bench[idx_valid] = 1.0 / float(idx_valid.size)
+            order = idx_valid[np.argsort(row[idx_valid], kind="mergesort")]
+            chunks = np.array_split(order, q_t)
+        else:
+            chunks = [np.empty(0, dtype=np.int64)]
         slot_chunks = _map_chunks_to_canonical_q_slots(chunks)
+        cur_bench_w, _, _, _, _, bench_eq[step_i + 1], _, _ = _step_leg_with_solvency(
+            w_bench, cur_bench_w, ret_clean, float(bench_eq[step_i]), float(bench_eq[step_i]),
+            bench_eq[step_i] <= 0.0, leg="benchmark",
+        )
 
         # Q1 ~ Q_top 分组（语义锚定 5 槽位，按漂移后真实权重计换手，并在持有期末执行偿付能力/强平检查）
         q_step_turns: list[float] = []
@@ -1447,14 +1369,14 @@ def run_cross_sectional_momentum_analysis(
                 float(q_eq[step_i, q]),
                 float(q_gross_eq[step_i, q]),
                 q_bankrupt[q],
-                apply_short_borrow=False,
+                leg=q_names[q],
             )
             q_bankrupt[q] = q_bk
             if q_liq:
                 q_liq_cnt[q] += 1
             cur_q_w[q] = next_qw
             q_turnovers[q].append(turn_q)
-            if ch is not None and ch.size > 0:
+            if (ch is not None and ch.size > 0) or turn_q > 0:
                 q_step_turns.append(turn_q)
             q_gross_eq[step_i + 1, q] = next_qg_eq
             q_eq[step_i + 1, q] = next_qn_eq
@@ -1467,7 +1389,7 @@ def run_cross_sectional_momentum_analysis(
             w_ls_raw[top_ch] += 0.5 / float(top_ch.size)
         if bot_ch.size > 0:
             w_ls_raw[bot_ch] -= 0.5 / float(bot_ch.size)
-        w_ls = np.zeros(N, dtype=np.float64) if ls_bankrupt else w_ls_raw
+        w_ls = np.zeros(N, dtype=np.float64) if ls_bankrupt else w_ls_raw.copy()
         cur_ls_w, turn_ls, _ls_g, ls_r, ls_gross_eq[step_i + 1], ls_eq[step_i + 1], ls_bankrupt, ls_liq = _step_leg_with_solvency(
             w_ls,
             cur_ls_w,
@@ -1475,14 +1397,14 @@ def run_cross_sectional_momentum_analysis(
             float(ls_eq[step_i]),
             float(ls_gross_eq[step_i]),
             ls_bankrupt,
-            apply_short_borrow=True,
+            leg="ls", side_cap=0.5, apply_short_borrow=True,
         )
         if ls_liq:
             ls_liq_cnt += 1
         ls_turnovers.append(turn_ls)
 
         # 同目标敞口（Parity）静态基准 w_ref = aim_discount * w_ls_raw（独立跟踪自身破产状态）
-        w_gp_ref = np.zeros(N, dtype=np.float64) if gp_ref_bankrupt else (w_ls_raw * gp_aim_disc)
+        w_gp_ref = np.zeros(N, dtype=np.float64) if gp_ref_bankrupt else (w_ls_raw * step_discount)
         cur_gp_ref_w, turn_gp_ref, _gp_ref_g, gp_ref_r, gp_ref_gross_eq[step_i + 1], gp_ref_eq[step_i + 1], gp_ref_bankrupt, gp_ref_liq = _step_leg_with_solvency(
             w_gp_ref,
             cur_gp_ref_w,
@@ -1490,14 +1412,14 @@ def run_cross_sectional_momentum_analysis(
             float(gp_ref_eq[step_i]),
             float(gp_ref_gross_eq[step_i]),
             gp_ref_bankrupt,
-            apply_short_borrow=True,
+            leg="gp_ref", side_cap=step_discount * 0.5, apply_short_borrow=True,
         )
         if gp_ref_liq:
             gp_ref_liq_cnt += 1
         gp_ref_turnovers.append(turn_gp_ref)
 
         # 同窗配对 Gârleanu & Pedersen (2013) 动态平滑调仓多空对照（独立跟踪自身破产状态）
-        if gp_ls_bankrupt:
+        if gp_ls_bankrupt or not q_t:
             w_gp_ls = np.zeros(N, dtype=np.float64)
         else:
             prev_gp_tradable = np.where(tradable_mask[t], cur_gp_ls_w, 0.0)
@@ -1505,7 +1427,7 @@ def run_cross_sectional_momentum_analysis(
                 prev_gp_tradable,
                 w_ls_raw,
                 alpha=gp_alpha,
-                aim_discount=gp_aim_disc,
+                aim_discount=step_discount,
                 max_gross=1.0,
             )
             w_gp_ls = np.where(tradable_mask[t], w_gp_ls, 0.0)
@@ -1516,7 +1438,7 @@ def run_cross_sectional_momentum_analysis(
             float(gp_ls_eq[step_i]),
             float(gp_ls_gross_eq[step_i]),
             gp_ls_bankrupt,
-            apply_short_borrow=True,
+            leg="gp_ls", side_cap=step_discount * 0.5, apply_short_borrow=True,
         )
         if gp_ls_liq:
             gp_ls_liq_cnt += 1
@@ -1526,7 +1448,7 @@ def run_cross_sectional_momentum_analysis(
         # 当因子样本内定向为 reversal 时，反转多头天然偏超卖，仅剔除极端自由落体（>-0.75），避免与追涨阈值 >0.05 互斥错杀
         top_syms = chunks[-1]
         ts_scores = np.nan_to_num(tsmom_mat[sig_t, top_syms], nan=0.0)
-        long_mask = (ts_scores > -0.75) if target_direction == "reversal" else (ts_scores > 0.05)
+        long_mask = (ts_scores > -0.75) if step_sign < 0 else (ts_scores > 0.05)
         w_cta = np.zeros(N, dtype=np.float64)
         if (not cta_bankrupt) and np.any(long_mask):
             sel = top_syms[long_mask]
@@ -1538,27 +1460,28 @@ def run_cross_sectional_momentum_analysis(
             float(cta_top_eq[step_i]),
             float(cta_top_gross_eq[step_i]),
             cta_bankrupt,
-            apply_short_borrow=False,
+            leg="cta",
         )
         if cta_liq:
             cta_liq_cnt += 1
         cta_turnovers.append(turn_cta)
 
-        if is_step_strict_is:
-            ls_rets_is.append(ls_r)
-            gp_ls_rets_is.append(gp_ls_r)
-            gp_ref_rets_is.append(gp_ref_r)
-        elif is_step_strict_oos:
-            ls_rets_oos.append(ls_r)
-            gp_ls_rets_oos.append(gp_ls_r)
-            gp_ref_rets_oos.append(gp_ref_r)
+        if is_step_strict_is or is_step_strict_oos:
+            period_end_ts[segment].append(int(ts[t + h]))
+            returns[segment]["ls"].append(float(ls_r))
+            returns[segment]["gp_ls"].append(float(gp_ls_r))
+            returns[segment]["gp_ref"].append(float(gp_ref_r))
 
         rebal_audit.append({
             "t": int(t),
             "signal_t": int(sig_t),
             "exit_t": int(min(T - 1, t + h)),
             "q_cnt": int(q_t),
+            "direction_sign": step_sign,
+            "gp_aim_discount": step_discount,
             "universe": [syms[k] for k in idx_valid],
+            "frozen_weights": frozen_weights,
+            "gp_ref_weights": {syms[k]: round(float(w_gp_ref[k]), 6) for k in range(N) if abs(w_gp_ref[k]) > 1e-12},
             "q_weights": {
                 "q1": {syms[k]: round(float(q_target_by_slot[0][k]), 6) for k in range(N) if abs(q_target_by_slot[0][k]) > 1e-12},
                 "q_mid": {syms[k]: round(float(q_target_by_slot[2][k]), 6) for k in range(N) if abs(q_target_by_slot[2][k]) > 1e-12},
@@ -1578,97 +1501,23 @@ def run_cross_sectional_momentum_analysis(
         curve_ts.append(int(ts[min(T - 1, t + h)]))
         curve_is_oos.append(is_step_strict_oos)
 
-    # 样本末强制清仓（P1-6）：仅对未破产轨道将期末漂移后剩余持仓全部平仓，已破产轨道已停止计费
-    liq_q_turns_all: list[float] = []
-    for q in range(q_slots):
-        lt_q = 0.0 if (q_bankrupt[q] or q_eq[-1, q] <= 0.0) else float(np.sum(np.abs(cur_q_w[q])))
-        liq_q_turns_all.append(lt_q)
-        if lt_q > 1e-12:
-            next_q_end = q_eq[-1, q] * (1.0 - lt_q * fee_one_way)
-            if (not math.isfinite(next_q_end)) or next_q_end <= 0.0:
-                q_bankrupt[q] = True
-                q_eq[-1, q] = 0.0
-            else:
-                q_eq[-1, q] = next_q_end
-            cur_q_w[q] = 0.0
+    # 分段清仓的费用归属实际成交时点，训练与测试独立建仓。
+    active_q_slots = [q for q in range(q_slots) if q_slot_ever_used[q]] or [0, 2, 4]
+    terminal = closing_turns["oos" if oos_rebal_indices else "is"]
+    liq_q_turns = [terminal.get(q_names[q], 0.0) for q in active_q_slots]
+    liq_ls_turn = terminal.get("ls", 0.0)
+    liq_gp_ls_turn = terminal.get("gp_ls", 0.0)
+    liq_gp_ref_turn = terminal.get("gp_ref", 0.0)
+    liq_cta_turn = terminal.get("cta", 0.0)
 
-    active_q_slots = [q for q in range(q_slots) if q_slot_ever_used[q]]
-    if not active_q_slots:
-        active_q_slots = [0, 2, 4]
-    liq_q_turns = [liq_q_turns_all[q] for q in active_q_slots]
+    def _total_turnover(leg: str, turns: list[float]) -> float:
+        return float(np.sum(turns)) + sum(x.get(leg, 0.0) for x in closing_turns.values())
 
-    liq_ls_turn = 0.0 if (ls_bankrupt or ls_eq[-1] <= 0.0) else float(np.sum(np.abs(cur_ls_w)))
-    if liq_ls_turn > 1e-12:
-        liq_ls_cost = liq_ls_turn * fee_one_way
-        next_ls_end = ls_eq[-1] * (1.0 - liq_ls_cost)
-        if (not math.isfinite(next_ls_end)) or next_ls_end <= 0.0:
-            ls_bankrupt = True
-            ls_eq[-1] = 0.0
-            if ls_rets_oos:
-                ls_rets_oos[-1] = -1.0
-            elif ls_rets_is:
-                ls_rets_is[-1] = -1.0
-        else:
-            ls_eq[-1] = next_ls_end
-            if ls_rets_oos:
-                ls_rets_oos[-1] = (1.0 + ls_rets_oos[-1]) * (1.0 - liq_ls_cost) - 1.0
-            elif ls_rets_is:
-                ls_rets_is[-1] = (1.0 + ls_rets_is[-1]) * (1.0 - liq_ls_cost) - 1.0
-        cur_ls_w = np.zeros(N, dtype=np.float64)
-
-    liq_gp_ref_turn = 0.0 if (gp_ref_bankrupt or gp_ref_eq[-1] <= 0.0) else float(np.sum(np.abs(cur_gp_ref_w)))
-    if liq_gp_ref_turn > 1e-12:
-        liq_gp_ref_cost = liq_gp_ref_turn * fee_one_way
-        next_gp_ref_end = gp_ref_eq[-1] * (1.0 - liq_gp_ref_cost)
-        if (not math.isfinite(next_gp_ref_end)) or next_gp_ref_end <= 0.0:
-            gp_ref_bankrupt = True
-            gp_ref_eq[-1] = 0.0
-            if gp_ref_rets_oos:
-                gp_ref_rets_oos[-1] = -1.0
-            elif gp_ref_rets_is:
-                gp_ref_rets_is[-1] = -1.0
-        else:
-            gp_ref_eq[-1] = next_gp_ref_end
-            if gp_ref_rets_oos:
-                gp_ref_rets_oos[-1] = (1.0 + gp_ref_rets_oos[-1]) * (1.0 - liq_gp_ref_cost) - 1.0
-            elif gp_ref_rets_is:
-                gp_ref_rets_is[-1] = (1.0 + gp_ref_rets_is[-1]) * (1.0 - liq_gp_ref_cost) - 1.0
-        cur_gp_ref_w = np.zeros(N, dtype=np.float64)
-
-    liq_gp_ls_turn = 0.0 if (gp_ls_bankrupt or gp_ls_eq[-1] <= 0.0) else float(np.sum(np.abs(cur_gp_ls_w)))
-    if liq_gp_ls_turn > 1e-12:
-        liq_gp_ls_cost = liq_gp_ls_turn * fee_one_way
-        next_gp_ls_end = gp_ls_eq[-1] * (1.0 - liq_gp_ls_cost)
-        if (not math.isfinite(next_gp_ls_end)) or next_gp_ls_end <= 0.0:
-            gp_ls_bankrupt = True
-            gp_ls_eq[-1] = 0.0
-            if gp_ls_rets_oos:
-                gp_ls_rets_oos[-1] = -1.0
-            elif gp_ls_rets_is:
-                gp_ls_rets_is[-1] = -1.0
-        else:
-            gp_ls_eq[-1] = next_gp_ls_end
-            if gp_ls_rets_oos:
-                gp_ls_rets_oos[-1] = (1.0 + gp_ls_rets_oos[-1]) * (1.0 - liq_gp_ls_cost) - 1.0
-            elif gp_ls_rets_is:
-                gp_ls_rets_is[-1] = (1.0 + gp_ls_rets_is[-1]) * (1.0 - liq_gp_ls_cost) - 1.0
-        cur_gp_ls_w = np.zeros(N, dtype=np.float64)
-
-    liq_cta_turn = 0.0 if (cta_bankrupt or cta_top_eq[-1] <= 0.0) else float(np.sum(np.abs(cur_cta_w)))
-    if liq_cta_turn > 1e-12:
-        next_cta_end = cta_top_eq[-1] * (1.0 - liq_cta_turn * fee_one_way)
-        if (not math.isfinite(next_cta_end)) or next_cta_end <= 0.0:
-            cta_bankrupt = True
-            cta_top_eq[-1] = 0.0
-        else:
-            cta_top_eq[-1] = next_cta_end
-        cur_cta_w = np.zeros(N, dtype=np.float64)
-
-    q_total_turnovers = [float(np.sum(q_turnovers[q])) + liq_q_turns_all[q] for q in active_q_slots]
-    ls_total_turnover = float(np.sum(ls_turnovers)) + liq_ls_turn
-    gp_ls_total_turnover = float(np.sum(gp_ls_turnovers)) + liq_gp_ls_turn
-    gp_ref_total_turnover = float(np.sum(gp_ref_turnovers)) + liq_gp_ref_turn
-    cta_total_turnover = float(np.sum(cta_turnovers)) + liq_cta_turn
+    q_total_turnovers = [_total_turnover(q_names[q], q_turnovers[q]) for q in active_q_slots]
+    ls_total_turnover = _total_turnover("ls", ls_turnovers)
+    gp_ls_total_turnover = _total_turnover("gp_ls", gp_ls_turnovers)
+    gp_ref_total_turnover = _total_turnover("gp_ref", gp_ref_turnovers)
+    cta_total_turnover = _total_turnover("cta", cta_turnovers)
 
     # 3) 最新一期横截面实时排名前后榜（仅展示最新时刻实际在市可交易标的）
     latest_row = fmat[-1]
@@ -1693,33 +1542,63 @@ def run_cross_sectional_momentum_analysis(
     if curve_ts and sample_idx[-1] != len(curve_ts) - 1:
         sample_idx.append(len(curve_ts) - 1)
     curves = []
-    for i in sample_idx:
-        curves.append({
-            "t": curve_ts[i],
-            "is_oos": curve_is_oos[i],
-            "q1": round(float(q_eq[i, 0]), 5),
-            "q_mid": round(float(q_eq[i, 2]), 5),
-            "q_top": round(float(q_eq[i, 4]), 5),
-            "ls_eq": round(float(ls_eq[i]), 5),
-            "gp_ls_eq": round(float(gp_ls_eq[i]), 5),
-            "gp_ref_eq": round(float(gp_ref_eq[i]), 5),
-            "cta_top_eq": round(float(cta_top_eq[i]), 5),
-        })
+    # 若有延迟结算，保留完整期末的原始净值，仅在后续成交或计费时更新曲线。
+    for i in sorted(set(sample_idx) | deferred_curves.keys()):
+        values = {
+            "q1": float(q_eq[i, 0]), "q_mid": float(q_eq[i, 2]), "q_top": float(q_eq[i, 4]),
+            "ls": float(ls_eq[i]), "gp_ls": float(gp_ls_eq[i]), "gp_ref": float(gp_ref_eq[i]),
+            "cta": float(cta_top_eq[i]),
+        }
+        values.update(deferred_curves.get(i, {}))
+        points = {curve_ts[i]: values}
+        if i in deferred_curves:
+            segment_name = "oos" if curve_is_oos[i] else "is"
+            for event in sorted(deferred_settlements, key=lambda x: x["t"]):
+                if event["segment"] != segment_name or event["leg"] not in values:
+                    continue
+                values = points.setdefault(event["t"], values.copy())
+                values[event["leg"]] *= 1.0 + event["net_return"]
+        for stamp, values in points.items():
+            curves.append({
+                "t": stamp, "is_oos": curve_is_oos[i],
+                "q1": round(values["q1"], 5), "q_mid": round(values["q_mid"], 5),
+                "q_top": round(values["q_top"], 5), "ls_eq": round(values["ls"], 5),
+                "gp_ls_eq": round(values["gp_ls"], 5), "gp_ref_eq": round(values["gp_ref"], 5),
+                "cta_top_eq": round(values["cta"], 5),
+            })
 
-    # 计算多空组合样本内 / 样本外夏普（无偏样本标准差 ddof=1）
+    # 延迟清仓在实际成交或计费时记账。短于一个持有期的损益不能按整期年化。
+    irregular = {row["segment"] for row in unsettled_positions}
+    for event in sorted(deferred_settlements, key=lambda row: row["t"]):
+        phase, leg, stamp = event["segment"], event["leg"], event["t"]
+        # 基准或分组延迟结算也会使横向比较失去相同的持有期。
+        irregular.add(phase)
+        if leg not in returns[phase]:
+            continue
+        if period_end_ts[phase][-1] != stamp:
+            period_end_ts[phase].append(stamp)
+            for series in returns[phase].values():
+                series.append(0.0)
+        returns[phase][leg][-1] = event["net_return"]
+
     rebal_per_year = bpy / max(1, h)
-    def _sharpe(arr_list: list[float]) -> float:
+    def _sharpe(phase: str, leg: str) -> float | None:
+        if phase in irregular:
+            return None
+        arr_list = returns[phase][leg]
         if len(arr_list) < 5:
             return 0.0
         a = np.array(arr_list, dtype=np.float64)
         sd = float(np.std(a, ddof=1))
         return round(float((np.mean(a) / sd) * math.sqrt(rebal_per_year)) if sd > 1e-12 else 0.0, 2)
 
-    full_is = _score_factor(fmat, 25, oos_split)
+    # 汇总保留训练拟合诊断。滚动图按当时实际方向显示，并标明收益标签的结束时点。
+    replay_is = _score_factor(raw_target, 25, oos_split)
+    full_is = _orient_stats(replay_is, target_sign)
     full_oos = _score_factor(fmat, oos_split, T)
 
     # 滚动截面 IC（最近 200 点；先算全序列前缀累计 IC 再按 ic_stride 抽样并补入末点保真）
-    all_ics = full_is["ics"] + full_oos["ics"]
+    all_ics = replay_is["ics"] + full_oos["ics"]
     all_ic_ts = full_is["ts"] + full_oos["ts"]
     ic_stride = max(1, int(math.ceil(len(all_ics) / 220)))
     cum_ics = np.cumsum(np.asarray(all_ics, dtype=np.float64)) if all_ics else np.zeros(0, dtype=np.float64)
@@ -1732,6 +1611,7 @@ def run_cross_sectional_momentum_analysis(
         mv = float(np.mean(w_seg))
         rolling_cs_ic.append({
             "t": all_ic_ts[i],
+            "label_end_t": int(ts[np.searchsorted(ts, all_ic_ts[i]) + h]),
             "ic": round(mv, 4),
             "cum_ic": round(float(cum_ics[i]), 3),
             "is_oos": all_ic_ts[i] >= int(ts[oos_split]),
@@ -1745,6 +1625,11 @@ def run_cross_sectional_momentum_analysis(
 
     return {
         "ok": True,
+        "settlement_complete": not unsettled_positions,
+        "irregular_periods": sorted(irregular),
+        "period_end_ts": period_end_ts,
+        "unsettled_positions": unsettled_positions,
+        "deferred_settlements": deferred_settlements,
         "market": market,
         "canonical_market": canon_mkt,
         "execution_rule": "t_minus_1_signal_to_t_close",
@@ -1803,10 +1688,10 @@ def run_cross_sectional_momentum_analysis(
                 "gp_ref_turnover": round(liq_gp_ref_turn, 6),
                 "cta_turnover": round(liq_cta_turn, 6),
             },
-            "ls_sharpe_is": _sharpe(ls_rets_is),
-            "ls_sharpe_oos": _sharpe(ls_rets_oos),
-            "ls_rets_is_count": len(ls_rets_is),
-            "ls_rets_oos_count": len(ls_rets_oos),
+            "ls_sharpe_is": _sharpe("is", "ls"),
+            "ls_sharpe_oos": _sharpe("oos", "ls"),
+            "ls_rets_is_count": len(period_end_ts["is"]),
+            "ls_rets_oos_count": len(period_end_ts["oos"]),
             "gp_comparison": {
                 "comparison_basis": "aim_discount_parity_static",
                 "is_ar1_rho": gp_params["is_rho_1"],
@@ -1817,14 +1702,14 @@ def run_cross_sectional_momentum_analysis(
                 "gp_aim_discount": gp_params["aim_discount"],
                 "gp_gross_total_ret_pct": round((float(gp_ls_gross_eq[-1]) - 1.0) * 100.0, 2),
                 "gp_net_total_ret_pct": round((float(gp_ls_eq[-1]) - 1.0) * 100.0, 2),
-                "gp_sharpe_is": _sharpe(gp_ls_rets_is),
-                "gp_sharpe_oos": _sharpe(gp_ls_rets_oos),
+                "gp_sharpe_is": _sharpe("is", "gp_ls"),
+                "gp_sharpe_oos": _sharpe("oos", "gp_ls"),
                 "gp_avg_turnover": round(gp_ls_avg_turn, 4) if n_steps > 0 else 0.0,
                 "gp_total_turnover": round(gp_ls_total_turnover, 6),
                 "parity_ref_gross_total_ret_pct": round((float(gp_ref_gross_eq[-1]) - 1.0) * 100.0, 2),
                 "parity_ref_net_total_ret_pct": round((float(gp_ref_eq[-1]) - 1.0) * 100.0, 2),
-                "parity_ref_sharpe_is": _sharpe(gp_ref_rets_is),
-                "parity_ref_sharpe_oos": _sharpe(gp_ref_rets_oos),
+                "parity_ref_sharpe_is": _sharpe("is", "gp_ref"),
+                "parity_ref_sharpe_oos": _sharpe("oos", "gp_ref"),
                 "parity_ref_avg_turnover": round(gp_ref_avg_turn, 4) if n_steps > 0 else 0.0,
                 "parity_ref_total_turnover": round(gp_ref_total_turnover, 6),
                 "turnover_reduction_pct": round(
@@ -1838,7 +1723,9 @@ def run_cross_sectional_momentum_analysis(
                 if (gp_ref_turnovers and gp_ls_turnovers)
                 else 0.0,
                 "net_ret_delta_pct": round((float(gp_ls_eq[-1]) - float(gp_ref_eq[-1])) * 100.0, 2),
-                "sharpe_oos_delta": round(_sharpe(gp_ls_rets_oos) - _sharpe(gp_ref_rets_oos), 2),
+                "sharpe_oos_delta": None if "oos" in irregular else round(
+                    _sharpe("oos", "gp_ls") - _sharpe("oos", "gp_ref"), 2
+                ),
                 "gp_bankrupt": bool(gp_ls_bankrupt),
                 "parity_ref_bankrupt": bool(gp_ref_bankrupt),
             },
@@ -1864,14 +1751,6 @@ def run_cross_sectional_momentum_analysis(
         "rolling_cs_ic": rolling_cs_ic,
         "curves": curves,
         "rebal_audit": rebal_audit,
-        "is_period_returns": {
-            "ls": [float(r) for r in ls_rets_is],
-            "gp_ls": [float(r) for r in gp_ls_rets_is],
-            "gp_ref": [float(r) for r in gp_ref_rets_is],
-        },
-        "oos_period_returns": {
-            "ls": [float(r) for r in ls_rets_oos],
-            "gp_ls": [float(r) for r in gp_ls_rets_oos],
-            "gp_ref": [float(r) for r in gp_ref_rets_oos],
-        },
+        "is_period_returns": returns["is"],
+        "oos_period_returns": returns["oos"],
     }

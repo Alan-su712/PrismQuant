@@ -22,14 +22,17 @@ import pytest
 from quant_system.broker.base import Quote
 from quant_system.dashboard.server import create_server
 from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
+from quant_system.research_os.asymmetric_scheduler import AsymmetricFactorScheduler
 from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
 from quant_system.research_os.data_warehouse import (
     TRADFI_BROAD_50_UNIVERSE,
     generate_correlated_universe_benchmark,
     maintain_warehouse,
     upsert_rich_bars,
+    warehouse_connection,
 )
 from quant_system.research_os.footprint_engine import upsert_agg_trades_to_warehouse
+from quant_system.research_os.factor_lab import list_saved_factor_runs
 from quant_system.research_os.shadow_paper_bridge import ShadowPaperBridge
 from quant_system.research_os.tradfi_alt_factors import compute_tradfi_alt_overlay
 
@@ -122,15 +125,28 @@ def test_shadow_paper_bridge_deploy_step_and_reality_gap(tmp_path: Path) -> None
     assert reset["ok"] is True and reset["equity_usd"] == 10000.0 and reset["step_count"] == 0
 
 
-@pytest.mark.parametrize("clear_trend", [False, True], ids=["stress_rejection", "promotion"])
-def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, clear_trend: bool) -> None:
+@pytest.mark.parametrize("clear_trend,late,alternating", [
+    (False, "", True), (True, "", False), (True, "SPY", False), (True, "ORCL", False),
+    (True, "", True), (True, "SPY", True), (True, "ORCL", True),
+], ids=["stress_rejection", "promotion", "late_primary", "late_blind",
+        "alternating_precheck", "alternating_late_primary", "alternating_late_blind"])
+def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(
+    tmp_path: Path, clear_trend: bool, late: str, alternating: bool,
+) -> None:
     base = tmp_path / "research_os"
     db_path = base / "market_warehouse.duckdb"
-    # 原始样例在淘汰负贡献因子后双滑点不合格，必须拒绝。正向样例仅增强合成训练段的截面趋势。
+    # 保留原来的交替行情。另用固定的共同噪声验证准时可晋级、同一行情迟到不能晋级。
     import math as _math
+    import random
+
+    rng = random.Random(20260402)
+    noise = [rng.gauss(0, 0.015) for _ in range(960)]
 
     syms = ["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN"]
     panel = generate_correlated_universe_benchmark(syms, interval="1d", count=960)
+    for series in panel.values():
+        for i, row in enumerate(series):
+            row["t"] = 1514764800 + i * 86400
     drift_by_sym = {"NVDA": 0.0056, "MSFT": 0.0044, "QQQ": 0.0026, "SPY": 0.0001, "AMZN": -0.0016, "AAPL": -0.0028}
     for s_idx, (sym, bars) in enumerate(panel.items()):
         d_rate = drift_by_sym[sym]
@@ -138,7 +154,9 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, 
         enriched: list[dict] = []
         for idx, b in enumerate(bars):
             prev_mult = mult
-            wiggle = 0.030 * _math.sin(idx * 0.43 + s_idx * 1.1) + 0.012 * (1.0 if (idx + s_idx) % 2 == 0 else -1.0)
+            wiggle = noise[idx]
+            if alternating:
+                wiggle = 0.030 * _math.sin(idx * 0.43 + s_idx * 1.1) + 0.012 * (1.0 if (idx + s_idx) % 2 == 0 else -1.0)
             drift = 1.5 * d_rate if clear_trend and idx < 768 else d_rate
             mult *= max(0.80, 1.0 + drift + wiggle)
             o = round(float(b["o"]) * prev_mult, 4)
@@ -149,6 +167,7 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, 
             tb_ratio = 0.70 if d_rate >= 0.002 else (0.52 if d_rate > 0.0 else 0.34)
             enriched.append({
                 **b,
+                "source": "yahoo_1d_bvc",
                 "o": o,
                 "h": h,
                 "l": lo,
@@ -171,7 +190,18 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, 
                              l=min(price, prev)*0.998, v=1e6, qv=price*1e6))
         upsert_rich_bars("tradfi", sym, "1d", rows, db_path=db_path, source="yahoo_1d_bvc")
 
+    # 合成历史的接收记录只写入临时库。延迟组保持价格、选模、盲测和试验预算完全一致。
+    with warehouse_connection(db_path) as con:
+        con.execute("""UPDATE rich_bar_versions
+            SET available_ts=ts+86401, received_ns=(ts+86401)*1000000000 WHERE symbol != ?""", [late])
+        if late:
+            # 固定在下一根收盘才到，避免建库当秒和下一秒分别被识别为缺失、迟到。
+            con.execute("""UPDATE rich_bar_versions
+                SET available_ts=ts+172800, received_ns=(ts+172800)*1000000000 WHERE symbol = ?""", [late])
+
     disp = ResearchCentralDispatcher(base_dir=base, warehouse_path=db_path)
+    # 固定历史样本只核对当时的收据，不从网络补今天的行情。重开调度器仍沿用这份设置。
+    disp.update_config({"auto_enabled": False, "auto_sync_if_stale": False})
     r1 = disp.run_cycle_sync(market="tradfi", interval="1d", force_sync=False, use_llm=False, trigger="evo_g1")
     assert r1["ok"] is True
     assert r1["evolution"]["generation"] == 1
@@ -185,6 +215,30 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, 
     assert selected["elite_factor_formulas"] == approved.get("kept", [])
     assert selected["elite_blend_weight"] == approved.get("blend", 0.0)
     assert opt["elite_injected_ids"] == [f["id"] for f in selected["elite_factor_formulas"]]
+    if alternating:
+        # 原始震荡样例在次日成交后均应在预检淘汰，不能借用当日收盘价恢复晋级。
+        assert wf["status"] == "skipped" and wf["n_folds"] == 0
+        assert "PRECHECK_FAILED" in r1["evolution"]["scientific_gate_reasons"]
+        assert not r1["evolution"]["promoted"] and r1["evolution"]["champion"] is None
+        assert not opt["passed_oos_gate"] and not r1["evolution"]["arena_enrolled"]
+        assert opt["scientific_validation_gates"]["bar_availability"]["verified"] is (not late)
+        if late:
+            assert not r1["factor_tree"]["auto_saved_count"]
+        if clear_trend:
+            assert "FINAL_OOS_FAILED" in r1["evolution"]["scientific_gate_reasons"]
+            return
+
+        # 主流程提前拒绝，另在同一组数据上独立跑原五折压力测试，仍须被双倍滑点淘汰。
+        from quant_system.research_os.ai_central_dispatcher import _CTA_RECIPES, _recipe_allowed_for_market
+        from quant_system.research_os.nested_validation import evaluate_nested_walk_forward
+
+        data = disp._run_stage1_warehouse(
+            market_mode="tradfi", primary_market="tradfi", db_market="tradfi", anchor_sym="SPY", interval="1d",
+            limit=1500, force_sync=False, auto_sync=False, stage_warnings=[],
+        )
+        recipes = [recipe for recipe in _CTA_RECIPES if _recipe_allowed_for_market(recipe, "tradfi")]
+        wf = evaluate_nested_walk_forward(data["panel"], recipes, "tradfi", "1d")
+        assert "FAILED_STRESS_2X_SLIPPAGE" in wf["reason_codes"]
     assert len(wf["folds"]) == 5
     if not clear_trend:
         assert not wf["passed"] and wf["stitched_stress2x_sharpe"] < 0.20
@@ -192,7 +246,42 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, 
         assert not r1["evolution"]["promoted"]
         return
     assert wf["passed"]
+    if late:
+        assert not r1["evolution"]["promoted"]
+        assert "UNVERIFIED_BAR_AVAILABILITY" in r1["evolution"]["scientific_gate_reasons"]
+        assert not opt["passed_oos_gate"] and not r1["evolution"]["arena_enrolled"]
+        assert r1["evolution"]["champion"] is None
+        assert r1["evolution"]["cumulative_trials"] > 0 and r1["evolution"]["failed_memory_size"] == 0
+        proof = opt["scientific_validation_gates"]["bar_availability"]
+        assert proof["primary"]["verified"] == (late != "SPY")
+        assert proof["blind"]["verified"] == (late != "ORCL")
+        assert proof["primary" if late == "SPY" else "blind"]["late"] == 960
+        assert not r1["factor_tree"]["auto_saved_count"]
+        assert not list_saved_factor_runs(disp.saved_runs_path)
+        for scheduler in (disp.asymmetric_scheduler, AsymmetricFactorScheduler(disp.asymmetric_scheduler.ledger_path)):
+            state = scheduler.get_snapshot()
+            assert state["cumulative_trials"] == r1["asymmetric_dispatch"]["cumulative_trials"] > 0
+            assert not state["generation"] and not state["last_dispatch"]
+            assert not any(state[key] for key in ("factors", "graveyard_hashes", "autopsy_reports", "incubated_history"))
+
+        # 补全历史收据只能触发证据复核，不能偷偷重抽策略或把旧价格记成独立样本。
+        fresh = ResearchCentralDispatcher(base_dir=base, warehouse_path=db_path)
+        def scheduled():
+            return fresh.run_cycle_sync(market="tradfi", interval="1d", force_sync=False,
+                                        use_llm=False, trigger="scheduled_autopilot")
+
+        same = scheduled()
+        assert same["idle"] and not same["requires_revalidation"]
+        with warehouse_connection(db_path) as con:
+            con.execute("""UPDATE rich_bar_versions
+                SET available_ts=ts+86401, received_ns=(ts+86401)*1000000000 WHERE symbol = ?""", [late])
+        changed = scheduled()
+        assert changed["idle"] and changed["requires_revalidation"]
+        assert changed["bar_availability"]["verified"] and not changed["evolution"]["promoted"]
+        assert changed["evolution"]["cumulative_trials"] == r1["evolution"]["cumulative_trials"]
+        return
     assert r1["evolution"]["promoted"] is True
+    assert opt["scientific_validation_gates"]["bar_availability"]["verified"] is True
     assert r1["evolution"]["champion"]["recipe"]["id"]
     assert r1["alt_factors"]["ok"] is True
     assert isinstance(r1["cta_optimization"].get("portfolio_risk_layer"), dict)
@@ -210,6 +299,14 @@ def test_ai_dispatcher_self_evolution_and_shadow_http_endpoints(tmp_path: Path, 
     assert r2["evolution"]["promoted"] is False
 
     # HTTP 端点校验
+    # 影跑使用单独的分钟夹具，避免把日线或无凭证的自动回退当成十五分钟盘。
+    for sym in syms:
+        intraday = [dict(b, t=1577836800 + i * 900, source="yahoo_5m_bvc")
+                    for i, b in enumerate(panel[sym][:320])]
+        upsert_rich_bars("tradfi", sym, "15m", intraday, db_path=db_path, source="yahoo_5m_bvc")
+    with warehouse_connection(db_path) as con:
+        con.execute("""UPDATE rich_bar_versions SET available_ts=ts+901,
+                       received_ns=(ts+901)*1000000000 WHERE interval='15m'""")
     srv = create_server(
         "127.0.0.1",
         0,

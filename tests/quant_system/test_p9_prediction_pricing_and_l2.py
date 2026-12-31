@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from tests.quant_system.prediction_evidence import official_evidence
 from quant_system.prediction.calibration_engine import (
     compute_online_brier_guard,
     compute_paired_skill_significance,
@@ -43,7 +44,7 @@ from quant_system.prediction.tail_carry import scan_tail_carry_opportunities
 
 
 def test_unified_polymarket_taker_fee_contract() -> None:
-    """权威费率函数 0.0625 * p * (1 - p)：50c 峰值 1.5625%，边界钳制且全模块口径一致。"""
+    """固定压力参数在 0.50 美元处每份费用最高，边界概率和旧接口保持一致。"""
     assert abs(compute_polymarket_taker_fee_rate(0.50) - 0.015625) < 1e-9
     assert abs(polymarket_dynamic_taker_fee_prob(0.50) - 0.015625) < 1e-9
     assert compute_polymarket_taker_fee_rate(0.0) == 0.0
@@ -256,7 +257,9 @@ def test_deribit_question_regex_blocks_range_and_race_and_vrp_passes_endtime() -
     by_id = {r["market_id"]: r for r in scan["rows"]}
     assert by_id["m_5d"]["vrp_window_days"] == 7
     assert by_id["m_28d"]["vrp_window_days"] == 30
-    assert abs(by_id["m_5d"]["taker_fee_pct"] - 1.56) <= 0.01
+    assert by_id["m_5d"]["fee_per_share_usd"] == .015625
+    assert by_id["m_5d"]["taker_fee_pct"] == 3.125
+    assert by_id["m_5d"]["fee_verified"] is False
     assert all(q["endTime"] == [str(expected_end_ms)] for q in captured_qs)
 
 
@@ -433,8 +436,9 @@ def test_combinatorial_arb_blocks_pseudo_complete_set_and_unnested_calendar() ->
         persist=False,
     )
     assert full_scan["observe_only"] is True
-    assert full_scan["executable_count"] == 1
+    assert full_scan["executable_count"] == 0 and len(full_scan["opportunities"]) == 1
     op = full_scan["opportunities"][0]
+    assert not op["executable"] and op["guaranteed_roi_pct"] is None and op["hypothetical_roi_pct"] > 0
     assert op["window_nested_verified"] is True
     assert op["observe_only"] is True
     # 校验使用统一费率 0.0625*p*(1-p)
@@ -484,18 +488,20 @@ def test_superforecaster_offline_no_llm_baseline_and_tail_carry_observe_only(tmp
     assert tc["observe_only"] is True
     assert len(tc["rows"]) == 1
     assert tc["rows"][0]["observe_only"] is True
-    assert abs(tc["rows"][0]["taker_fee_pct"] - round(compute_polymarket_taker_fee_rate(0.96) * 100.0, 2)) < 1e-6
+    assert tc["rows"][0]["fee_per_share_usd"] == compute_polymarket_taker_fee_rate(.96)
+    assert tc["rows"][0]["taker_fee_pct"] == .25
+    assert tc["rows"][0]["fee_verified"] is False
 
 
 def test_calibration_pillar_isolation_causal_sort_circuit_breaker_and_block_bootstrap() -> None:
     """校准按支柱物理隔离 + 无条件因果排序 + BSS<=-0.10 熔断停机 + Block Bootstrap 修复零方差误判。"""
-    t0 = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc)
-    # 混合 15 笔 LEGACY_5M_TWAP（表现差）与 15 笔 DERIBIT_SURFACE（表现优），且故意乱序打乱 brier_available_utc
+    t0 = datetime(2024, 12, 1, 0, 0, tzinfo=timezone.utc)
+    # 故意打乱两个自动策略的结算顺序。
     mixed: list[dict[str, Any]] = []
     for i in range(15):
         ts_5m = (t0 + timedelta(hours=15 - i)).isoformat()
         mixed.append({
-            "strategy_pillar": "LEGACY_5M_TWAP",
+            **official_evidence(i, datetime.fromisoformat(ts_5m), pillar="LEGACY_5M", won=False, price=.56),
             "is_crypto_short": True,
             "raw_model_prob_side": 0.85,
             "calibrated_prob_side": 0.85,
@@ -507,7 +513,7 @@ def test_calibration_pillar_isolation_causal_sort_circuit_breaker_and_block_boot
         })
         ts_der = (t0 + timedelta(days=2, hours=15 - i)).isoformat()
         mixed.append({
-            "strategy_pillar": "DERIBIT_SURFACE",
+            **official_evidence(15 + i, datetime.fromisoformat(ts_der), price=.56),
             "is_crypto_short": False,
             "raw_model_prob_side": 0.82,
             "calibrated_prob_side": 0.80,
@@ -524,18 +530,19 @@ def test_calibration_pillar_isolation_causal_sort_circuit_breaker_and_block_boot
     assert fit_default["strategy_pillar"] == "DERIBIT_SURFACE"
     assert fit_default["sample_count"] == 15
 
-    fit_5m = fit_online_temperature_and_pooling({"settled": mixed}, strategy_pillar="LEGACY_5M_TWAP")
-    assert fit_5m["strategy_pillar"] == "LEGACY_5M_TWAP"
+    fit_5m = fit_online_temperature_and_pooling({"settled": mixed}, strategy_pillar="LEGACY_5M")
+    assert fit_5m["strategy_pillar"] == "LEGACY_5M"
     assert fit_5m["sample_count"] == 15
 
     # 即使 as_of_utc=None，也按 brier_available_utc 因果排序后再取最近 25 笔：
     # 放入 25 笔较早的优秀样本 + 25 笔较晚的崩坏样本（故意把崩坏样本排在列表前面），排序后最近 25 笔必须是崩坏样本 -> 触发熔断！
     early_good = [
         {
-            "strategy_pillar": "DERIBIT_SURFACE",
+            **official_evidence(i, t0 + timedelta(hours=i)),
+            "mid_market_prob_side": 0.5,
             "calibrated_prob_side": 0.85,
             "outcome_won": True,
-            "model_brier": 0.02,
+            "model_brier": 0.0225,
             "market_brier": 0.25,
             "brier_available_utc": (t0 + timedelta(hours=i)).isoformat(),
         }
@@ -543,11 +550,12 @@ def test_calibration_pillar_isolation_causal_sort_circuit_breaker_and_block_boot
     ]
     late_bad = [
         {
-            "strategy_pillar": "DERIBIT_SURFACE",
-            "calibrated_prob_side": 0.85,
+            **official_evidence(i + 25, t0 + timedelta(days=5, hours=i), won=False),
+            "mid_market_prob_side": 0.45,
+            "calibrated_prob_side": 0.60,
             "outcome_won": False,
             "model_brier": 0.36,
-            "market_brier": 0.20,  # BSS = 1 - 0.36/0.20 = -0.80 <= -0.10
+            "market_brier": 0.2025,
             "brier_available_utc": (t0 + timedelta(days=5, hours=i)).isoformat(),
         }
         for i in range(25)

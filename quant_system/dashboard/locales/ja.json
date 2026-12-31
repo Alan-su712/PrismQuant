@@ -878,7 +878,7 @@
     "vault_badge_unset": "標準暗号化",
     "vault_badge_locked": "ボールト · ロック中",
     "vault_badge_sealed": "ボールト · 封印中",
-    "vault_badge_unsealed": "本番 · 準備完了",
+    "vault_badge_unsealed": "金庫 · 解錠済み",
     "nav_security_vault": "セキュリティボールト & MFA",
     "sv_title": "セキュリティボールト & MFA",
     "sv_sub": "ゼロトラスト4要素暗号ボールト：オフライン Authenticator QR MFA + 3スロット鍵ラップ（マスターパスワード / 秘密の質問 / ローカル .pqkey）、封印時メモリゼロ消去、MFA 緊急復旧、改ざん検知監査チェーン。",

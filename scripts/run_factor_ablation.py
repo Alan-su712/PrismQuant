@@ -40,7 +40,7 @@ def load_panel():
     return panel, np.array(calendar)
 
 
-def paired_ci(diffs):
+def paired_ci(diffs, quantiles=(0.025, 0.975)):
     rng = np.random.default_rng(20261222)
     total = np.zeros(10000)
     for d in diffs:
@@ -48,7 +48,7 @@ def paired_ci(diffs):
         starts = rng.integers(n, size=(len(total), (n + 19) // 20))
         idx = (starts[:, :, None] + np.arange(20)) % n
         total += d[idx.reshape(len(total), -1)[:, :n]].sum(axis=1)
-    return np.quantile(total * (25200 / sum(map(len, diffs))), [0.025, 0.975]).tolist()
+    return np.quantile(total * (25200 / sum(map(len, diffs))), quantiles).tolist()
 
 
 def summarize(folds, samples):

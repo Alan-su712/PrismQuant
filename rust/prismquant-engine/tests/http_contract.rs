@@ -16,8 +16,8 @@ async fn spawn_test_server() -> (String, Arc<EngineState>) {
     state.touch_book(&(Venue::Spot, "BTCUSDT".into()));
     if let Some(mut b) = state.books.get_mut(&(Venue::Spot, "BTCUSDT".into())) {
         b.set_depth(vec![(87000.0, 1.5), (86999.0, 2.0)], vec![(87001.0, 1.2), (87002.0, 3.0)], now);
-        b.push_trade(Trade { price: 87000.5, qty: 0.25, buy: false, t_ms: now - 100 });
-        b.push_trade(Trade { price: 87001.0, qty: 0.10, buy: true, t_ms: now });
+        b.push_trade(Trade { aggregate_id: None, price: 87000.5, qty: 0.25, buy: false, t_ms: now - 100 });
+        b.push_trade(Trade { aggregate_id: None, price: 87001.0, qty: 0.10, buy: true, t_ms: now });
         b.ws_ms = now;
     }
 

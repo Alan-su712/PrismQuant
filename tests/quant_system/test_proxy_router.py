@@ -73,25 +73,26 @@ def test_resolve_proxy_route_uses_runtime_proxy(monkeypatch):
     assert route.proxy_url == "http://127.0.0.1:7890"
 
 
-def test_resolve_live_proxies_honors_rules(monkeypatch):
+def test_strict_proxy_overrides_rules_and_system(tmp_path, monkeypatch):
     from quant_system.venues import base
 
     _clear_env(monkeypatch)
     monkeypatch.setattr(base.urllib.request, "getproxies", lambda: {"https": "http://127.0.0.1:9"})
-    base._PROXY_CACHE_TS = 0.0
+    pin = tmp_path / "proxy.pin"
+    proxy = "http://127.0.0.1:32345"
+    pin.write_text(proxy)
+    monkeypatch.setenv("PRISMQUANT_MARKET_PROXY_FILE", str(pin))
+    expected = {"http": proxy, "https": proxy}
 
     monkeypatch.setenv(pr.ENV_PROXY_RULES, "api.schwabapi.com=direct")
     pr.clear_rule_cache()
-    assert base._resolve_live_proxies("https://api.schwabapi.com") == {}
+    assert base._resolve_live_proxies("https://api.schwabapi.com") == expected
 
     monkeypatch.setattr(pr, "_resolve_proxy_for_rules", lambda: "http://127.0.0.1:7891")
     monkeypatch.setenv(pr.ENV_PROXY_RULES, "*.binance.com=proxy")
     pr.clear_rule_cache()
-    assert base._resolve_live_proxies("https://api.binance.com/api/v3/time") == {
-        "http": "http://127.0.0.1:7891",
-        "https": "http://127.0.0.1:7891",
-    }
+    assert base._resolve_live_proxies("https://api.binance.com/api/v3/time") == expected
 
     monkeypatch.setenv(pr.ENV_PROXY_RULES, "")
     pr.clear_rule_cache()
-    assert base._resolve_live_proxies("https://unmatched.example.com") == {"https": "http://127.0.0.1:9"}
+    assert base._resolve_live_proxies("https://unmatched.example.com") == expected

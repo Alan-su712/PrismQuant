@@ -12,7 +12,7 @@
 
 ### 로컬 퍼스트 오픈소스 퀀트 리서치·체결 OS
 
-**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 2.0 (`v0.41.0`) 기반 · 독립 퀀트 트레이더를 위해 설계된 기관급 리서치 및 체결 인프라**
+**A [PRISM Studio](https://github.com/prismquant-studio) project · Lumen OS 2.0 (`v0.42.0`) 기반 · 독립 퀀트 트레이더를 위해 설계된 기관급 리서치 및 체결 인프라**
 
 [English](README.md) · [简体中文](README_ZH_CN.md) · [繁體中文](README_ZH_TW.md) · [日本語](README_JA.md) · **한국어** · [Deutsch](README_DE.md) · [Français](README_FR.md) · [Español](README_ES.md)
 

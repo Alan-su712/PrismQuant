@@ -1,4 +1,6 @@
 """按训练、隔离、测试三段重放选参策略。每折从空账本开始，不读取线上状态。"""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -6,11 +8,28 @@ import numpy as np
 
 from quant_system.research_os.asymmetric_scheduler import AsymmetricFactorScheduler
 from quant_system.research_os.cross_sectional import _align_universe_panel
-from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
+from quant_system.research_os.cta_engine import _active_history, run_pure_math_cta_pipeline
 from quant_system.research_os.hmm_regime import _bars_per_year, fit_hmm_regimes
 from quant_system.research_os.purged_validation import _annualized_sharpe_1d
 
 GAP = 8 + 4
+_trial_charge = ContextVar("nested_trial_charge", default=None)
+_trial_guard = ContextVar("nested_trial_guard", default=None)
+_trial_reserve = ContextVar("nested_trial_reserve", default=None)
+
+
+@contextmanager
+def account_nested_trials(charge, guard=None, *, reserve=None):
+    """仅向发起这次嵌套回放的调度器报告消耗，异常退出后也要恢复调用上下文。"""
+    token = _trial_charge.set(charge)
+    previous = _trial_guard.set(guard)
+    prior_reserve = _trial_reserve.set(reserve or charge)
+    try:
+        yield
+    finally:
+        _trial_reserve.reset(prior_reserve)
+        _trial_guard.reset(previous)
+        _trial_charge.reset(token)
 
 
 def metrics(r, ppy):
@@ -37,6 +56,14 @@ def _slice(panel, start, end):
 def _play(panel, recipe, factors, blend, scale, market, interval, fit_end, ts):
     params = {k: v for k, v in recipe.items()
               if k not in {"id", "label_cn", "label_en", "allowed_markets", "use_elite_factors"}}
+    guard = _trial_guard.get()
+    if guard is not None:
+        guard()
+    reserve = _trial_reserve.get()
+    if reserve is not None:
+        reserve(1)
+    if guard is not None:
+        guard()
     result = run_pure_math_cta_pipeline(
         panel, market=market, interval=interval, allow_short=market == "crypto",
         validation_window=(fit_end, fit_end + GAP), high_vol_scale=scale,
@@ -117,6 +144,9 @@ def audit_incremental_value(factors, blend, play, ppy, *, recipe_count=1):
 
 def discover_prefix(panel, ts, end, market, interval, scheduler, budget=None):
     """拟合参数及因子调度只见训练前缀。额外一个隔离点只供状态模型前向滤波。"""
+    guard = _trial_guard.get()
+    if guard is not None:
+        guard()
     history = _slice(panel, ts[0], ts[end - 1])
     anchor = max(history, key=lambda s: len(history[s]))
     if not np.array_equal([b["t"] for b in history[anchor]], ts[:end]):
@@ -132,20 +162,18 @@ def discover_prefix(panel, ts, end, market, interval, scheduler, budget=None):
     discovery = scheduler.run_asymmetric_cycle(
         candles, panel=history, training_only=True, market=market, interval=interval, forward_horizon=4,
         current_regime=regime, regime_seq_is=hmm["regimes"][:end], trial_budget=budget,
+        charge_trials=_trial_charge.get(), commit_guard=guard,
     )
     if not discovery.get("ok") or not discovery["dynamic_telemetry"]["panel_2d_active"]:
         raise ValueError("二维因子发现未完成")
     return discovery, regime, scale
 
 
-def _active_history(panel, pit_windows):
-    if not pit_windows:
-        return panel
-    filtered = {}
-    for symbol, bars in panel.items():
-        lo, hi = pit_windows.get(symbol, (0, None))
-        filtered[symbol] = [b for b in bars if b["t"] >= (lo or 0) and (not hi or b["t"] <= hi)]
-    return filtered
+def _verified_play(*args):
+    run = _play(*args)
+    if run.get("unpriced_positions"):
+        raise ValueError("分折存在缺估值的持仓，禁止用于筛选、计分或晋级")
+    return run
 
 
 def _fresh_discovery(train, ts, inner, market, interval, budget):
@@ -167,7 +195,7 @@ def _audit_recipes(train, ts, recipes, market, interval, discovery, scale):
     eligible = [r for r in recipes if r.get("use_elite_factors")]
     for recipe in eligible:
         def play(fs, w, recipe=recipe):
-            return _play(train, recipe, fs, w, scale, market, interval, inner, ts)
+            return _verified_play(train, recipe, fs, w, scale, market, interval, inner, ts)
 
         audit = audit_incremental_value(factors, blend, play, _bars_per_year(interval, market=market),
                                         recipe_count=len(eligible))
@@ -209,7 +237,7 @@ def run_fold(panel, ts, train_end, recipes, market, interval, *, paired=False):
             eligible[rid] = audit.get("kept", []), audit.get("blend", 0.0)
         factors, weight = eligible[rid]
         for enabled in ([False, True] if paired and factors else [bool(factors)]):
-            run = _play(train, recipe, factors if enabled else [], weight, scale, market, interval, inner, ts[:train_end])
+            run = _verified_play(train, recipe, factors if enabled else [], weight, scale, market, interval, inner, ts[:train_end])
             m = metrics(run["returns"], ppy)
             scores[rid, enabled] = m["sharpe"] - 0.08 * m["drawdown_pct"]
 
@@ -229,7 +257,7 @@ def run_fold(panel, ts, train_end, recipes, market, interval, *, paired=False):
     fold = _slice(panel, ts[0], ts[-1])
     runs = {}
     for name, (r, factors, w) in plans.items():
-        runs[name] = _play(fold, r, factors, w, scale, market, interval, train_end, ts)
+        runs[name] = _verified_play(fold, r, factors, w, scale, market, interval, train_end, ts)
     record = dict(train_first=int(ts[0]), discovery_last=int(ts[inner-1]), train_last=int(ts[train_end-1]),
                   test_first=int(ts[start]), test_last=int(ts[-1]), n_test=len(ts)-start, gap=GAP,
                   regime=regime, elite_factors=elites, blend=blend,

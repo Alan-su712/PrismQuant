@@ -5,6 +5,7 @@
  */
 (function () {
   'use strict';
+  const $ = id => document.getElementById(id);
 
   const ROS_REGIME_COLORS = {
     trend_up: { stroke: '#10b981', fillLight: 'rgba(16,185,129,0.14)', fillDark: 'rgba(16,185,129,0.17)', labelCn: '上升趋势', labelEn: 'Trend Up' },
@@ -329,9 +330,9 @@
   }
 
   function _setStatusBanner(dataMeta, errText) {
-    const box = document.getElementById('rosDataBadge');
-    const richBadge = document.getElementById('rosRichnessBadge');
-    const nakedWarn = document.getElementById('rosNakedKWarning');
+    const box = $('rosDataBadge');
+    const richBadge = $('rosRichnessBadge');
+    const nakedWarn = $('rosNakedKWarning');
     if (box) {
       if (errText) {
         box.className = 'ros-meta-text is-err';
@@ -354,7 +355,7 @@
         : (rich.level === 'L2_REAL_ORDERFLOW' ? _L('L2 真实订单流', 'L2 Real Orderflow') : _L('L1 裸 K', 'L1 OHLCV'));
       richBadge.innerHTML = `<i class="ros-chip-dot"></i><span>${_esc(shortLvl)} · ${rich.bar_count || 0}${_L('根', 'b')}/${rich.span_days || 0}${_L('天', 'd')}</span>`;
       richBadge.title = _L(rich.label_cn || rich.level, shortLvl);
-      const tierEl = document.getElementById('rosSideTierVal');
+      const tierEl = $('rosSideTierVal');
       if (tierEl) tierEl.textContent = shortLvl;
     }
     if (nakedWarn) {
@@ -379,7 +380,7 @@
   }
 
   function renderRosWarehouseBadge(wh) {
-    const el = document.getElementById('rosWarehousePill');
+    const el = $('rosWarehousePill');
     if (!el) return;
     if (!wh || !wh.total_rows) {
       el.className = 'ros-meta-text is-warn';
@@ -396,7 +397,7 @@
       `本地 DuckDB 数据仓：${wh.symbol_count} 个标的，共 ${(wh.total_rows || 0).toLocaleString()} 根历史 K 线`,
       `Local DuckDB warehouse: ${wh.symbol_count} symbols, ${(wh.total_rows || 0).toLocaleString()} historical bars`
     );
-    const sideRows = document.getElementById('rosSideRowsVal');
+    const sideRows = $('rosSideRowsVal');
     if (sideRows) sideRows.textContent = `${(wh.total_rows || 0).toLocaleString()} (${wh.db_size_mb}MB)`;
   }
 
@@ -444,7 +445,7 @@
   }
 
   function _renderSymbolChips() {
-    const wrap = document.getElementById('rosQuickSymbols');
+    const wrap = $('rosQuickSymbols');
     if (!wrap) return;
     const list = _getRosSymbolList().slice(0, 12);
     wrap.innerHTML = list
@@ -464,7 +465,7 @@
     const ids = ['rosSimTakerBps', 'rosSimMakerBps', 'rosSimSpreadBps', 'rosSimFundingBps'];
     let boundAny = false;
     ids.forEach((id) => {
-      const el = document.getElementById(id);
+      const el = $(id);
       if (!el) return;
       boundAny = true;
       el.addEventListener('input', () => {
@@ -491,18 +492,18 @@
       ['rosSimFundingBps', String(preset.funding)],
     ];
     map.forEach(([id, val]) => {
-      const el = document.getElementById(id);
+      const el = $(id);
       if (el) el.value = val;
     });
     _ROS.simFeeMarketBucket = preset.bucket;
   }
 
   function _syncControls() {
-    const symInp = document.getElementById('rosSymbolInput');
+    const symInp = $('rosSymbolInput');
     if (symInp && symInp.value !== _ROS.symbol) symInp.value = _ROS.symbol;
-    const fInp = document.getElementById('rosFormulaInput');
+    const fInp = $('rosFormulaInput');
     if (fInp && !fInp.value.trim()) fInp.value = _ROS.formula;
-    const simF = document.getElementById('rosSimFormula');
+    const simF = $('rosSimFormula');
     if (simF && !simF.value.trim()) simF.value = _ROS.formula;
     if (typeof pqSelectSetValue === 'function') {
       pqSelectSetValue('pqRosMarket', _ROS.market);
@@ -520,7 +521,7 @@
       btn.classList.toggle('active', btn.dataset.rosStep === _ROS.step);
     });
     _ROS_STEPS.forEach((s) => {
-      const pane = document.getElementById('rosPane-' + s);
+      const pane = $('rosPane-' + s);
       if (pane) pane.classList.toggle('active', s === _ROS.step);
     });
   }
@@ -670,10 +671,10 @@
   function _renderSimPresetGallery() {
     const factors = (_ROS.overview && Array.isArray(_ROS.overview.preset_factors)) ? _ROS.overview.preset_factors : [];
     const curCat = _ROS.simCatFilter || 'all';
-    const simInp = document.getElementById('rosSimFormula');
+    const simInp = $('rosSimFormula');
     const curFormula = simInp ? String(simInp.value || '').trim() : '';
 
-    const catBar = document.getElementById('rosSimCatFilter');
+    const catBar = $('rosSimCatFilter');
     if (catBar && factors.length) {
       const present = new Set(factors.map((p) => String(p.category || '').toLowerCase()));
       const cats = ['all', 'recency', 'momentum', 'orderflow', 'microstructure', 'mean_reversion', 'hybrid']
@@ -687,7 +688,7 @@
         .join('');
     }
 
-    const simPresetWrap = document.getElementById('rosSimPresetChips');
+    const simPresetWrap = $('rosSimPresetChips');
     if (simPresetWrap && factors.length) {
       const list = curCat === 'all' ? factors : factors.filter((p) => String(p.category || '').toLowerCase() === curCat);
       simPresetWrap.innerHTML = list
@@ -715,6 +716,80 @@
     _renderSimPresetGallery();
   };
 
+  // 只在展开时取本机脱敏报告。切换组别或收起时使旧请求失效。
+  const lab = $('rosLab');
+  if (lab) {
+    const body = $('rosLabStudies'), status = $('rosLabStatus');
+    const buttons = lab.querySelectorAll('[data-lab]');
+    const states = { observing: '观察中', rejected: '未通过', insufficient: '证据不足', isolated: '隔离验证', reference: '参考' };
+    let group = 'us', revision = 0;
+    function add(parent, tag, text) {
+      const el = document.createElement(tag);
+      if (text != null) el.textContent = text;
+      parent.append(el);
+      return el;
+    }
+    function renderCase(parent, item, expanded) {
+      const panel = add(parent, 'details');
+      panel.open = expanded;
+      add(panel, 'summary', item.name);
+      add(panel, 'p', item.period + ' · ' + item.note);
+      const wrap = add(panel, 'div');
+      wrap.className = 'ros-table-wrap';
+      wrap.tabIndex = 0;
+      const table = add(wrap, 'table');
+      table.className = 'ros-table';
+      table.setAttribute('aria-label', item.name);
+      const head = add(add(table, 'thead'), 'tr');
+      for (const label of ['指标', ...item.columns]) add(head, 'th', label).scope = 'col';
+      const rows = add(table, 'tbody');
+      for (const row of item.rows) {
+        const tr = add(rows, 'tr');
+        add(tr, 'th', row.label + '（' + row.unit + '）').scope = 'row';
+        for (const v of row.values) {
+          add(tr, 'td', v == null ? '—' : v.toLocaleString('zh-CN', {
+            minimumFractionDigits: row.digits, maximumFractionDigits: row.digits
+          }));
+        }
+      }
+    }
+    async function loadLab() {
+      const request = ++revision;
+      body.replaceChildren();
+      status.textContent = '';
+      if (!lab.open) return;
+      for (const btn of buttons) btn.setAttribute('aria-pressed', String(btn.dataset.lab === group));
+      status.textContent = '正在核对本机文件…';
+      try {
+        const res = await fetch('/api/research/lab?group=' + group, { cache: 'no-store' });
+        const data = await res.json();
+        if (revision !== request || !lab.open) return;
+        if (!res.ok || !data.ok || data.report?.group !== group) throw new Error();
+        const report = data.report;
+        status.textContent = '只读 · ' + report.studies.length + ' 项 · ' + report.as_of_utc + ' · — 表示未知';
+        report.studies.forEach((study, i) => {
+          const section = add(body, 'details');
+          section.open = i === 0;
+          add(section, 'summary', study.name + ' · ' + states[study.status]);
+          add(section, 'p', study.finding);
+          add(section, 'p', study.limit);
+          study.cases.forEach((item, j) => renderCase(section, item, j === 0));
+          add(section, 'p', '依据 · ' + study.source);
+        });
+      } catch {
+        if (request !== revision) return;
+        body.replaceChildren();
+        status.textContent = '未能读取研究报告。请在本机检查服务版本和文件，随后点“核对文件”。';
+      }
+    }
+    lab.addEventListener('toggle', loadLab);
+    $('rosLabReload').addEventListener('click', loadLab);
+    for (const btn of buttons) btn.addEventListener('click', () => {
+      group = btn.dataset.lab;
+      loadLab();
+    });
+  }
+
   function renderRosOverview() {
     const presetHtml = (_ROS.overview && Array.isArray(_ROS.overview.preset_factors))
       ? _ROS.overview.preset_factors
@@ -729,7 +804,7 @@
         })
         .join('')
       : '';
-    const presetWrap = document.getElementById('rosPresetChips');
+    const presetWrap = $('rosPresetChips');
     if (presetWrap && presetHtml) presetWrap.innerHTML = presetHtml;
     _renderSimPresetGallery();
     _syncRosSymbolSelect(false);
@@ -739,11 +814,11 @@
 
   /* ==================== 渲染器 2：Features & Extended Volume Profile ==================== */
   function renderRosFeatures(data) {
-    const vpMeta = document.getElementById('rosVpSummary');
-    const clustersEl = document.getElementById('rosVpClusters');
-    const contractEl = document.getElementById('rosMethodContract');
-    const impEl = document.getElementById('rosTreeImpList');
-    const pdpEl = document.getElementById('rosTreePdpBox');
+    const vpMeta = $('rosVpSummary');
+    const clustersEl = $('rosVpClusters');
+    const contractEl = $('rosMethodContract');
+    const impEl = $('rosTreeImpList');
+    const pdpEl = $('rosTreePdpBox');
     if (!data || !data.ok) {
       if (impEl) impEl.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('特征分析失败', 'Feature analysis failed'))}</div>`;
       return;
@@ -849,9 +924,9 @@
   }
 
   function _syncRosSideAndHero() {
-    const mktEl = document.getElementById('rosSideMktVal');
-    const symEl = document.getElementById('rosSideSymVal');
-    const freqEl = document.getElementById('rosSideFreqVal');
+    const mktEl = $('rosSideMktVal');
+    const symEl = $('rosSideSymVal');
+    const freqEl = $('rosSideFreqVal');
     const mktMap = {
       crypto: _L('加密合约与现货 (12币)', 'Crypto 12-Coin Rich'),
       crypto_broad: _L('加密 36合约宽基池', 'Crypto 36-Perp Broad'),
@@ -864,9 +939,9 @@
     const featEl = document.querySelector('#rosSideUniverse [data-i18n="ros_side_v_features"]');
     if (featEl) featEl.textContent = _L('17 维特征 · 8 截面因子', '17 Microstructure · 8 CS');
 
-    const heroTitle = document.getElementById('rosHeroTitle');
-    const heroSub = document.getElementById('rosHeroSub');
-    const heroBtn = document.getElementById('btnRosHeroRun');
+    const heroTitle = $('rosHeroTitle');
+    const heroSub = $('rosHeroSub');
+    const heroBtn = $('btnRosHeroRun');
     const copyMap = {
       cross_sectional: {
         t: _L('多标的横截面与动量研究', 'Cross-Sectional & Momentum Research'),
@@ -912,10 +987,10 @@
     if (!target) {
       target = bins.find((b) => b.is_poc) || bins[Math.floor(bins.length / 2)];
     }
-    const pEl = document.getElementById('rosVpHvPrice');
-    const bEl = document.getElementById('rosVpHvBuy');
-    const sEl = document.getElementById('rosVpHvSell');
-    const dEl = document.getElementById('rosVpHvDur');
+    const pEl = $('rosVpHvPrice');
+    const bEl = $('rosVpHvBuy');
+    const sEl = $('rosVpHvSell');
+    const dEl = $('rosVpHvDur');
     const dec = Number(target.price_mid) > 100 ? 2 : 4;
     if (pEl) pEl.textContent = Number(target.price_mid || 0).toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
     if (bEl) bEl.innerHTML = `<i class="ros-vp-dot" style="background:#10b981"></i><span>${Number(target.buy_notional || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>`;
@@ -924,7 +999,7 @@
   }
 
   function _renderVpRowsTable(vp) {
-    const tbl = document.getElementById('rosVpRowsTable');
+    const tbl = $('rosVpRowsTable');
     if (!tbl) return;
     const bins = (vp && Array.isArray(vp.bins)) ? vp.bins : [];
     if (!bins.length) {
@@ -954,12 +1029,12 @@
 
   function _drawVolumeProfileCanvas(vp) {
     _ROS.vpLastData = vp;
-    const cntEl = document.getElementById('rosVpBucketCount');
+    const cntEl = $('rosVpBucketCount');
     const binsRaw = (vp && Array.isArray(vp.bins)) ? vp.bins : [];
     if (cntEl) cntEl.textContent = `${binsRaw.length.toLocaleString()} price buckets`;
     _renderVpRowsTable(vp);
 
-    const canvas = document.getElementById('rosVpCanvas');
+    const canvas = $('rosVpCanvas');
     const setup = _setupCanvas(canvas, 356);
     if (!setup || !binsRaw.length) return;
     // 图 3 风格：按价格从低到高排列在横轴，6 通道尖峰曲线纵轴归一化（0.00 ~ 1.05）叠加
@@ -1117,7 +1192,7 @@
   }
 
   function _drawPdpMiniCanvas(id, pts) {
-    const canvas = document.getElementById(id);
+    const canvas = $(id);
     const setup = _setupCanvas(canvas, 108);
     if (!setup || !pts.length) return;
     const { ctx, w, h } = setup;
@@ -1191,16 +1266,15 @@
     }
 
     if (badge) {
-      badge.className = data.is_real_ticks ? 'ros-data-badge is-live' : 'ros-data-badge is-warn';
-      badge.textContent = data.is_real_ticks
-        ? _L(
-            `真实逐笔 ${data.tick_count} 笔 · ${data.span_minutes}m (${data.source})`,
-            `Live Ticks ${data.tick_count} · ${data.span_minutes}m (${data.source})`
-          )
-        : _L(
-            `离线逐笔基准 ${data.tick_count} 笔（外网不可达回退）`,
-            `Offline Tick Benchmark ${data.tick_count} (Fallback)`
-          );
+      const trade = data.data_kind === 'trade' && data.is_real_ticks === true;
+      const label = trade ? _L('逐笔成交', 'Trades')
+        : data.data_kind === 'aggregate_trade' ? _L('聚合成交', 'Aggregated trades')
+        : data.data_kind === 'minute_estimate' ? _L('分钟估算', 'Minute estimates')
+        : data.data_kind === 'offline_benchmark' ? _L('合成样本', 'Synthetic sample')
+        : _L('来源未核实', 'Unverified source');
+      badge.className = trade ? 'ros-data-badge is-live' : 'ros-data-badge is-warn';
+      badge.textContent = [label, data.tick_count, data.venue, data.product_type, data.source]
+        .filter(v => v != null && v !== '').join(' · ');
     }
 
     const vm = data.va_migration || {};
@@ -1301,7 +1375,7 @@
   }
 
   function _drawFootprintCanvas(data) {
-    const canvas = document.getElementById('rosFootprintCanvas');
+    const canvas = $('rosFootprintCanvas');
     const setup = _setupCanvas(canvas, 268);
     const bars = (data && data.footprint_bars) || [];
     if (!setup || !bars.length) return;
@@ -1439,9 +1513,9 @@
 
   /* ==================== 渲染器 3：Factor Lab (Result Compass / Rolling IC / Quantiles / 3-Panel / Corr Matrix) ==================== */
   function renderRosFactorLab(data) {
-    const compassEl = document.getElementById('rosCompassBox');
-    const metricsEl = document.getElementById('rosFactorMetrics');
-    const regIcEl = document.getElementById('rosFactorRegimeIc');
+    const compassEl = $('rosCompassBox');
+    const metricsEl = $('rosFactorMetrics');
+    const regIcEl = $('rosFactorRegimeIc');
     if (!data || !data.ok) {
       if (metricsEl) metricsEl.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('因子检验失败', 'Factor evaluation failed'))}</div>`;
       return;
@@ -1451,14 +1525,14 @@
     const m = data.metrics || {};
     const verdictCls = comp.verdict === 'strong' ? 'is-strong' : (comp.verdict === 'moderate' ? 'is-mod' : (comp.verdict === 'weak' ? 'is-weak' : 'is-noise'));
 
-    const kpiStrip = document.getElementById('rosFactorKpiStrip');
+    const kpiStrip = $('rosFactorKpiStrip');
     const bareItems = [
       { k: _L('罗盘综合分', 'COMPASS SCORE'), v: `${_fmtNum(comp.score, 1)}/100`, cls: Number(comp.score) >= 70 ? 'pos' : '' },
       { k: 'RANKIC', v: (m.rank_ic >= 0 ? '+' : '') + _fmtNum(m.rank_ic, 4), cls: Math.abs(m.rank_ic) >= 0.03 ? 'pos' : '' },
       { k: 'RANKICIR', v: _fmtNum(m.rank_icir, 3), cls: Math.abs(m.rank_icir) >= 0.5 ? 'pos' : '' },
       { k: _L('有效样本 t 值', 'NEFF T-STAT'), v: _fmtNum(m.neff_t_stat, 2), cls: Math.abs(m.neff_t_stat) >= 1.6 ? 'pos' : '' },
       { k: _L('单调性', 'HIT MONO'), v: _fmtNum(m.hit_rate_monotonicity, 3), cls: Math.abs(m.hit_rate_monotonicity) >= 0.7 ? 'pos' : '' },
-      { k: _L('多空分层价差', 'Q5-Q1 SPREAD'), v: `${m.top_bottom_spread_bps >= 0 ? '+' : ''}${_fmtNum(m.top_bottom_spread_bps, 2)} bp`, cls: m.top_bottom_spread_bps > 0 ? 'pos' : 'neg' },
+      { k: _L('原始价差 Q5−Q1', 'Q5-Q1 SPREAD'), v: Number.isFinite(m.raw_top_bottom_spread_bps) ? _fmtNum(m.raw_top_bottom_spread_bps, 2) + ' bp' : '—', cls: m.raw_top_bottom_spread_bps > 0 ? 'pos' : m.raw_top_bottom_spread_bps < 0 ? 'neg' : '' },
       { k: _L('信号自相关', 'AUTOCORR'), v: _fmtNum(m.autocorrelation ?? m.signal_autocorr ?? 0, 3), cls: '' },
       { k: _L('衰减半衰期', 'HALF-LIFE'), v: `${_fmtNum(m.half_life_bars ?? m.decay_half_life ?? 0, 1)} ${_L('根', 'bars')}`, cls: '' },
       { k: _L('预测胜率', 'IC HIT RATE'), v: `${_fmtNum((m.ic_positive_rate ?? 0.5) * 100, 1)}%`, cls: (m.ic_positive_rate ?? 0) >= 0.52 ? 'pos' : '' },
@@ -1503,7 +1577,7 @@
         { k: _L('自相关 (持久度)', 'AutoCorr (Lag-1)'), v: _fmtNum(m.autocorr, 3), cls: '' },
         { k: _L('上涨概率单调性', 'Hit-Rate Mono'), v: _fmtNum(m.hit_rate_monotonicity, 3), cls: Math.abs(m.hit_rate_monotonicity) >= 0.7 ? 'pos' : '' },
         { k: _L('Q5-Q1 上涨概率差', 'Q5-Q1 Hit Spread'), v: (m.q5_q1_hit_spread_pct >= 0 ? '+' : '') + _fmtNum(m.q5_q1_hit_spread_pct, 1) + '%', cls: m.q5_q1_hit_spread_pct > 2 ? 'pos' : (m.q5_q1_hit_spread_pct < -2 ? 'neg' : '') },
-        { k: _L('多空组差 (bps)', 'Q5-Q1 Spread'), v: (m.top_bottom_spread_bps >= 0 ? '+' : '') + _fmtNum(m.top_bottom_spread_bps, 2) + ' bps', cls: m.top_bottom_spread_bps > 0 ? 'pos' : 'neg' },
+        { k: _L('按全样本方向的回顾价差', 'Full-sample oriented spread'), v: Number.isFinite(m.top_bottom_spread_bps) ? _fmtNum(m.top_bottom_spread_bps, 2) + ' bp' : '—', cls: '' },
       ];
       metricsEl.innerHTML = cells
         .map((c) => `<div class="ros-metric-cell"><span>${_esc(c.k)}</span><b class="${c.cls}">${_esc(c.v)}</b></div>`)
@@ -1534,10 +1608,10 @@
   }
 
   function _renderFactorDistributionAudit(audit) {
-    const statsEl = document.getElementById('rosFactorDistStatsBar');
-    const psiEl = document.getElementById('rosFactorPsiBox');
-    const psiBadge = document.getElementById('rosFactorDistPsiBadge');
-    const cadEl = document.getElementById('rosFactorAcfCadence');
+    const statsEl = $('rosFactorDistStatsBar');
+    const psiEl = $('rosFactorPsiBox');
+    const psiBadge = $('rosFactorDistPsiBadge');
+    const cadEl = $('rosFactorAcfCadence');
     if (!audit || typeof audit !== 'object') {
       if (statsEl) statsEl.innerHTML = '';
       if (psiEl) psiEl.innerHTML = `<div class="empty">${_esc(_L('暂无分布体检数据', 'No distribution audit data'))}</div>`;
@@ -1602,7 +1676,7 @@
     }
 
     // 填充直方图下方区域（彻底消灭左卡底部空洞：完整分位阶梯 + 形态去极值建议 + 合成尺度诊断）
-    const histFootEl = document.getElementById('rosFactorHistFooter');
+    const histFootEl = $('rosFactorHistFooter');
     if (histFootEl) {
       const p01 = Number(st.p01 || 0);
       const p05 = Number(st.p05 || 0);
@@ -1677,7 +1751,7 @@
   }
 
   function _drawFactorHistCanvas(hist, stats) {
-    const canvas = document.getElementById('rosFactorHistCanvas');
+    const canvas = $('rosFactorHistCanvas');
     const setup = _setupCanvas(canvas, 220);
     if (!setup) return;
     const { ctx, w, h } = setup;
@@ -1778,7 +1852,7 @@
   }
 
   function _drawFactorAcfCanvas(pers) {
-    const canvas = document.getElementById('rosFactorAcfCanvas');
+    const canvas = $('rosFactorAcfCanvas');
     const setup = _setupCanvas(canvas, 160);
     if (!setup) return;
     const { ctx, w, h } = setup;
@@ -1871,10 +1945,10 @@
   }
 
   function _renderFactorDiag4D(data) {
-    const recEl = document.getElementById('rosFactorRecCard');
-    const lifeEl = document.getElementById('rosFactorLifecycleCard');
-    const riskEl = document.getElementById('rosFactorRiskCard');
-    const corrEl = document.getElementById('rosFactorCorrProfileCard');
+    const recEl = $('rosFactorRecCard');
+    const lifeEl = $('rosFactorLifecycleCard');
+    const riskEl = $('rosFactorRiskCard');
+    const corrEl = $('rosFactorCorrProfileCard');
     if (!recEl || !lifeEl || !riskEl || !corrEl) return;
 
     const rec = data.recommendation || {};
@@ -2045,7 +2119,7 @@
   }
 
   function _drawRollingIcCanvas(series) {
-    const canvas = document.getElementById('rosRollingIcCanvas');
+    const canvas = $('rosRollingIcCanvas');
     const setup = _setupCanvas(canvas, 210);
     if (!setup || !series.length) return;
     const { ctx, w, h } = setup;
@@ -2106,7 +2180,7 @@
   }
 
   function _drawQuantileCanvas(quantiles) {
-    const canvas = document.getElementById('rosQuantileCanvas');
+    const canvas = $('rosQuantileCanvas');
     const setup = _setupCanvas(canvas, 210);
     if (!setup || !quantiles.length) return;
     const { ctx, w, h } = setup;
@@ -2197,9 +2271,9 @@
   }
 
   function renderRosFactorTree(data) {
-    const sumEl = document.getElementById('rosFactorTreeSummary');
-    const noteEl = document.getElementById('rosFactorTreeNote');
-    const tblEl = document.getElementById('rosFactorTreeTable');
+    const sumEl = $('rosFactorTreeSummary');
+    const noteEl = $('rosFactorTreeNote');
+    const tblEl = $('rosFactorTreeTable');
     if (!data || !data.ok) {
       if (sumEl) sumEl.replaceChildren();
       if (noteEl) noteEl.style.display = 'none';
@@ -2251,7 +2325,7 @@
   }
 
   function _drawDiagnosticTripleCanvas(series) {
-    const canvas = document.getElementById('rosTripleDiagCanvas');
+    const canvas = $('rosTripleDiagCanvas');
     const setup = _setupCanvas(canvas, 270);
     if (!setup || !series.length) return;
     const { ctx, w, h } = setup;
@@ -2332,8 +2406,8 @@
   }
 
   function renderRosCorrelationMatrix(data) {
-    const box = document.getElementById('rosCorrMatrixBox');
-    const alerts = document.getElementById('rosCorrAlerts');
+    const box = $('rosCorrMatrixBox');
+    const alerts = $('rosCorrAlerts');
     if (!box) return;
     if (!data || !data.ok) {
       box.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('请至少输入 2 条有效因子公式', 'Enter at least 2 valid factor formulas'))}</div>`;
@@ -2388,7 +2462,7 @@
   }
 
   function renderRosSavedRuns() {
-    const wrap = document.getElementById('rosSavedRunsList');
+    const wrap = $('rosSavedRunsList');
     if (!wrap) return;
     const runs = _ROS.savedRuns || [];
     if (!runs.length) {
@@ -2436,9 +2510,9 @@
 
   /* ==================== 渲染器 4：HMM 4-State Regime (Android 16 Material You Expressive) ==================== */
   function renderRosRegime(data) {
-    const cardsEl = document.getElementById('rosRegimeCards');
-    const transEl = document.getElementById('rosRegimeTransBox');
-    const splitEl = document.getElementById('rosRegimeSplitTable');
+    const cardsEl = $('rosRegimeCards');
+    const transEl = $('rosRegimeTransBox');
+    const splitEl = $('rosRegimeSplitTable');
     if (!data || !data.ok) {
       if (cardsEl) cardsEl.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('HMM 体制识别失败', 'HMM regime clustering failed'))}</div>`;
       return;
@@ -2635,7 +2709,7 @@
   }
 
   function _drawRegimeCandlesCanvas(data) {
-    const canvas = document.getElementById('rosRegimeCanvas');
+    const canvas = $('rosRegimeCanvas');
     const eng = window.pqChartEngine;
     const mode = eng ? eng.getEffectiveEngine() : 'canvas';
     if (canvas && mode !== 'canvas' && Array.isArray(data && data.candles) && data.candles.length) {
@@ -2787,9 +2861,9 @@
   }
 
   function _ensureSimDateRangeBar() {
-    const frictionGrid = document.getElementById('rosSimFrictionGrid');
+    const frictionGrid = $('rosSimFrictionGrid');
     if (!frictionGrid || !frictionGrid.parentNode) return;
-    let bar = document.getElementById('rosSimDateRangeBar');
+    let bar = $('rosSimDateRangeBar');
     if (!bar) {
       bar = document.createElement('div');
       bar.id = 'rosSimDateRangeBar';
@@ -3002,7 +3076,7 @@
     }
     _DP.open = true;
     _DP.field = field === 'end' ? 'end' : 'start';
-    _DP.anchor = anchorEl || document.getElementById(field === 'end' ? 'btnRosSimEndDate' : 'btnRosSimStartDate');
+    _DP.anchor = anchorEl || $(field === 'end' ? 'btnRosSimEndDate' : 'btnRosSimStartDate');
     _DP.mode = 'day';
     const avail = _ROS.simAvailRange || {};
     const seedStr = (_DP.field === 'start' ? _ROS.simStartDate : _ROS.simEndDate)
@@ -3086,10 +3160,10 @@
 
   /* ==================== 渲染器 5：Stage A Fast Backtest vs Stage B High-Fidelity Simulation ==================== */
   function renderRosSimulation(data) {
-    const cardsEl = document.getElementById('rosSimCompareCards');
-    const gapEl = document.getElementById('rosRealityGapBox');
-    const wfEl = document.getElementById('rosSimWalkForwardBox');
-    const splitEl = document.getElementById('rosSimRegimeTable');
+    const cardsEl = $('rosSimCompareCards');
+    const gapEl = $('rosRealityGapBox');
+    const wfEl = $('rosSimWalkForwardBox');
+    const splitEl = $('rosSimRegimeTable');
     if (data && data.data_meta && data.data_meta.available_range) {
       _ROS.simAvailRange = data.data_meta.available_range;
       _ensureSimDateRangeBar();
@@ -3246,7 +3320,7 @@
   }
 
   function _drawSimCurvesCanvas(curves) {
-    const canvas = document.getElementById('rosSimCurvesCanvas');
+    const canvas = $('rosSimCurvesCanvas');
     const setup = _setupCanvas(canvas, 250);
     if (!setup || !curves.length) return;
     const { ctx, w, h } = setup;
@@ -3328,10 +3402,10 @@
 
   /* ==================== 渲染器 6：多标的截面 × 动量双轨分析 ==================== */
   function renderRosCrossSectional(data) {
-    const sumEl = document.getElementById('rosCsSummary');
-    const hintEl = document.getElementById('rosCsCapitalHint');
-    const lbEl = document.getElementById('rosCsLeaderboard');
-    const rkEl = document.getElementById('rosCsLatestRank');
+    const sumEl = $('rosCsSummary');
+    const hintEl = $('rosCsCapitalHint');
+    const lbEl = $('rosCsLeaderboard');
+    const rkEl = $('rosCsLatestRank');
     if (!data || !data.ok) {
       if (sumEl) sumEl.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('截面动量分析失败', 'Cross-sectional momentum analysis failed'))}</div>`;
       return;
@@ -3452,7 +3526,7 @@
   }
 
   function _drawCsCurvesCanvas(curves) {
-    const canvas = document.getElementById('rosCsCurvesCanvas');
+    const canvas = $('rosCsCurvesCanvas');
     const setup = _setupCanvas(canvas, 256);
     if (!setup || !curves.length) return;
     const { ctx, w, h } = setup;
@@ -3535,7 +3609,7 @@
   }
 
   function _drawCsIcCanvas(series) {
-    const canvas = document.getElementById('rosCsIcCanvas');
+    const canvas = $('rosCsIcCanvas');
     const setup = _setupCanvas(canvas, 256);
     if (!setup || !series.length) return;
     const { ctx, w, h } = setup;
@@ -3603,12 +3677,12 @@
 
   /* ==================== 渲染器 7：纯数学多资产 CTA (80/20 OOS) + LLM 科研审稿官 ==================== */
   function renderRosCta(data) {
-    const cardsEl = document.getElementById('rosCtaCompareCards');
-    const tierEl = document.getElementById('rosThreeTierBox');
-    const btcEl = document.getElementById('rosBtcBenchBox');
-    const costEl = document.getElementById('rosCtaCostBox');
-    const allocEl = document.getElementById('rosCtaAllocBox');
-    const regEl = document.getElementById('rosCtaRegimeTable');
+    const cardsEl = $('rosCtaCompareCards');
+    const tierEl = $('rosThreeTierBox');
+    const btcEl = $('rosBtcBenchBox');
+    const costEl = $('rosCtaCostBox');
+    const allocEl = $('rosCtaAllocBox');
+    const regEl = $('rosCtaRegimeTable');
     if (!data || !data.ok) {
       if (cardsEl) cardsEl.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('纯数学 CTA 仿真失败', 'Pure-math CTA simulation failed'))}</div>`;
       return;
@@ -3859,7 +3933,7 @@
   }
 
   function _drawCtaCurvesCanvas(curves) {
-    const canvas = document.getElementById('rosCtaCurvesCanvas');
+    const canvas = $('rosCtaCurvesCanvas');
     const setup = _setupCanvas(canvas, 250);
     if (!setup || !curves.length) return;
     const { ctx, w, h } = setup;
@@ -3938,7 +4012,7 @@
   }
 
   function renderRosLlmAudit(data) {
-    const box = document.getElementById('rosLlmAuditBox');
+    const box = $('rosLlmAuditBox');
     if (!box) return;
     if (!data || !data.ok || !data.report) {
       box.innerHTML = `<div class="empty">${_esc((data && data.error) || _L('审稿诊断失败', 'Reviewer diagnostics failed'))}</div>`;
@@ -4046,7 +4120,7 @@
       firstInit = true;
       _initPqSelects();
       _ensureSimDateRangeBar();
-      const corrArea = document.getElementById('rosCorrFormulas');
+      const corrArea = $('rosCorrFormulas');
       if (corrArea && !corrArea.value.trim()) {
         corrArea.value = _ROS.corrSelected.join('\n');
       }
@@ -4064,7 +4138,7 @@
       fetch('/api/research/overview', { cache: 'no-store' })
         .then(async (resp) => {
           if (resp.status === 404) {
-            const sb = document.getElementById('rosBackendStaleBanner');
+            const sb = $('rosBackendStaleBanner');
             if (sb) {
               sb.style.display = 'flex';
               sb.innerHTML = _L(
@@ -4091,9 +4165,9 @@
     const market = scope === 'tradfi' ? 'tradfi' : 'crypto';
     let sym = market === 'crypto' ? 'BTCUSDT' : 'SPY';
     let iv = '15m';
-    const symEl = document.getElementById((market === 'tradfi' ? 'tradfi' : 'crypto') + 'KlineActiveSym');
+    const symEl = $((market === 'tradfi' ? 'tradfi' : 'crypto') + 'KlineActiveSym');
     if (symEl && symEl.textContent.trim()) sym = symEl.textContent.trim().toUpperCase();
-    const card = document.getElementById((market === 'tradfi' ? 'tradfi' : 'crypto') + 'KlineCard');
+    const card = $((market === 'tradfi' ? 'tradfi' : 'crypto') + 'KlineCard');
     const actIv = card && card.querySelector('.kline-iv-btn.active');
     if (actIv && actIv.dataset.iv) iv = actIv.dataset.iv;
     _ROS.market = market;
@@ -4126,9 +4200,9 @@
       _syncControls();
     }
     const targetMkt = _ROS.market;
-    const btn = document.getElementById('btnRosSyncWh');
-    const warnBtn = document.getElementById('btnRosNakedSync');
-    const pill = document.getElementById('rosWarehousePill');
+    const btn = $('btnRosSyncWh');
+    const warnBtn = $('btnRosNakedSync');
+    const pill = $('rosWarehousePill');
     const mktLabel = targetMkt === 'crypto_broad'
       ? _L('加密 36 合约宽基池 (容量红利)', 'Crypto 36-Perp Broad Pool')
       : (targetMkt === 'crypto'
@@ -4170,7 +4244,7 @@
     } finally {
       _ROS.loading.sync = false;
       if (btn) { btn.disabled = false; btn.textContent = _L('同步富数据仓', 'Sync Warehouse'); }
-      const wb = document.getElementById('btnRosNakedSync');
+      const wb = $('btnRosNakedSync');
       if (wb) { wb.disabled = false; }
     }
   };
@@ -4182,8 +4256,8 @@
   };
 
   window.rosRunCrossSectional = async function rosRunCrossSectional() {
-    const btn = document.getElementById('btnRosRunCs');
-    const heroBtn = document.getElementById('btnRosHeroRun');
+    const btn = $('btnRosRunCs');
+    const heroBtn = $('btnRosHeroRun');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     if (heroBtn && _ROS.step === 'cross_sectional') heroBtn.classList.add('is-busy');
     if (typeof pqSetLoading === 'function' && !_ROS.csData) pqSetLoading('rosCanvasStage', true, _L('正在计算多标的横截面动量与 20% 样本外盲测…', 'Computing cross-sectional momentum & OOS split…'));
@@ -4212,14 +4286,14 @@
   };
 
   window.rosRunCtaPipeline = async function rosRunCtaPipeline() {
-    const btn = document.getElementById('btnRosRunCta');
-    const heroBtn = document.getElementById('btnRosHeroRun');
+    const btn = $('btnRosRunCta');
+    const heroBtn = $('btnRosHeroRun');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     if (heroBtn && _ROS.step === 'cta') heroBtn.classList.add('is-busy');
     if (typeof pqSetLoading === 'function' && !_ROS.ctaData) pqSetLoading('rosCanvasStage', true, _L('正在运行纯数学 CTA 与三级风险桥仿真…', 'Running pure-math CTA & risk-bridge simulation…'));
     try {
       const num = (id, def) => {
-        const el = document.getElementById(id);
+        const el = $(id);
         const v = el ? Number(el.value) : NaN;
         return Number.isFinite(v) ? v : def;
       };
@@ -4257,9 +4331,9 @@
   window.rosRunLlmDiagnose = async function rosRunLlmDiagnose() {
     if (_ROS.llmAuditRunning) return;
     _ROS.llmAuditRunning = true;
-    const btnTop = document.getElementById('btnRosRunLlmAudit');
-    const btnCard = document.getElementById('btnRosCardLlmAudit');
-    const box = document.getElementById('rosLlmAuditBox');
+    const btnTop = $('btnRosRunLlmAudit');
+    const btnCard = $('btnRosCardLlmAudit');
+    const box = $('rosLlmAuditBox');
     const cardOrigText = btnCard ? btnCard.textContent : '';
     const topOrigText = btnTop ? btnTop.textContent : '';
     if (btnTop) { btnTop.disabled = true; btnTop.textContent = _L('审稿诊断中…', 'Auditing…'); }
@@ -4330,7 +4404,7 @@
   };
 
   window.rosApplySymbolInput = function rosApplySymbolInput() {
-    const inp = document.getElementById('rosSymbolInput');
+    const inp = $('rosSymbolInput');
     if (!inp) return;
     const clean = inp.value.trim().toUpperCase().replace(/[^A-Z0-9._-]/g, '');
     if (clean) {
@@ -4342,9 +4416,9 @@
 
   window.rosApplyPresetFactor = function rosApplyPresetFactor(formula) {
     _ROS.formula = formula;
-    const inp = document.getElementById('rosFormulaInput');
+    const inp = $('rosFormulaInput');
     if (inp) inp.value = formula;
-    const simInp = document.getElementById('rosSimFormula');
+    const simInp = $('rosSimFormula');
     if (simInp) simInp.value = formula;
     _renderSimPresetGallery();
     if (_ROS.step === 'factor') rosRunFactorLab();
@@ -4366,7 +4440,7 @@
   };
 
   window.rosRunFootprint = async function rosRunFootprint(forceFetch) {
-    const btn = document.getElementById('btnRosRunFootprint');
+    const btn = $('btnRosRunFootprint');
     if (btn) { btn.disabled = true; btn.textContent = _L('拉取逐笔 Footprint 中…', 'Fetching tick Footprint…'); }
     try {
       const data = await _rosPost('/api/research/footprint', {
@@ -4385,11 +4459,11 @@
   };
 
   window.rosRunFactorTreeEval = async function rosRunFactorTreeEval() {
-    const btn = document.getElementById('btnRosFactorTree');
+    const btn = $('btnRosFactorTree');
     if (btn) { btn.disabled = true; btn.textContent = _L('因子库树评估中…', 'Evaluating Factor Tree…'); }
     try {
       const horizon = Number(typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosHorizon') : _ROS.forwardHorizon) || 4;
-      const area = document.getElementById('rosCorrFormulas');
+      const area = $('rosCorrFormulas');
       const customLines = area ? area.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
       const payload = {
         market: _ROS.market,
@@ -4410,13 +4484,13 @@
   };
 
   window.rosRunFeatures = async function rosRunFeatures() {
-    const btn = document.getElementById('btnRosRunFeatures');
-    const heroBtn = document.getElementById('btnRosHeroRun');
+    const btn = $('btnRosRunFeatures');
+    const heroBtn = $('btnRosHeroRun');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     if (heroBtn && _ROS.step === 'features') heroBtn.classList.add('is-busy');
     if (typeof pqSetLoading === 'function' && !_ROS.featuresData) pqSetLoading('rosCanvasStage', true, _L('正在构建订单流筹码分布与防泄漏树模型特征筛查…', 'Computing Volume Profile & leak-free tree features…'));
     try {
-      const bins = Number((document.getElementById('rosVpBinsInput') || {}).value) || 28;
+      const bins = Number(($('rosVpBinsInput') || {}).value) || 28;
       const horizon = Number(typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosHorizon') : _ROS.forwardHorizon) || 4;
       const data = await _rosPost('/api/research/features', {
         market: _ROS.market,
@@ -4439,8 +4513,8 @@
   };
 
   window.rosRunFactorLab = async function rosRunFactorLab(opts) {
-    const btn = document.getElementById('btnRosRunFactor');
-    const heroBtn = document.getElementById('btnRosHeroRun');
+    const btn = $('btnRosRunFactor');
+    const heroBtn = $('btnRosHeroRun');
     const forceOverlay = Boolean(opts && opts.showOverlay);
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     if (heroBtn && _ROS.step === 'factor') heroBtn.classList.add('is-busy');
@@ -4448,7 +4522,7 @@
       pqSetLoading('rosCanvasStage', true, (opts && opts.loadingText) || _L('正在执行单因子 AST 体检与滚动 RankIC 评估…', 'Evaluating factor formula & rolling RankIC…'));
     }
     try {
-      const inp = document.getElementById('rosFormulaInput');
+      const inp = $('rosFormulaInput');
       if (inp && inp.value.trim()) _ROS.formula = inp.value.trim();
       const horizon = Number(typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosHorizon') : _ROS.forwardHorizon) || 4;
       const rollWin = Number(typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosRollWin') : _ROS.rollingWindow) || 40;
@@ -4486,7 +4560,7 @@
   };
 
   window.rosRunCorrelation = async function rosRunCorrelation() {
-    const area = document.getElementById('rosCorrFormulas');
+    const area = $('rosCorrFormulas');
     const lines = (area ? area.value : _ROS.corrSelected.join('\n'))
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -4532,7 +4606,7 @@
     if (res && res.ok) {
       _ROS.savedRuns = res.runs || [];
       renderRosSavedRuns();
-      const fb = document.getElementById('rosFactorSaveFeedback');
+      const fb = $('rosFactorSaveFeedback');
       if (fb) {
         fb.textContent = _L('✓ 已存入 Saved Runs', '✓ Saved to Runs');
         setTimeout(() => { fb.textContent = ''; }, 2600);
@@ -4576,9 +4650,9 @@
       _ROS.forwardHorizon = savedHorizon;
     }
 
-    const inp = document.getElementById('rosFormulaInput');
+    const inp = $('rosFormulaInput');
     if (inp) inp.value = _ROS.formula;
-    const simInp = document.getElementById('rosSimFormula');
+    const simInp = $('rosSimFormula');
     if (simInp) simInp.value = _ROS.formula;
     _ROS.step = 'factor';
     _syncSimFrictionInputs(_ROS.market, true);
@@ -4588,7 +4662,7 @@
     const metaLabel = `${_ROS.symbol} · ${_ROS.interval} · H=${_ROS.forwardHorizon}`;
     _rosToast('info', _L('正在回看存档因子', 'Loading Saved Factor'), `${hit.name || _ROS.formula} (${metaLabel})`);
 
-    const scrollTarget = document.getElementById('rosPane-factor') || document.getElementById('rosFormulaInput');
+    const scrollTarget = $('rosPane-factor') || $('rosFormulaInput');
     if (scrollTarget && typeof scrollTarget.scrollIntoView === 'function') {
       scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
@@ -4650,8 +4724,8 @@
   };
 
   window.rosRunRegime = async function rosRunRegime() {
-    const btn = document.getElementById('btnRosRunRegime');
-    const heroBtn = document.getElementById('btnRosHeroRun');
+    const btn = $('btnRosRunRegime');
+    const heroBtn = $('btnRosHeroRun');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     if (heroBtn && _ROS.step === 'regime') heroBtn.classList.add('is-busy');
     if (typeof pqSetLoading === 'function' && !_ROS.regimeData) pqSetLoading('rosCanvasStage', true, _L('正在运行 4-State HMM 隐马尔可夫市场体制识别…', 'Running 4-state HMM market regime clustering…'));
@@ -4676,7 +4750,7 @@
   };
 
   window.rosSendFactorToSim = function rosSendFactorToSim() {
-    const inp = document.getElementById('rosFormulaInput');
+    const inp = $('rosFormulaInput');
     if (inp && inp.value.trim()) _ROS.formula = inp.value.trim();
     _ROS.step = 'cta';
     _syncControls();
@@ -4684,9 +4758,9 @@
   };
 
   window.rosSendFactorToFastBacktest = function rosSendFactorToFastBacktest() {
-    const inp = document.getElementById('rosFormulaInput');
+    const inp = $('rosFormulaInput');
     if (inp && inp.value.trim()) _ROS.formula = inp.value.trim();
-    const simInp = document.getElementById('rosSimFormula');
+    const simInp = $('rosSimFormula');
     if (simInp && _ROS.formula) simInp.value = _ROS.formula;
     _ROS.step = 'simulation';
     _syncControls();
@@ -4694,8 +4768,8 @@
   };
 
   window.rosToggleSimFriction = function rosToggleSimFriction() {
-    const box = document.getElementById('rosSimFrictionGrid');
-    const btn = document.getElementById('btnRosSimFrictionToggle');
+    const box = $('rosSimFrictionGrid');
+    const btn = $('btnRosSimFrictionToggle');
     if (!box) return;
     const isHidden = box.style.display === 'none' || !box.style.display;
     box.style.display = isHidden ? 'block' : 'none';
@@ -4703,8 +4777,8 @@
   };
 
   window.rosOnSimDateInput = function rosOnSimDateInput() {
-    const sEl = document.getElementById('rosSimStartDate');
-    const eEl = document.getElementById('rosSimEndDate');
+    const sEl = $('rosSimStartDate');
+    const eEl = $('rosSimEndDate');
     _ROS.simStartDate = sEl ? String(sEl.value || '').trim() : '';
     _ROS.simEndDate = eEl ? String(eEl.value || '').trim() : '';
     _ROS.simPresetDays = (_ROS.simStartDate || _ROS.simEndDate) ? 'custom' : 'all';
@@ -4731,8 +4805,8 @@
 
   window.rosRunSimulation = async function rosRunSimulation() {
     _ensureSimDateRangeBar();
-    const btn = document.getElementById('btnRosRunSim');
-    const heroBtn = document.getElementById('btnRosHeroRun');
+    const btn = $('btnRosRunSim');
+    const heroBtn = $('btnRosHeroRun');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     if (heroBtn && _ROS.step === 'simulation') heroBtn.classList.add('is-busy');
     if (typeof pqSetLoading === 'function' && !_ROS.simData) {
@@ -4740,19 +4814,19 @@
     }
     const t0 = performance.now();
     try {
-      const simInp = document.getElementById('rosSimFormula');
+      const simInp = $('rosSimFormula');
       if (simInp && simInp.value.trim()) _ROS.formula = simInp.value.trim();
-      const sEl = document.getElementById('rosSimStartDate');
-      const eEl = document.getElementById('rosSimEndDate');
+      const sEl = $('rosSimStartDate');
+      const eEl = $('rosSimEndDate');
       if (sEl) _ROS.simStartDate = String(sEl.value || '').trim();
       if (eEl) _ROS.simEndDate = String(eEl.value || '').trim();
       const num = (id, def) => {
-        const el = document.getElementById(id);
+        const el = $(id);
         const v = el ? Number(el.value) : NaN;
         return Number.isFinite(v) ? v : def;
       };
       const optNum = (id) => {
-        const el = document.getElementById(id);
+        const el = $(id);
         if (!el || String(el.value == null ? '' : el.value).trim() === '') return null;
         const v = Number(el.value);
         return Number.isFinite(v) ? v : null;
@@ -4805,36 +4879,165 @@
     llm_audit: { cn: '红队审讯', en: 'Red-Team' },
   };
 
+  // 时间必须带时区。拒绝未来时间，以及会被浏览器自动进位的无效日期。
+  function _dispatcherTime(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) return '';
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms) || ms > Date.now() || new Date(value.slice(0, 10)).toISOString().slice(0, 10) !== value.slice(0, 10)) return '';
+    return new Date(ms).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+  }
+
+  let _deployingChampion = false;
+  function _championEvidence(st, sh) {
+    const rep = st?.latest_report;
+    const champ = rep?.evolution?.champion;
+    const recipe = champ?.recipe;
+    const blind = rep?.evolution?.cross_market_blind;
+    const gates = rep?.cta_optimization?.scientific_validation_gates;
+    const hasText = value => typeof value === 'string' && !!value.trim();
+    if (st?.ok !== true || st.running !== false || st.config_valid !== true || !hasText(st.config_revision) ||
+        sh?.ok !== true || sh.state_current !== true || !Number.isSafeInteger(sh.state_generation) ||
+        typeof sh.deployment_id !== 'string' || (!!sh.recipe !== !!sh.deployment_id) ||
+        rep?.ok !== true || !_dispatcherTime(rep.finished_utc) || !hasText(rep.run_id) ||
+        rep.requires_revalidation || rep.synthetic || rep.diagnostic_only !== false || rep.warehouse?.synthetic !== false ||
+        !hasText(rep.warehouse.source) || !/^duckdb:.+/.test(rep.warehouse.source) ||
+        /synthetic|benchmark|unavailable/i.test(rep.warehouse.source) ||
+        !hasText(rep.data_snapshot_id) || rep.data_snapshot_id !== rep.warehouse.data_snapshot_id ||
+        rep.cta_optimization?.passed_oos_gate !== true || gates?.all_passed !== true ||
+        gates.bar_availability?.verified !== true || gates.block_reasons?.length ||
+        rep.evolution?.anti_degeneracy_verified !== true || rep.evolution.promotion_tier === 'REVALIDATION_REQUIRED' ||
+        blind?.status !== 'evaluated' || (blind.is_hard_gate && blind.cross_market_passed !== true)) return null;
+
+    // 本轮挑战者即使通过检验也未必赢过现任冠军。只接受同市场、同周期仍在榜的冠军。
+    const current = st.evolution?.champions?.[`${rep.market}:${rep.interval}`];
+    if (!['tradfi', 'tradfi_50', 'crypto', 'crypto_broad'].includes(rep.market) || !hasText(rep.interval) ||
+        champ?.market !== rep.market || champ.interval !== rep.interval || !hasText(champ.fingerprint) ||
+        !hasText(champ.data_snapshot_id) || champ.promotion_tier !== 'BACKTEST_SURVIVOR' ||
+        champ.anti_degeneracy_verified !== true || champ.bar_availability_verified !== true ||
+        champ.live_execution_enabled !== false || JSON.stringify(champ) !== JSON.stringify(current) ||
+        champ.requires_revalidation || champ.synthetic || champ.diagnostic_only ||
+        (rep.evolution.promoted && rep.data_snapshot_id !== champ.data_snapshot_id) ||
+        (recipe?.w_carry != null && !Number.isFinite(recipe.w_carry)) ||
+        (recipe?.corr_cluster_threshold != null && !Number.isFinite(recipe.corr_cluster_threshold)) ||
+        !hasText(recipe?.id) || typeof recipe.mtf_trend_filter !== 'boolean' ||
+        !Number.isInteger(recipe.top_k) || recipe.top_k < 1 || recipe.top_k > 15 ||
+        !Number.isInteger(recipe.rebalance_bars) || recipe.rebalance_bars < 1 || recipe.rebalance_bars > 48 ||
+        recipe.no_trade_band < 0 || recipe.no_trade_band > 0.20 ||
+        recipe.high_vol_scale < 0.1 || recipe.high_vol_scale > 1 ||
+        ![recipe.w_csmom, recipe.w_tsmom, recipe.w_orderflow, recipe.w_oi_fr, recipe.no_trade_band,
+          recipe.high_vol_scale, champ.oos_sharpe, champ.oos_return_pct].every(Number.isFinite)) return null;
+    return JSON.stringify([st.config_revision, rep.run_id, rep.data_snapshot_id, rep.finished_utc,
+      champ, sh.deployment_id, sh.state_generation, sh.recipe]);
+  }
+
+  function _renderDispatcherEvidence(st, ed) {
+    const box = $('rosDispEvidence');
+    if (!box) return;
+    const unknown = _L('时间未知', 'Time unknown');
+    const check = st.last_check;
+    const checkTime = _dispatcherTime(check?.finished_utc);
+    const eventTime = _dispatcherTime(ed?.last_event?.timestamp_utc);
+    const report = st.latest_report?.ok === false ? null : st.latest_report;
+    const reportTime = _dispatcherTime(report?.finished_utc);
+    const result = {
+      completed: _L('检查完成', 'Check completed'),
+      unchanged: _L('相同输入已试过，跳过本轮', 'Same input already tested, skipped'),
+      revalidation: _L('核验依据变化，已隔离待复核', 'Validation inputs changed, held for review'),
+      failed: _L('检查失败', 'Check failed'),
+      blocked: _L('检查受阻，未生成新报告', 'Check blocked, no new report'),
+      stale: _L('行情未更新，未重试旧数据', 'Market data stale, no rerun'),
+    }[check?.status];
+    const action = {
+      triaged_no_tasks: _L('无获准任务，未筛选', 'No approved tasks, screening skipped'),
+      paper_drift_audited: _L('已核查模拟盘漂移', 'Paper drift audited'),
+      funnel_executed: _L('已执行筛选', 'Screening ran'),
+      tripped: _L('触发熔断', 'Circuit breaker tripped'),
+    }[ed?.last_action];
+    const pending = ed?.pending_events;
+    const queue = pending === 0 ? _L('暂无待处理事件', 'No pending events')
+      : Number.isSafeInteger(pending) && pending > 0
+        ? _L(`待处理事件 ${pending}`, `${pending} pending events`)
+        : _L('待处理事件数未知', 'Pending count unknown');
+    const gate = ed?.tripped === true ? _L('已熔断', 'Tripped')
+      : ed?.exploration_suspended === true ? _L('已暂停新探索', 'Exploration paused') : '';
+    const market = {
+      tradfi: _L('美股', 'US'), tradfi_50: _L('美股宽池', 'US broad'),
+      crypto: _L('加密', 'Crypto'), crypto_broad: _L('加密宽池', 'Crypto broad'),
+      both: _L('美股与加密', 'US and crypto'),
+    };
+    const scope = [market[check?.market], check?.interval].filter(Boolean).join(' ');
+    const row = (title, time, note, warn) =>
+      `<strong>${_esc(title)}</strong><time>${time || unknown}</time><span class="${warn ? 'is-warn' : ''}">${_esc(note)}</span>`;
+    const html =
+      row(_L('最近检查', 'Last check'), checkTime,
+        checkTime && typeof result === 'string' ? [scope, result].filter(Boolean).join(' · ') : _L('检查结果未知', 'Check outcome unknown'),
+        ['failed', 'blocked', 'stale', 'revalidation'].includes(check?.status)) +
+      row(_L('最近事件', 'Last event'), eventTime,
+        [eventTime && typeof action === 'string' ? action : _L('处理结果未知', 'Outcome unknown'), gate, queue].filter(Boolean).join(' · '), !!gate) +
+      row(_L('最后完整报告', 'Last full report'), reportTime,
+        reportTime ? [market[report.market], report.interval, Number.isFinite(report.elapsed_sec) ? _fmtNum(report.elapsed_sec, 1) + 's' : ''].filter(Boolean).join(' · ') : '');
+    if (box.innerHTML !== html) box.innerHTML = html;
+  }
+
   function _renderRosAiDispatcher(st) {
-    if (!st || !st.ok) return;
+    const unavailable = st?.ok !== true || typeof st.running !== 'boolean' ||
+      !st.config || typeof st.config !== 'object' || Array.isArray(st.config);
+    if (unavailable) st = { ok: false };
     _ROS.dispatcherStatus = st;
     const cfg = st.config || {};
-    const dot = document.getElementById('rosAiDispDot');
-    const pill = document.getElementById('rosAiDispStatusPill');
-    const autoBtn = document.getElementById('btnRosDispAutoToggle');
-    const runBtn = document.getElementById('btnRosDispRunNow');
-    const stagesEl = document.getElementById('rosAiDispStages');
-    const detailEl = document.getElementById('rosAiDispStageDetail');
-    const briefEl = document.getElementById('rosAiPlainBriefBox');
-    const asymEl = document.getElementById('rosAiAsymmetricBox');
-    const repEl = document.getElementById('rosAiDispReport');
+    const readOnly = st.config_valid !== true || !st.config_revision;
+    const dot = $('rosAiDispDot');
+    const pill = $('rosAiDispStatusPill');
+    const autoBtn = $('btnRosDispAutoToggle');
+    const runBtn = $('btnRosDispRunNow');
+    const stagesEl = $('rosAiDispStages');
+    const detailEl = $('rosAiDispStageDetail');
+    const briefEl = $('rosAiPlainBriefBox');
+    const asymEl = $('rosAiAsymmetricBox');
+    const repEl = $('rosAiDispReport');
 
-    const chkInc = document.getElementById('chkRosDispIncubate');
+    const chkInc = $('chkRosDispIncubate');
     if (chkInc) chkInc.checked = cfg.allow_factor_incubation !== false;
-    const chkSh = document.getElementById('chkRosDispAutoShadow');
+    const chkSh = $('chkRosDispAutoShadow');
     if (chkSh) chkSh.checked = Boolean(cfg.auto_shadow_sync);
-    const edfsEl = document.getElementById('rosEdfsMiniPill');
-    if (edfsEl && st.edfs && st.edfs.ok) {
-      const ed = st.edfs;
-      const stTxt = String(ed.state || 'SLEEPING');
-      const l1Used = Number(ed.daily_l1_trials || 0);
-      const l1Max = Number(ed.max_daily_l1_trials || 50);
-      const effN = _fmtNum(ed.cumulative_effective_n || 0, 1);
-      edfsEl.textContent = _L(
-        `EDFS 门神 ${stTxt} · 今日 L1 ${l1Used}/${l1Max} · 累计分母 N=${effN}`,
-        `EDFS ${stTxt} · Daily L1 ${l1Used}/${l1Max} · Eff N=${effN}`
-      );
-      edfsEl.className = 'ros-m3-edfs-sub' + (ed.tripped ? ' is-tripped' : '');
+    const edfsEl = $('rosEdfsMiniPill');
+    const ed = st.edfs?.ok === true ? st.edfs : null;
+    _renderDispatcherEvidence(st, ed);
+    if (edfsEl) {
+      const used = _fmtNum(ed?.daily_l1_trials, 0);
+      const max = _fmtNum(ed?.max_daily_l1_trials, 0);
+      const eff = _fmtNum(ed?.cumulative_effective_n, 1);
+      const state = ed?.tripped ? _L('已熔断', 'Tripped') : ed?.state || _L('未知', 'Unknown');
+      edfsEl.textContent = ed ? _L(
+        `EDFS ${state} · 今日 L1 ${used}/${max} · 累计分母 N=${eff}`,
+        `EDFS ${state} · Daily L1 ${used}/${max} · Eff N=${eff}`
+      ) : _L('事件调度状态未知', 'Event scheduler status unknown');
+      edfsEl.className = 'ros-m3-edfs-sub' + (ed?.tripped ? ' is-tripped' : '');
+    }
+
+    $('rosAiDispatcherCard')?.classList.toggle('is-unverified', unavailable);
+    for (const id of ['pqRosDispMarket', 'pqRosDispCycle']) {
+      const select = $(id);
+      if (select) select.inert = readOnly;
+    }
+    for (const control of [chkInc, chkSh, autoBtn]) {
+      if (control) control.disabled = readOnly;
+    }
+    if (unavailable) {
+      if (runBtn) runBtn.disabled = true;
+      if (dot) dot.className = 'ros-ai-dot is-idle';
+      if (pill) {
+        pill.className = 'ros-ai-status-txt';
+        pill.textContent = _L('调度状态未知', 'Dispatcher status unknown');
+      }
+      for (const el of [detailEl, briefEl, asymEl, repEl]) {
+        if (el) { el.replaceChildren(); el.style.display = 'none'; }
+      }
+      if (stagesEl) {
+        stagesEl.innerHTML = `<div class="ros-m3-banner is-warn" style="grid-column:1/-1;margin:0"><span>${_L('调度台状态读取失败', 'Dispatcher load failed')}</span><button type="button" class="ros-m3-btn" data-ros-action="refresh-dispatcher">${_L('重试', 'Retry')}</button></div>`;
+      }
+      if (_ROS.shadowStatus) _renderRosShadowTrack(_ROS.shadowStatus);
+      return;
     }
 
     if (typeof pqSelectSetValue === 'function') {
@@ -4854,28 +5057,26 @@
         pill.textContent = _L('正在执行 7 步全自动闭环…', 'Running 7-step autonomous pipeline…');
       } else if (autoOn) {
         pill.className = 'ros-ai-status-txt is-auto';
-        const mins = st.next_auto_in_sec != null ? Math.max(1, Math.ceil(st.next_auto_in_sec / 60)) : (cfg.cycle_minutes || 60);
-        pill.textContent = _L(`自动巡航中 · 下轮约 ${mins} 分钟后`, `Auto-Cruise Active · Next in ~${mins}m`);
+        const mins = Number.isFinite(st.next_auto_in_sec) ? Math.max(1, Math.ceil(st.next_auto_in_sec / 60)) : null;
+        pill.textContent = mins
+          ? _L(`自动巡航中 · 下轮约 ${mins} 分钟后`, `Auto-Cruise Active · Next in ~${mins}m`)
+          : _L('已启用巡航 · 下次时间未知', 'Cruise enabled · Next check unknown');
       } else {
         pill.className = 'ros-ai-status-txt';
-        pill.textContent = st.latest_report
-          ? _L(
-              `上轮完成于 ${String(st.latest_report.finished_utc || '').replace('T', ' ').slice(5, 16)} UTC (${_fmtNum(st.latest_report.elapsed_sec, 1)}s)`,
-              `Last run ${String(st.latest_report.finished_utc || '').replace('T', ' ').slice(5, 16)} UTC (${_fmtNum(st.latest_report.elapsed_sec, 1)}s)`
-            )
-          : _L('待命中 · 一键运行或开启自动巡航', 'Standby · Run once or enable 24/7 cruise');
+        pill.textContent = _L('待命中', 'Standby');
       }
     }
+    if (pill && readOnly) pill.textContent += _L(' · 只读', ' · Read-only');
     if (autoBtn) {
       autoBtn.className = autoOn ? 'btn btn-sm ros-btn-auto is-active-auto' : 'btn btn-sm ros-btn-auto';
       autoBtn.innerHTML = `<span class="ros-cruise-dot" aria-hidden="true"></span><span>${autoOn ? _L('巡航已开', 'Cruise ON') : _L('7×24 自动巡航', '24/7 Cruise')}</span>`;
     }
     if (runBtn) {
-      runBtn.disabled = running;
+      runBtn.disabled = running || readOnly || typeof cfg.use_llm !== 'boolean';
       runBtn.textContent = running ? _L('全自动执行中…', 'Running…') : _L('一键全自动运行', 'Run Full Pipeline');
     }
 
-    const stages = (st.active_run && st.active_run.stages) || (st.latest_report && st.latest_report.stages) || [
+    const stages = (running ? st.active_run?.stages : st.latest_report?.stages) || [
       { id: 'warehouse', label_cn: '1. 富数据仓自检', label_en: '1. Warehouse Self-Check', status: 'pending', summary_cn: '自动巡检并补齐 L3 美股/加密富数据仓', summary_en: 'Inspect and replenish local L3 US/Crypto DuckDB warehouse' },
       { id: 'cross_sectional', label_cn: '2. 截面动量赛马', label_en: '2. Cross-Sectional Race', status: 'pending', summary_cn: '8 截面因子 80/20 盲测自动选强', summary_en: 'Rank 8 CS factors across 80/20 OOS split' },
       { id: 'footprint', label_cn: '3. 高频 Footprint', label_en: '3. Tick Footprint', status: 'pending', summary_cn: '1m/逐笔价值区偏移与扫止损检测', summary_en: 'Value Area migration & stop-sweep absorption scan' },
@@ -4933,11 +5134,11 @@
       const pb = rep && rep.plain_brief;
       if (pb && Array.isArray(pb.bullets_cn) && pb.bullets_cn.length) {
         briefEl.style.display = 'flex';
-        const headTxt = _L(pb.headline_cn || 'LLM大模型 24h 托管战报', pb.headline_en || pb.headline_cn || 'LLM 24h Custody Brief');
+        const headTxt = _L(pb.headline_cn || '调度报告', pb.headline_en || pb.headline_cn || 'Dispatcher report');
         const bullets = _isEn() && Array.isArray(pb.bullets_en) && pb.bullets_en.length ? pb.bullets_en : pb.bullets_cn;
         briefEl.innerHTML =
           `<div class="ros-plain-brief-head">` +
-            `<span class="pill pill-info">${_esc(_L('24h 大白话战报', '24h Plain Brief'))}</span>` +
+            `<span class="pill pill-info">${_esc(_L('报告摘要', 'Report brief'))}</span>` +
             `<strong class="ros-plain-brief-title">${_esc(headTxt)}</strong>` +
           `</div>` +
           `<div class="ros-plain-brief-list">` +
@@ -5045,7 +5246,7 @@
               `<span class="pill pill-info">${_esc(_L(`挑战 ${cnt.challenger || 0} (${cPct.toFixed(0)}%)`, `Challenger ${cnt.challenger || 0} (${cPct.toFixed(0)}%)`))}</span>` +
               `<span class="pill pill-warn">${_esc(_L(`冷宫 ${cnt.probation || 0} (${pPct.toFixed(0)}%)`, `Probation ${cnt.probation || 0} (${pPct.toFixed(0)}%)`))}</span>` +
               `<span class="pill pill-loss">${_esc(_L(`淘汰 ${cnt.pruned || 0} (0%)`, `Pruned ${cnt.pruned || 0} (0%)`))}</span>` +
-              (incList.length ? `<span class="pill pill-info">${_esc(_L(`本轮新孵化 +${incList.length}`, `Incubated +${incList.length}`))}</span>` : '') +
+              (incList.length ? `<span class="pill pill-info">${_esc(_L(`报告内新孵化 +${incList.length}`, `Incubated +${incList.length}`))}</span>` : '') +
             `</div>` +
           `</div>` +
           dynStripHtml +
@@ -5163,12 +5364,16 @@
           `</div>`;
 
         const govBadges = [];
-        if (whObj.data_snapshot_id) {
+        if (rep.requires_revalidation || rep.diagnostic_only || whObj.synthetic !== false) {
+          const status = rep.requires_revalidation ? _L('待复核', 'Pending review')
+            : rep.diagnostic_only ? _L('仅供诊断', 'Diagnostic only') : _L('合成或来源未核实', 'Synthetic or unverified');
+          govBadges.push(`<span class="pill pill-warn">${_esc(status)}</span>`);
+        } else if (whObj.data_snapshot_id) {
           const splitSus = Array.isArray(intAudit.unadjusted_split_suspects) ? intAudit.unadjusted_split_suspects.length : 0;
           const intCls = splitSus > 0 ? 'pill-loss' : 'pill-gain';
           const intTxt = splitSus > 0
             ? _L(`数据体检：疑似未复权拆股 ${splitSus} 处`, `Data Audit: ${splitSus} Split Suspects`)
-            : _L(`数据仓纯净 · 快照 ${whObj.data_snapshot_id}`, `Data Clean · Snap ${whObj.data_snapshot_id}`);
+            : _L(`数据快照 ${whObj.data_snapshot_id}`, `Data snapshot ${whObj.data_snapshot_id}`);
           govBadges.push(`<span class="pill ${intCls}" style="font-size:11px;">${_esc(intTxt)}</span>`);
         }
         if (govObj.downgraded_by_rule) {
@@ -5231,6 +5436,9 @@
       clearInterval(_ROS.dispatcherPollTimer);
       _ROS.dispatcherPollTimer = null;
     }
+    if (readOnly && asymEl) {
+      asymEl.querySelectorAll('button').forEach(button => { button.disabled = true; });
+    }
     if (_ROS.shadowStatus) _renderRosShadowTrack(_ROS.shadowStatus);
   }
 
@@ -5239,17 +5447,20 @@
     if (_ROS.dispatcherStatus) _renderRosAiDispatcher(_ROS.dispatcherStatus);
   };
 
+  let _dispatcherRequest = 0;
+  let _dispatcherApplied = 0;
   window.rosRefreshAiDispatcherStatus = async function rosRefreshAiDispatcherStatus() {
-    const stagesEl = document.getElementById('rosAiDispStages');
+    const request = ++_dispatcherRequest;
     try {
       const resp = await fetch('/api/research/dispatcher/status', { cache: 'no-store' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const st = await resp.json();
-      if (!st || !st.ok) throw new Error(st?.error || 'invalid status');
+      if (request < _dispatcherApplied) return;
+      _dispatcherApplied = request;
       const wasRunning = Boolean(_ROS.dispatcherStatus && _ROS.dispatcherStatus.running);
       _renderRosAiDispatcher(st);
       // 当全自动跑完的瞬间，刷新一次当前研究台页签与 Saved Runs 仓状态
-      if (wasRunning && st && !st.running && st.latest_report) {
+      if (wasRunning && st?.ok === true && !st.running && st.latest_report) {
         try {
           const ovResp = await fetch('/api/research/overview', { cache: 'no-store' });
           const ov = await ovResp.json();
@@ -5261,40 +5472,57 @@
           }
         } catch (_) {}
       }
-    } catch (err) {
-      if (stagesEl && !stagesEl.children.length) {
-        stagesEl.innerHTML = `<div class="ros-m3-banner is-warn" style="grid-column:1/-1;margin:0"><span>${_L('调度台状态拉取失败', 'Dispatcher load failed')}: ${_esc(err?.message || 'network')}</span><button type="button" class="ros-m3-btn" data-ros-action="refresh-dispatcher">${_L('重试', 'Retry')}</button></div>`;
-      }
+      return st;
+    } catch (_) {
+      if (request < _dispatcherApplied) return;
+      _dispatcherApplied = request;
+      _renderRosAiDispatcher(null);
     }
   };
+
+  function _acceptDispatcherUpdate(previous, status) {
+    if (!status || previous !== _ROS.dispatcherStatus) return rosRefreshAiDispatcherStatus();
+    _dispatcherApplied = ++_dispatcherRequest;
+    _renderRosAiDispatcher(status);
+  }
 
   window.rosRunAiDispatcherNow = async function rosRunAiDispatcherNow() {
     const mkt = (typeof pqSelectGetValue === 'function' ? pqSelectGetValue('pqRosDispMarket') : _ROS.market) || _ROS.market;
     const btn = document.getElementById('btnRosDispRunNow');
     if (btn) { btn.disabled = true; btn.textContent = _L('启动全自动 7 步…', 'Starting 7-Step Pipeline…'); }
     try {
+      const st = _ROS.dispatcherStatus;
+      if (st?.config_valid !== true || !st.config_revision || typeof st.config?.use_llm !== 'boolean') {
+        throw new Error(_L('请刷新调度设置后重新确认', 'Refresh settings and confirm again'));
+      }
       const res = await _rosPost('/api/research/dispatcher/run-now', {
         market: mkt,
         interval: _ROS.interval,
         force_sync: false,
-        use_llm: true,
+        expected_revision: st.config_revision,
+        use_llm: st.config.use_llm,
       }, 30000);
-      if (res && res.status) {
-        _renderRosAiDispatcher(res.status);
-      } else {
-        rosRefreshAiDispatcherStatus();
-      }
+      if (!res?.ok) throw new Error(res?.error || _L('未能启动', 'Start failed'));
+      _acceptDispatcherUpdate(st, res.status);
     } catch (err) {
-      _setStatusBanner(null, _L('LLM大模型中央调度启动失败: ', 'LLM Dispatcher failed to start: ') + err);
-      if (btn) { btn.disabled = false; btn.textContent = _L('一键全自动运行', 'Run Full Pipeline'); }
+      _setStatusBanner(null, err.message);
+      await rosRefreshAiDispatcherStatus();
     }
   };
 
   window.rosUpdateAiDispatcherConfig = async function rosUpdateAiDispatcherConfig(patch) {
     try {
-      const res = await _rosPost('/api/research/dispatcher/config', patch || {});
-      if (res && res.status) _renderRosAiDispatcher(res.status);
-    } catch (_) {}
+      const st = _ROS.dispatcherStatus;
+      if (st?.config_valid !== true || !st.config_revision) {
+        throw new Error(_L('请刷新调度设置后重新确认', 'Refresh settings and confirm again'));
+      }
+      const res = await _rosPost('/api/research/dispatcher/config', { ...patch, expected_revision: st.config_revision });
+      if (!res?.ok) throw new Error(res?.error || _L('设置未保存', 'Settings not saved'));
+      _acceptDispatcherUpdate(st, res.status);
+    } catch (err) {
+      _setStatusBanner(null, err.message);
+      await rosRefreshAiDispatcherStatus();
+    }
   };
 
   window.rosToggleAiDispatcherAuto = async function rosToggleAiDispatcherAuto() {
@@ -5318,7 +5546,7 @@
   };
 
   window.rosAsymmetricFactorAction = async function rosAsymmetricFactorAction(factorId, action) {
-    if (!factorId || !action) return;
+    if (!factorId || !action || _ROS.dispatcherStatus?.config_valid !== true || !_ROS.dispatcherStatus.config_revision) return;
     try {
       const res = await _rosPost('/api/research/dispatcher/factor-action', {
         factor_id: factorId,
@@ -5332,11 +5560,12 @@
 
   /* ==================== 模拟盘前向影跑 (Shadow Paper Track) 与仓压缩维护 ==================== */
   function _renderRosShadowTrack(sh) {
-    const box = document.getElementById('rosShadowTrackBox');
+    const box = $('rosShadowTrackBox');
     if (!box) return;
     _ROS.shadowStatus = sh;
     const disp = _ROS.dispatcherStatus || {};
     const rep = disp.latest_report || {};
+    const deployDisabled = !_deployingChampion && _championEvidence(disp, sh) ? '' : ' disabled';
     const evo = rep.evolution || disp.evolution || {};
     const alt = rep.alt_factors || {};
     const genTag = evo.generation
@@ -5353,7 +5582,7 @@
           `<span class="ros-shadow-meta">${_esc(genTag)}${gexTag ? ' · ' + _esc(gexTag) : ''} · ${_L('独立隔离纸盘 ($10,000 虚拟本金 · 零实盘风险)', 'Isolated Paper Track ($10,000 Virtual · Zero Live Risk)')}</span>` +
         `</div>` +
         `<div class="ros-shadow-acts">` +
-          `<button id="btnRosShadowDeploy" type="button" class="btn btn-sm ros-btn-subtle" data-ros-action="shadow-deploy">${_L('一键部署冠军至模拟盘影跑', 'Deploy Champion to Shadow')}</button>` +
+          `<button id="btnRosShadowDeploy" type="button" class="btn btn-sm ros-btn-subtle" data-ros-action="shadow-deploy"${deployDisabled}>${_L('部署冠军至模拟盘影跑', 'Deploy Champion to Shadow')}</button>` +
         `</div>`;
       return;
     }
@@ -5413,7 +5642,7 @@
           `</span>` +
         `</div>` +
         `<div class="ros-shadow-acts">` +
-          `<button id="btnRosShadowDeploy" type="button" class="btn btn-sm ros-btn-ghost" data-ros-action="shadow-deploy">${_L('更新冠军', 'Update Champ')}</button>` +
+          `<button id="btnRosShadowDeploy" type="button" class="btn btn-sm ros-btn-ghost" data-ros-action="shadow-deploy"${deployDisabled}>${_L('更新冠军', 'Update Champ')}</button>` +
           `<button id="btnRosShadowStep" type="button" class="btn btn-sm ros-btn-subtle" data-ros-action="shadow-step">${_L('推进一步', 'Step Forward')}</button>` +
           `<button id="btnRosShadowParity" type="button" class="btn btn-sm ros-btn-subtle" data-ros-action="shadow-parity">${_L('回测对齐验毒', 'Parity Audit')}</button>` +
           `<button id="btnRosShadowPromote" type="button" class="btn btn-sm ros-btn-ghost" data-ros-action="shadow-promote">${_L('导出实盘候选包', 'Export Live Pkg')}</button>` +
@@ -5424,12 +5653,12 @@
   }
 
   window.rosRefreshShadowStatus = async function rosRefreshShadowStatus() {
-    const box = document.getElementById('rosShadowTrackBox');
+    const box = $('rosShadowTrackBox');
     try {
       const resp = await fetch('/api/research/shadow/status', { cache: 'no-store' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       const sh = await resp.json();
-      if (sh && sh.ok) _renderRosShadowTrack(sh);
+      if (sh && sh.ok) { _renderRosShadowTrack(sh); return sh; }
       else throw new Error(sh?.error || 'invalid shadow');
     } catch (err) {
       if (box && !box.children.length) {
@@ -5439,50 +5668,82 @@
   };
 
   window.rosDeployChampionToShadow = async function rosDeployChampionToShadow() {
+    const st = _ROS.dispatcherStatus;
+    const shadow = _ROS.shadowStatus;
+    const evidence = _championEvidence(st, shadow);
+    if (!evidence || _deployingChampion) return;
+    const rep = st.latest_report;
+    const champ = rep.evolution.champion;
+    const rcp = champ.recipe;
+    const action = shadow.recipe
+      ? _L(`替换现有模拟影跑 ${shadow.deployment_id}`, `Replace paper deployment ${shadow.deployment_id}`)
+      : _L('创建模拟影跑', 'Create a paper deployment');
+    const target = `${champ.market} · ${champ.interval} · ${rcp.id} · ${_dispatcherTime(rep.finished_utc)}`;
+    if (!window.confirm(`${action}？\n${target}\n` + _L(
+      '将激活新配方，保留模拟账本并清除旧配方的对齐审核。不会自动推进。',
+      'Activate the recipe, keep the paper ledger and clear previous parity checks. No automatic step.'
+    ))) return;
+
+    _deployingChampion = true;
     const btn = document.getElementById('btnRosShadowDeploy');
-    if (btn) { btn.disabled = true; btn.textContent = _L('部署中…', 'Deploying…'); }
+    if (btn) btn.disabled = true;
     try {
-      const rep = (_ROS.dispatcherStatus && _ROS.dispatcherStatus.latest_report) || {};
-      const ctaOpt = rep.cta_optimization || {};
-      const evoChamp = (rep.evolution && rep.evolution.champion) || {};
-      const rcp = (evoChamp && evoChamp.recipe) || ctaOpt.selected_recipe || {};
+      const [fresh, updatedShadow] = await Promise.all([rosRefreshAiDispatcherStatus(), rosRefreshShadowStatus()]);
+      if (evidence !== _championEvidence(fresh, updatedShadow) ||
+          evidence !== _championEvidence(_ROS.dispatcherStatus, _ROS.shadowStatus)) {
+        _rosToast('warn', _L('报告或影跑状态已变更或无法核实，未部署', 'Report or shadow changed or unavailable. Nothing deployed.'));
+        return;
+      }
       const payload = {
-        recipe_id: rcp.id || 'balanced',
-        label_cn: rcp.label_cn || '研究台冠军纯数学 CTA',
-        market: rep.market || _ROS.market,
-        interval: rep.interval || _ROS.interval,
-        w_csmom: rcp.w_csmom != null ? rcp.w_csmom : 0.35,
-        w_tsmom: rcp.w_tsmom != null ? rcp.w_tsmom : 0.35,
-        w_orderflow: rcp.w_orderflow != null ? rcp.w_orderflow : 0.20,
-        w_oi_fr: rcp.w_oi_fr != null ? rcp.w_oi_fr : 0.10,
+        recipe_id: rcp.id, label_cn: rcp.label_cn || rcp.id,
+        market: champ.market, interval: champ.interval, reset_ledger: false,
+        w_csmom: rcp.w_csmom, w_tsmom: rcp.w_tsmom, w_orderflow: rcp.w_orderflow, w_oi_fr: rcp.w_oi_fr,
         w_carry: rcp.w_carry != null ? rcp.w_carry : 0.15,
         corr_cluster_threshold: rcp.corr_cluster_threshold != null ? rcp.corr_cluster_threshold : 0.70,
-        top_k: rcp.top_k != null ? rcp.top_k : 3,
-        rebalance_bars: rcp.rebalance_bars != null ? rcp.rebalance_bars : 12,
-        no_trade_band: rcp.no_trade_band != null ? rcp.no_trade_band : 0.04,
-        mtf_trend_filter: rcp.mtf_trend_filter != null ? rcp.mtf_trend_filter : true,
-        high_vol_scale: rcp.high_vol_scale != null ? rcp.high_vol_scale : 0.35,
-        expected_oos_return_pct: ctaOpt.oos_return_pct || 0.0,
-        expected_oos_sharpe: ctaOpt.oos_sharpe || 0.0,
+        top_k: rcp.top_k, rebalance_bars: rcp.rebalance_bars, no_trade_band: rcp.no_trade_band,
+        mtf_trend_filter: rcp.mtf_trend_filter, high_vol_scale: rcp.high_vol_scale, recency_gate: rcp.recency_gate,
+        elite_factor_formulas: rcp.elite_factor_formulas, elite_blend_weight: rcp.elite_blend_weight,
+        rebalance_mode: rcp.rebalance_mode, trend_response_mode: rcp.trend_response_mode,
+        expected_oos_return_pct: champ.oos_return_pct, expected_oos_sharpe: champ.oos_sharpe,
         expected_slippage_bps: 3.0,
       };
       const res = await _rosPost('/api/research/shadow/deploy', payload);
-      if (res && res.ok) {
-        _renderRosShadowTrack(res);
-        // 部署后顺手推进第一拍拿到初始前向持仓与实测滑点
-        await rosStepShadowPaper();
+      if (!res?.ok || res.state_current !== true || !res.deployment_id || res.deployment_id === shadow.deployment_id ||
+          res.recipe?.id !== rcp.id || res.recipe.market !== champ.market || res.recipe.interval !== champ.interval) {
+        throw new Error();
       }
+      _renderRosShadowTrack(res);
+    } catch (_) {
+      _rosToast('warn', _L('部署结果未核实，请先刷新影跑状态', 'Deployment unverified. Refresh shadow status before continuing.'));
     } finally {
+      _deployingChampion = false;
       const b = document.getElementById('btnRosShadowDeploy');
-      if (b) b.disabled = false;
+      if (b) b.disabled = !_championEvidence(_ROS.dispatcherStatus, _ROS.shadowStatus);
     }
   };
+
+  async function _shadowAction(path, payload, timeout) {
+    const sh = _ROS.shadowStatus;
+    try {
+      if (sh?.state_current !== true || !sh.deployment_id || !Number.isSafeInteger(sh.state_generation)) {
+        throw new Error(_L('影跑状态未核实，请刷新后重新确认', 'Refresh shadow status and confirm again'));
+      }
+      const expected = { deployment_id: sh.deployment_id, state_generation: sh.state_generation };
+      const res = await _rosPost(path, { ...payload, expected }, timeout);
+      if (!res?.ok) throw new Error(res?.error || _L('影跑操作未完成', 'Shadow action failed'));
+      return res;
+    } catch (err) {
+      _setStatusBanner(null, err.message);
+      await rosRefreshShadowStatus();
+      return null;
+    }
+  }
 
   window.rosStepShadowPaper = async function rosStepShadowPaper() {
     const btn = document.getElementById('btnRosShadowStep');
     if (btn) { btn.disabled = true; btn.textContent = _L('撮合中…', 'Stepping…'); }
     try {
-      const res = await _rosPost('/api/research/shadow/step', {}, 45000);
+      const res = await _shadowAction('/api/research/shadow/step', {}, 45000);
       if (res && res.ok) _renderRosShadowTrack(res);
     } finally {
       const b = document.getElementById('btnRosShadowStep');
@@ -5553,7 +5814,7 @@
     try {
       const sh = _ROS.shadowStatus || {};
       const ready = Boolean(sh.live_promotion && sh.live_promotion.ready);
-      const res = await _rosPost('/api/research/shadow/promote-candidate', {
+      const res = await _shadowAction('/api/research/shadow/promote-candidate', {
         note: ready
           ? _L('前向影跑已达标，提交人工实盘审核', 'Forward shadow passed gates; submitted for human live approval')
           : _L('预览导出实盘待审候选包（需人工二次确认后生效）', 'Preview live candidate export (requires human unlock)'),
@@ -5577,16 +5838,16 @@
 
   window.rosToggleShadowPaper = async function rosToggleShadowPaper() {
     const cur = Boolean(_ROS.shadowStatus && _ROS.shadowStatus.active);
-    const res = await _rosPost('/api/research/shadow/toggle', { active: !cur });
+    const res = await _shadowAction('/api/research/shadow/toggle', { active: !cur });
     if (res && res.ok) _renderRosShadowTrack(res);
   };
 
   window.rosRunCrossMarketBlindTest = async function rosRunCrossMarketBlindTest() {
-    const btn = document.getElementById('btnRosCrossMarketBlind');
+    const btn = $('btnRosCrossMarketBlind');
     if (btn) { btn.disabled = true; btn.textContent = _L('跨市场盲测中…', 'Running Blind Test…'); }
     try {
       const num = (id, def) => {
-        const el = document.getElementById(id);
+        const el = $(id);
         const v = el ? Number(el.value) : NaN;
         return Number.isFinite(v) ? v : def;
       };
@@ -5622,7 +5883,7 @@
     } catch (err) {
       _setStatusBanner(null, _L('跨市场盲测请求异常: ', 'Cross-market blind error: ') + err);
     } finally {
-      const b = document.getElementById('btnRosCrossMarketBlind');
+      const b = $('btnRosCrossMarketBlind');
       if (b) b.disabled = false;
     }
   };
@@ -5631,7 +5892,7 @@
     const btn = document.getElementById('btnRosShadowParity');
     if (btn) { btn.disabled = true; btn.textContent = _L('验毒核验中…', 'Auditing…'); }
     try {
-      const res = await _rosPost('/api/research/shadow/parity-audit', {}, 45000);
+      const res = await _shadowAction('/api/research/shadow/parity-audit', {}, 45000);
       if (res && res.ok) {
         _ROS.parityAuditData = res;
         await rosRefreshShadowStatus();
@@ -5651,8 +5912,8 @@
   };
 
   window.rosMaintainWarehouse = async function rosMaintainWarehouse() {
-    const btn = document.getElementById('btnRosMaintainWh');
-    const pill = document.getElementById('rosWarehousePill');
+    const btn = $('btnRosMaintainWh');
+    const pill = $('rosWarehousePill');
     if (btn) { btn.disabled = true; btn.textContent = _L('压缩中…', 'Compacting…'); }
     try {
       const res = await _rosPost('/api/research/warehouse/maintain', { max_agg_age_days: 7 }, 45000);
@@ -5669,7 +5930,7 @@
   };
 
   function _renderHeroKpiStrip(items, footerText) {
-    const el = document.getElementById('rosHeroKpiStrip');
+    const el = $('rosHeroKpiStrip');
     if (!el || !Array.isArray(items) || !items.length) return;
     const gridHtml = items
       .slice(0, 12)
@@ -5694,8 +5955,8 @@
   }
 
   window.rosSetAiDrawerOpen = function rosSetAiDrawerOpen(shouldOpen) {
-    const card = document.getElementById('rosAiDispatcherCard');
-    const btn = document.getElementById('btnRosAiCollapseToggle');
+    const card = $('rosAiDispatcherCard');
+    const btn = $('btnRosAiCollapseToggle');
     if (!card) return;
 
     const targetOpen = Boolean(shouldOpen);
@@ -5714,9 +5975,8 @@
       btn.setAttribute('aria-expanded', targetOpen ? 'true' : 'false');
     }
     if (targetOpen) {
-      const stEl = document.getElementById('rosAiDispStages');
-      const shEl = document.getElementById('rosShadowTrackBox');
-      if (!_ROS.dispatcherStatus || (stEl && !stEl.children.length)) rosRefreshAiDispatcherStatus();
+      const shEl = $('rosShadowTrackBox');
+      rosRefreshAiDispatcherStatus();
       if (!_ROS.shadowStatus || (shEl && !shEl.children.length)) rosRefreshShadowStatus();
       if (!_ROS.hypothesesData || _ROS.hypothesesData.ok === false) rosRefreshHypotheses();
       if ((!_ROS._alt || _ROS._alt.ok === false || !_ROS._drift || _ROS._drift.ok === false) && !_ROS._adBusy) {
@@ -5844,7 +6104,7 @@
   };
 
   window.rosToggleAiCollapse = function rosToggleAiCollapse() {
-    const card = document.getElementById('rosAiDispatcherCard');
+    const card = $('rosAiDispatcherCard');
     if (!card) return;
     const isCurrentlyClosed = card.classList.contains('is-hidden') || card.classList.contains('is-closing');
     window.rosSetAiDrawerOpen(isCurrentlyClosed);
@@ -5873,9 +6133,9 @@
 
   /* ==================== 多机构预注册假说库 (Material You Expressive) ==================== */
   function _ensureHypRegistryBox() {
-    let box = document.getElementById('rosHypRegistryBox');
+    let box = $('rosHypRegistryBox');
     if (box) return box;
-    const anchor = document.getElementById('rosShadowTrackBox');
+    const anchor = $('rosShadowTrackBox');
     if (!anchor || !anchor.parentElement) return null;
     box = document.createElement('div');
     box.id = 'rosHypRegistryBox';
@@ -5999,7 +6259,7 @@
   };
 
   window.rosRunHypothesisAudit = async function rosRunHypothesisAudit(hypothesisId) {
-    const btn = document.getElementById('btnRosHypAuditRun');
+    const btn = $('btnRosHypAuditRun');
     if (btn) { btn.disabled = true; btn.textContent = _L('证伪审计中…', 'Auditing…'); }
     try {
       const res = await _rosPost('/api/research/hypotheses/run', hypothesisId ? { hypothesis_id: String(hypothesisId), include_multi_pod: false } : { include_multi_pod: true }, 120000);
@@ -6027,9 +6287,9 @@
 
   /* === 非K线PIT数据底座 & 双域模拟盘漂移 (Material You Expressive) === */
   function _ensureAltDriftBar() {
-    let b = document.getElementById('rosAltDriftBar');
+    let b = $('rosAltDriftBar');
     if (b) return b;
-    const a = document.getElementById('rosHypRegistryBox') || document.getElementById('rosShadowTrackBox');
+    const a = $('rosHypRegistryBox') || $('rosShadowTrackBox');
     if (!a || !a.parentElement) return null;
     b = document.createElement('div');
     b.id = 'rosAltDriftBar';
@@ -6115,9 +6375,9 @@
 
   /* === 右轨 A 路线独立创新面板 (Material You Expressive) === */
   function _ensureRouteABar() {
-    let b = document.getElementById('rosRouteABar');
+    let b = $('rosRouteABar');
     if (b) return b;
-    const a = document.getElementById('rosAltDriftBar') || _ensureAltDriftBar() || document.getElementById('rosHypRegistryBox');
+    const a = $('rosAltDriftBar') || _ensureAltDriftBar() || $('rosHypRegistryBox');
     if (!a?.parentElement) return null;
     b = document.createElement('div');
     b.id = 'rosRouteABar';
@@ -6203,11 +6463,11 @@
 
   /* === 右轨 B 路线 · Execution Alpha 实验室 (Material You Expressive) === */
   function _ensureRouteBBar() {
-    let box = document.getElementById('rosRouteBBar');
+    let box = $('rosRouteBBar');
     if (box) return box;
-    const anchor = document.getElementById('rosRouteABar')
+    const anchor = $('rosRouteABar')
       || _ensureRouteABar()
-      || document.getElementById('rosAltDriftBar');
+      || $('rosAltDriftBar');
     if (!anchor || !anchor.parentElement) return null;
     box = document.createElement('div');
     box.id = 'rosRouteBBar';
@@ -6328,9 +6588,9 @@
     if (_ROS.dispatcherStatus) _renderRosAiDispatcher(_ROS.dispatcherStatus);
     if (_ROS.shadowStatus) _renderRosShadowTrack(_ROS.shadowStatus);
     if (_ROS.hypothesesData) _renderRosHypothesisRegistry(_ROS.hypothesesData, _ROS.hypothesesAuditData);
-    if (document.getElementById('rosAltDriftBar')) _renderRosAltDriftBar();
-    if (document.getElementById('rosRouteABar')) _renderRosRouteABar();
-    if (document.getElementById('rosRouteBBar')) _renderRosRouteBBar();
+    if ($('rosAltDriftBar')) _renderRosAltDriftBar();
+    if ($('rosRouteABar')) _renderRosRouteABar();
+    if ($('rosRouteBBar')) _renderRosRouteBBar();
     if (_ROS.csData) {
       if (_ROS.step === 'cross_sectional') {
         _setStatusBanner(_ROS.csData.data_meta, _ROS.csData.ok ? '' : _ROS.csData.error);
@@ -6448,7 +6708,7 @@
     if (_rosResizeTimer) clearTimeout(_rosResizeTimer);
     _rosResizeTimer = setTimeout(() => {
       _rosResizeTimer = null;
-      const view = document.getElementById('partitionResearchOsView');
+      const view = $('partitionResearchOsView');
       if (view && view.style.display !== 'none') {
         window.redrawResearchOsCharts();
       }

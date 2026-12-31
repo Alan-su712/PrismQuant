@@ -64,9 +64,23 @@ public sealed class BackendHostService : IDisposable
         get { lock (_lock) return _managedProcess is { HasExited: false }; }
     }
 
+    // 本机没有监听者时，跳过连接超时。查不到端口表时仍按原流程探测。
+    internal static bool NoLocalListener(string address)
+    {
+        if (!OperatingSystem.IsWindows() || !Uri.TryCreate(address, UriKind.Absolute, out var uri)
+            || !BackendEndpointService.IsLoopbackHost(uri.Host)) return false;
+        try
+        {
+            var network = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties();
+            return !network.GetActiveTcpListeners().Any(endpoint => endpoint.Port == uri.Port);
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException) { return false; }
+    }
+
     public static async Task<bool> ProbeHealthAsync(int timeoutMs = 2500, string? baseUrlOverride = null)
     {
         string baseUrl = BackendEndpointService.NormalizeUrl(baseUrlOverride ?? BackendEndpointService.CurrentBaseUrl);
+        if (NoLocalListener(baseUrl)) return false;
         int boundedMs = Math.Clamp(timeoutMs, 350, 15000);
         try
         {
@@ -349,18 +363,19 @@ public sealed class BackendHostService : IDisposable
             {
                 if (attemptNo++ > 0)
                 {
-                    // 全栈失败降级为 dashboard 前：先回收自己遗留的半死进程，再确认端口未被他人占用。
-                    lock (_lock) { StopManagedInternal(forceKill: true); }
+                    // 看板就绪超时不等于模拟盘已停止。保留后台时仅解除托管句柄，再复核端口。
+                    lock (_lock) { StopManagedInternal(forceKill: false); }
                     await Task.Delay(400).ConfigureAwait(false);
                     var adoptedBeforeDegrade = await TryAdoptRunningBackendAsync(baseUrl, host, port).ConfigureAwait(false);
                     if (adoptedBeforeDegrade != null) return adoptedBeforeDegrade;
                 }
                 DesktopPaths.AppendRotatingLog("backend_managed.log", $"[GUARD {DateTime.Now:yyyy-MM-dd HH:mm:ss}] Launching: {exe} {args}\n");
-                var proc = SpawnSilentProcess(exe, args, workDir, runtimeOverride, secretsOverride);
+                var proc = SpawnSilentProcess(exe, args, workDir, runtimeOverride, secretsOverride,
+                    keepAlive: EngineGuardianService.Config.KeepEngineAliveOnExit);
 
                 lock (_lock)
                 {
-                    StopManagedInternal(forceKill: true);
+                    StopManagedInternal(forceKill: false);
                     _managedProcess = proc;
                     _managedIsFullStack = isFullStack;
                 }
@@ -518,14 +533,16 @@ public sealed class BackendHostService : IDisposable
                 if (_rustProcess is { HasExited: false }) return;
             }
             // 已在线（含外部拉起的实例）→ 直接复用，不重复拉起也不接管生命周期。
-            if (await ProbeRustHealthAsync(600).ConfigureAwait(false)) return;
+            if (await ProbeRustHealthAsync(600).ConfigureAwait(false))
+            {
+                PrismApiClient.InvalidateRustProbe();
+                return;
+            }
 
             string? exe = ResolveRustEngineExe();
             if (string.IsNullOrEmpty(exe)) return;
 
-            // 若允许「关闭桌面端保留引擎」，则不重定向管道：桌面退出后管道断裂会让 Rust println! 失败；
-            // 否则重定向并异步读空，避免管道写满阻塞。
-            bool keepAlive = EngineGuardianService.Config.KeepEngineAliveOnExit;
+            // 保留设置可在运行中修改，行情引擎始终独立于桌面的输出管道。
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
@@ -533,28 +550,18 @@ public sealed class BackendHostService : IDisposable
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? AppContext.BaseDirectory,
                 UseShellExecute = false,
                 CreateNoWindow = true,
-                RedirectStandardOutput = !keepAlive,
-                RedirectStandardError = !keepAlive,
             };
+            psi.Environment["PRISMQUANT_RS_WARM_SPOT"] = "1";
             var proc = Process.Start(psi);
             if (proc == null) return;
-            if (!keepAlive)
-            {
-                try
-                {
-                    proc.OutputDataReceived += static (_, _) => { };
-                    proc.ErrorDataReceived += static (_, _) => { };
-                    proc.BeginOutputReadLine();
-                    proc.BeginErrorReadLine();
-                }
-                catch { }
-            }
             lock (RustLock) { _rustProcess = proc; }
 
             // 等待 health 上线后让 API 客户端立即重新探测（避免沿用「离线 15s」缓存）。
-            for (int i = 0; i < 20; i++)
+            int delay = 15;
+            for (int i = 0; i < 23; i++)
             {
-                await Task.Delay(150).ConfigureAwait(false);
+                await Task.Delay(delay).ConfigureAwait(false);
+                delay = Math.Min(delay * 2, 150);
                 if (proc.HasExited) break;
                 if (await ProbeRustHealthAsync(500).ConfigureAwait(false)) break;
             }
@@ -572,6 +579,7 @@ public sealed class BackendHostService : IDisposable
 
     private static async Task<bool> ProbeRustHealthAsync(int timeoutMs)
     {
+        if (NoLocalListener($"http://127.0.0.1:{RustEnginePort}")) return false;
         try
         {
             using var cts = new CancellationTokenSource(timeoutMs);
@@ -637,7 +645,8 @@ public sealed class BackendHostService : IDisposable
         string args,
         string? workDir,
         string? runtimeDirOverride = null,
-        string? secretsDirOverride = null)
+        string? secretsDirOverride = null,
+        bool keepAlive = false)
     {
         var psi = new ProcessStartInfo
         {
@@ -646,8 +655,9 @@ public sealed class BackendHostService : IDisposable
             WorkingDirectory = workDir ?? Environment.CurrentDirectory,
             UseShellExecute = false,
             CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
+            // 常驻监督器有自己的日志，不能依赖随桌面退出而关闭的匿名管道。
+            RedirectStandardOutput = !keepAlive,
+            RedirectStandardError = !keepAlive,
         };
         psi.Environment["PYTHONUTF8"] = "1";
         psi.Environment["PYTHONIOENCODING"] = "utf-8";
@@ -662,7 +672,7 @@ public sealed class BackendHostService : IDisposable
         }
 
         var proc = Process.Start(psi);
-        if (proc != null)
+        if (proc != null && !keepAlive)
         {
             _ = Task.Run(async () =>
             {
@@ -775,11 +785,12 @@ public sealed class BackendHostService : IDisposable
         {
             if (_managedProcess is { HasExited: false })
             {
-                // 桌面端退出保护：若开启「关闭桌面端保留量化引擎运行」，则仅解除句柄不杀正在跑交易的全栈进程
-                if (!forceKill && _managedIsFullStack && EngineGuardianService.Config.KeepEngineAliveOnExit)
+                // 看板也可能托管预测模拟任务，保留后台时只释放桌面的进程句柄。
+                if (!forceKill && EngineGuardianService.Config.KeepEngineAliveOnExit)
                 {
                     _managedProcess.Dispose();
                     _managedProcess = null;
+                    _managedIsFullStack = false;
                     return;
                 }
                 try

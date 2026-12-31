@@ -33,31 +33,47 @@ def test_apply_github_update_passes_private_token_on_clean_worktree(monkeypatch,
     st_path = tmp_path / "update_state.json"
     cfg = UserRuntimeConfig(github_update_repo="Alan-su712/PrismQuant", github_update_branch="master")
     save_runtime_config(cfg, cfg_path)
+    head = "a" * 40
 
     monkeypatch.setattr(
         "quant_system.github_updater.detect_local_git_info",
         lambda repo_root=tmp_path: {
             "is_git_repo": True,
+            "status_ok": True,
             "dirty": False,
             "dirty_files_count": 0,
             "branch": "master",
-            "head_sha": "aaaaaaa1111111",
+            "head_sha": head,
             "head_short_sha": "aaaaaaa",
         },
     )
     monkeypatch.setattr("quant_system.github_updater.get_secret", lambda *a, **kw: "github_pat_TEST_PRIVATE_999")
 
     seen_calls: list[tuple[list[str], str | None]] = []
+    target = "b" * 40
 
     def _fake_auth_git(args, *, token=None, cwd=tmp_path, timeout=30.0):
         seen_calls.append((list(args), token))
-        return 0, "Already up to date.", ""
+        return 0, "", ""
+
+    def _fake_local_git(args, **kwargs):
+        nonlocal head
+        if args[0] == "ls-remote":
+            assert "--get-url" in args
+            return 0, args[-1], ""
+        if args[0] == "rev-parse":
+            return 0, target, ""
+        if args[0] == "merge":
+            assert "--ff-only" in args and args[-1] == target
+            head = target
+        assert args[0] in ("update-ref", "merge-base", "merge")
+        return 0, "", ""
 
     monkeypatch.setattr("quant_system.github_updater._run_git_authenticated", _fake_auth_git)
+    monkeypatch.setattr("quant_system.github_updater._run_git", _fake_local_git)
     res = apply_github_update(config_path=cfg_path, state_path=st_path, repo_root=tmp_path)
-    assert res["ok"] is True
-    assert len(seen_calls) == 2
-    assert seen_calls[0][0][:2] == ["fetch", "https://github.com/Alan-su712/PrismQuant.git"]
-    assert seen_calls[1][0][:3] == ["pull", "--ff-only", "https://github.com/Alan-su712/PrismQuant.git"]
+    assert res["ok"] is True and res["changed"] is True
+    assert len(seen_calls) == 1
+    assert seen_calls[0][0][0] == "fetch"
+    assert "https://github.com/Alan-su712/PrismQuant.git" in seen_calls[0][0]
     assert seen_calls[0][1] == "github_pat_TEST_PRIVATE_999"
-    assert seen_calls[1][1] == "github_pat_TEST_PRIVATE_999"

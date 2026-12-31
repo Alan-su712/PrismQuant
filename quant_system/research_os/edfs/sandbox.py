@@ -327,7 +327,16 @@ def _build_appcontainer_bootstrap_cmd(
         "os.environ['NUMBA_DISABLE_JIT'] = '1'; "
         "os.environ['PYTHONDONTWRITEBYTECODE'] = '1'; "
         f"sys.path.insert(0, base64.b64decode('{repo_b64}').decode('utf-8')); "
-        "from quant_system.research_os.edfs.sandbox import _worker_main; _worker_main()"
+        # 隔离环境可读源码，但可能不能列出仓库根目录。只从本次指定的包加载，禁止退回旧安装。
+        "import importlib.util, types; "
+        "any(k == 'quant_system' or k.startswith('quant_system.') for k in sys.modules) "
+        "and sys.exit('隔离进程已载入其他项目副本'); "
+        "spec = importlib.util.spec_from_file_location('quant_system', "
+        "os.path.join(sys.path[0], 'quant_system', '__init__.py')); "
+        "finder = types.SimpleNamespace(find_spec=lambda name, *_: spec if name == 'quant_system' else None); "
+        "sys.meta_path.insert(0, finder); "
+        "from quant_system.research_os.edfs.sandbox import _worker_main; "
+        "sys.meta_path.remove(finder); _worker_main()"
     )
     cmd = f'"{executable}" -I -B -c "{bootstrap}"'
     return bootstrap, cmd
@@ -338,21 +347,19 @@ def _grant_appcontainer_readonly_dir(target_dir: Path, sid_str: str) -> None:
     res_q = subprocess.run(
         ["icacls", str(target_dir)],
         capture_output=True,
-        text=True,
         check=False,
     )
-    if res_q.returncode == 0 and sid_str in (res_q.stdout or ""):
+    # 直接按字节查找标识，避免中文路径的系统编码影响权限判断。
+    if res_q.returncode == 0 and sid_str.encode("ascii") in (res_q.stdout or b""):
         return
     res_g = subprocess.run(
         ["icacls", str(target_dir), "/grant", f"*{sid_str}:(OI)(CI)(RX)", "/Q"],
         capture_output=True,
-        text=True,
         check=False,
     )
     if res_g.returncode != 0:
-        raise HoldoutAirGapError(
-            f"授予 AppContainer 只读权限失败 ({target_dir}): {res_g.stderr or res_g.stdout}"
-        )
+        detail = (res_g.stderr or res_g.stdout or b"").decode("oem" if _IS_WINDOWS else "utf-8", errors="replace")
+        raise HoldoutAirGapError(f"授予 AppContainer 只读权限失败 ({target_dir}): {detail}")
 
 
 def _acquire_appcontainer_sid() -> tuple[ctypes.c_void_p, str]:

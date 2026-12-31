@@ -36,23 +36,23 @@ function renderAgentHubOverview(data) {
   const extToolCount = tools.filter(t => String(t.source || '').startsWith('plugin:')).length;
   const detectedClients = clients.filter(c => c.detected_on_path).length;
 
-  const kpiAgents = document.getElementById('ahKpiAgents');
-  const kpiAgentsSub = document.getElementById('ahKpiAgentsSub');
+  const kpiAgents = $('ahKpiAgents');
+  const kpiAgentsSub = $('ahKpiAgentsSub');
   if (kpiAgents) kpiAgents.textContent = String(clients.length || 10);
   if (kpiAgentsSub) kpiAgentsSub.textContent = loc(`本机已检出 ${detectedClients} 端 · STDIO MCP`, `${detectedClients} detected locally · MCP`);
 
-  const kpiTools = document.getElementById('ahKpiTools');
-  const kpiToolsSub = document.getElementById('ahKpiToolsSub');
+  const kpiTools = $('ahKpiTools');
+  const kpiToolsSub = $('ahKpiToolsSub');
   if (kpiTools) kpiTools.textContent = String(tools.length);
   if (kpiToolsSub) kpiToolsSub.textContent = loc(`内置 ${tools.length - extToolCount} · 插件扩展 ${extToolCount}`, `${tools.length - extToolCount} core · ${extToolCount} plugin`);
 
-  const kpiPlugins = document.getElementById('ahKpiPlugins');
-  const kpiPluginsSub = document.getElementById('ahKpiPluginsSub');
+  const kpiPlugins = $('ahKpiPlugins');
+  const kpiPluginsSub = $('ahKpiPluginsSub');
   if (kpiPlugins) kpiPlugins.textContent = `${psum.enabled || 0}/${psum.total || plugins.length}`;
   if (kpiPluginsSub) kpiPluginsSub.textContent = loc(`含 ${psum.external || 0} 个外部热插拔扩展`, `${psum.external || 0} external plugins/`);
 
-  const kpiHw = document.getElementById('ahKpiHw');
-  const kpiHwSub = document.getElementById('ahKpiHwSub');
+  const kpiHw = $('ahKpiHw');
+  const kpiHwSub = $('ahKpiHwSub');
   const cpuTot = hw.cpu_logical_cores || hw.logical_cpu_cores || '-';
   const hasGpu = Boolean(hw.gpu_name && hw.gpu_backend && hw.gpu_backend !== 'none');
   const vramFree = Math.round(Number(hw.vram_free_mb ?? hw.gpu_free_vram_mb ?? 0));
@@ -64,7 +64,7 @@ function renderAgentHubOverview(data) {
       : loc('CPU 多核节流加速', 'Throttled CPU');
   }
 
-  const tabsEl = document.getElementById('ahClientTabs');
+  const tabsEl = $('ahClientTabs');
   if (tabsEl) {
     pqSetHtml(tabsEl, clients.map(c => {
       const active = c.id === _selectedAgentClientId ? 'active' : '';
@@ -75,14 +75,14 @@ function renderAgentHubOverview(data) {
   renderAgentClientPreview();
 
   // MCP 工具试跑台
-  const toolPill = document.getElementById('ahToolCountPill');
+  const toolPill = $('ahToolCountPill');
   if (toolPill) {
     const extTools = tools.filter(t => String(t.source || '').startsWith('plugin:')).length;
     toolPill.textContent = extTools > 0
       ? loc(`${tools.length} 个工具（含 ${extTools} 个插件扩展）`, `${tools.length} tools (${extTools} from plugins)`)
       : loc(`${tools.length} 个 MCP 工具`, `${tools.length} MCP tools`);
   }
-  const toolSelEl = document.getElementById('pqAhToolSelect');
+  const toolSelEl = $('pqAhToolSelect');
   if (toolSelEl) {
     const prev = pqSelectGetValue('pqAhToolSelect', '');
     const roTools = tools.filter(t => Number(t.tier || 0) === 0);
@@ -99,13 +99,13 @@ function renderAgentHubOverview(data) {
 
   // Human-in-the-Loop 提案队列
   const props = Array.isArray(data.proposals) ? data.proposals : [];
-  const pendPill = document.getElementById('ahPendingPropPill');
+  const pendPill = $('ahPendingPropPill');
   if (pendPill) {
     const pend = Number(data.pending_proposals || 0);
     pendPill.textContent = loc(`${pend} 条待审批`, `${pend} pending`);
     pendPill.className = pend > 0 ? 'pill pill-warn' : 'pill pill-mute';
   }
-  const propBox = document.getElementById('ahProposalsBox');
+  const propBox = $('ahProposalsBox');
   if (propBox) {
     if (!props.length) {
       pqSetHtml(propBox, `<div class="empty">${escapeHtml(loc('暂无 Agent 提交的待审批交易提案。', 'No pending trade proposals submitted by LLM Agents yet.'))}</div>`);
@@ -133,21 +133,21 @@ function renderAgentHubOverview(data) {
   }
 
   // Harness 插件列表
-  const pPill = document.getElementById('ahPluginSummaryPill');
+  const pPill = $('ahPluginSummaryPill');
   if (pPill) {
     pPill.textContent = loc(
       `已启用 ${psum.enabled || 0}/${psum.total || plugins.length} · 外部扩展 ${psum.external || 0}`,
       `${psum.enabled || 0}/${psum.total || plugins.length} enabled · ${psum.external || 0} external`
     );
   }
-  const pathHint = document.getElementById('ahPluginsPathHint');
+  const pathHint = $('ahPluginsPathHint');
   if (pathHint) {
     pathHint.textContent = loc(
       `开放开发者插件目录：${data.workspace_plugins_dir || 'plugins/'}（放入 plugin.json + plugin.py 后点击上方热重载即可接入，无需修改核心代码 · 文档 docs/PLUGIN_SDK.md）`,
       `Open developer plugins dir: ${data.workspace_plugins_dir || 'plugins/'} (drop plugin.json + plugin.py and click Hot-Rescan — zero core edits · docs/PLUGIN_SDK.md)`
     );
   }
-  const listBox = document.getElementById('ahPluginListBox');
+  const listBox = $('ahPluginListBox');
   if (listBox) {
     pqSetHtml(listBox, plugins.map(p => {
       const pid = String(p.plugin_id || '');
@@ -181,7 +181,7 @@ function renderAgentHubOverview(data) {
     }).join(''));
   }
 
-  const kindSel = document.getElementById('pqAhScaffKind');
+  const kindSel = $('pqAhScaffKind');
   if (kindSel && Array.isArray(data.plugin_kinds)) {
     const prevK = pqSelectGetValue('pqAhScaffKind', '');
     const kOpts = data.plugin_kinds.map(k => ({
@@ -193,7 +193,7 @@ function renderAgentHubOverview(data) {
   }
 
   // 硬件预算摘要 + Agent 审计流
-  const hwEl = document.getElementById('ahHardwareSummary');
+  const hwEl = $('ahHardwareSummary');
   if (hwEl) {
     const gpuTxt = hasGpu
       ? `${hw.gpu_name} (${vramFree} / ${vramTot} MB VRAM free)`
@@ -204,7 +204,7 @@ function renderAgentHubOverview(data) {
       `CPU Cap ${hw.allowed_cpu_threads || '-'}/${cpuTot} threads · ${gpuTxt} · Route: ${route.backend || 'numpy'}`
     );
   }
-  const auditBox = document.getElementById('ahAuditBox');
+  const auditBox = $('ahAuditBox');
   if (auditBox) {
     const logs = Array.isArray(data.recent_audit) ? data.recent_audit : [];
     if (!logs.length) {
@@ -231,19 +231,19 @@ function renderAgentClientPreview() {
   const clients = _agentHubCache.clients || [];
   const cur = clients.find(c => c.id === _selectedAgentClientId) || clients[0];
   if (!cur) return;
-  const allowPw = !!document.getElementById('ahAllowPaperWrite')?.checked;
-  const metaEl = document.getElementById('ahClientMeta');
+  const allowPw = !!$('ahAllowPaperWrite')?.checked;
+  const metaEl = $('ahClientMeta');
   if (metaEl) {
     const det = cur.detected_on_path ? loc('本机已探测到', 'Detected locally') : loc('手动复制或一键导出接入', 'Copy or export config');
     const pathPart = cur.config_path_hint ? ` · ${loc('目标路径', 'Target')}: ${cur.config_path_hint}` : '';
     metaEl.textContent = `${cur.label} (${cur.badge}) · ${cur.filename}${pathPart} · ${det}`;
   }
-  const pre = document.getElementById('ahClientConfigPre');
+  const pre = $('ahClientConfigPre');
   if (pre) pre.textContent = allowPw ? cur.config_paper_write : cur.config_readonly;
 }
 
 async function copyAgentClientConfig() {
-  const txt = document.getElementById('ahClientConfigPre')?.textContent || '';
+  const txt = $('ahClientConfigPre')?.textContent || '';
   if (!txt) return;
   try {
     await navigator.clipboard.writeText(txt);
@@ -268,7 +268,7 @@ async function exportSelectedAgentConfig() {
 }
 
 async function exportAgentSkillPack(clientId) {
-  const allowPw = !!document.getElementById('ahAllowPaperWrite')?.checked;
+  const allowPw = !!$('ahAllowPaperWrite')?.checked;
   try {
     const data = await _unwrapPostJson('/api/agent-hub/export-skill', { client: clientId, allow_paper_write: allowPw });
     setFeedback('ahExportFeedback', true, loc(
@@ -284,7 +284,7 @@ function onAgentToolSelectChange() {
   if (!_agentHubCache) return;
   const name = pqSelectGetValue('pqAhToolSelect', '');
   const tool = (_agentHubCache.tools || []).find(t => t.name === name);
-  const descEl = document.getElementById('ahToolDesc');
+  const descEl = $('ahToolDesc');
   if (descEl) {
     descEl.textContent = tool ? `[${tool.source || 'builtin'} · Tier-${tool.tier}] ${tool.description || ''}` : '';
   }
@@ -292,8 +292,8 @@ function onAgentToolSelectChange() {
 
 async function invokeAgentWorkbenchTool() {
   const tool = pqSelectGetValue('pqAhToolSelect', '');
-  const rawArgs = document.getElementById('ahToolArgs')?.value || '{}';
-  const outEl = document.getElementById('ahToolOutput');
+  const rawArgs = $('ahToolArgs')?.value || '{}';
+  const outEl = $('ahToolOutput');
   let parsedArgs = {};
   try {
     parsedArgs = rawArgs.trim() ? JSON.parse(rawArgs) : {};
@@ -345,9 +345,9 @@ async function rescanHarnessPlugins() {
 }
 
 async function createHarnessPluginScaffold() {
-  const name = (document.getElementById('ahScaffName')?.value || '').trim();
+  const name = ($('ahScaffName')?.value || '').trim();
   const kind = pqSelectGetValue('pqAhScaffKind', 'strategy_operator') || 'strategy_operator';
-  const description = (document.getElementById('ahScaffDesc')?.value || '').trim();
+  const description = ($('ahScaffDesc')?.value || '').trim();
   if (!name) {
     setFeedback('ahScaffFeedback', false, loc('请先填写新插件名称（如 my_alpha_factor）。', 'Please enter a plugin name first.'));
     return;
@@ -358,8 +358,8 @@ async function createHarnessPluginScaffold() {
       _agentHubCache = data.overview;
       renderAgentHubOverview(data.overview);
     }
-    const nameEl = document.getElementById('ahScaffName');
-    const descEl = document.getElementById('ahScaffDesc');
+    const nameEl = $('ahScaffName');
+    const descEl = $('ahScaffDesc');
     if (nameEl) nameEl.value = '';
     if (descEl) descEl.value = '';
     setFeedback('ahScaffFeedback', true, loc(
@@ -372,8 +372,8 @@ async function createHarnessPluginScaffold() {
 }
 
 async function runHardwareComputeBenchmark() {
-  const el = document.getElementById('ahBenchOutput');
-  const btn = document.getElementById('btnRunHwBench');
+  const el = $('ahBenchOutput');
+  const btn = $('btnRunHwBench');
   const origTxt = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
@@ -461,7 +461,7 @@ function renderDevParamWorkbench(snap) {
   const cfg = s.config || {};
   const warns = Array.isArray(s.param_soft_warnings) ? s.param_soft_warnings : [];
 
-  const warnEl = document.getElementById('devParamWarnBanner');
+  const warnEl = $('devParamWarnBanner');
   if (warnEl) {
     if (warns.length) {
       warnEl.style.display = 'block';
@@ -478,7 +478,7 @@ function renderDevParamWorkbench(snap) {
   for (const [k, sp] of Object.entries(specs)) {
     if (_isDevParamOverridden(k, sp, cfg)) overriddenTotal += 1;
   }
-  const pill = document.getElementById('devParamCountPill');
+  const pill = $('devParamCountPill');
   if (pill) {
     const total = Object.keys(specs).length;
     pill.textContent = loc(
@@ -487,7 +487,7 @@ function renderDevParamWorkbench(snap) {
     );
   }
 
-  const tabsEl = document.getElementById('devParamTabs');
+  const tabsEl = $('devParamTabs');
   if (tabsEl) {
     pqSetHtml(tabsEl, _DEV_PARAM_GROUPS.map(g => {
       const cnt = g.id === 'all'
@@ -538,11 +538,11 @@ function selectDevParamGroup(grpId) {
 
 function renderDevParamRows() {
   const snap = _settingsSnap;
-  const grid = document.getElementById('devParamGrid');
+  const grid = $('devParamGrid');
   if (!snap || !snap.param_specs || !grid) return;
   const specs = snap.param_specs || {};
   const cfg = snap.config || {};
-  const q = String(document.getElementById('devParamSearch')?.value || '').trim().toLowerCase();
+  const q = String($('devParamSearch')?.value || '').trim().toLowerCase();
 
   const entries = Object.entries(specs).filter(([k, sp]) => {
     if (_devParamActiveGroup !== 'all' && sp.group !== _devParamActiveGroup) return false;
@@ -678,12 +678,12 @@ function renderCloudExecutorSettings(snap) {
   if (!s) return;
   const ce = s.cloud_executor || {};
   const cfg = s.config || {};
-  const enEl = document.getElementById('cfgCloudEnabled');
-  const urlEl = document.getElementById('cfgCloudUrl');
-  const badge = document.getElementById('cldSecretBadge');
+  const enEl = $('cfgCloudEnabled');
+  const urlEl = $('cfgCloudUrl');
+  const badge = $('cldSecretBadge');
   if (enEl) enEl.checked = Boolean(ce.enabled ?? cfg.cloud_executor_enabled);
   if (urlEl) urlEl.value = String(ce.url ?? cfg.cloud_executor_url ?? '');
-  if (document.getElementById('pqCloudRegion')) {
+  if ($('pqCloudRegion')) {
     pqSelectInit('pqCloudRegion', [
       { value: 'aws-tokyo', label: 'AWS Tokyo (ap-northeast-1 · Binance/OKX 1–4ms)' },
       { value: 'aws-singapore', label: 'AWS Singapore (ap-southeast-1 · Bybit 2–5ms)' },
@@ -705,8 +705,8 @@ function renderCloudExecutorSettings(snap) {
 }
 
 async function runCloudNetBench() {
-  const box = document.getElementById('cldBenchGrid');
-  const btn = document.getElementById('btnRunNetBench');
+  const box = $('cldBenchGrid');
+  const btn = $('btnRunNetBench');
   if (btn) btn.disabled = true;
   if (box) {
     pqSetHtml(box, `<div class="empty">${escapeHtml(loc('正在并发探测 5 大市场 TCP + TLS 真实往返延迟（约 3–6 秒）…', 'Measuring real TCP + TLS RTT across 5 venues (~3–6s)…'))}</div>`);
@@ -760,10 +760,10 @@ async function runCloudNetBench() {
 }
 
 async function saveCloudExecutorConfig(generateSecret = false) {
-  const enabled = Boolean(document.getElementById('cfgCloudEnabled')?.checked);
-  const url = String(document.getElementById('cfgCloudUrl')?.value || '').trim();
+  const enabled = Boolean($('cfgCloudEnabled')?.checked);
+  const url = String($('cfgCloudUrl')?.value || '').trim();
   const region = String(pqSelectGetValue('pqCloudRegion', 'aws-tokyo') || 'aws-tokyo').trim();
-  const secretEl = document.getElementById('cfgCloudSecret');
+  const secretEl = $('cfgCloudSecret');
   const secret = String(secretEl?.value || '').trim();
   try {
     const data = await _unwrapPostJson('/api/cloud/config', {
@@ -775,8 +775,8 @@ async function saveCloudExecutorConfig(generateSecret = false) {
     });
     if (secretEl) secretEl.value = '';
     if (data.settings) populateSettingsDrawer(data.settings);
-    const wrap = document.getElementById('cldDeploySnippetWrap');
-    const pre = document.getElementById('cldDeploySnippetPre');
+    const wrap = $('cldDeploySnippetWrap');
+    const pre = $('cldDeploySnippetPre');
     if (data.deploy_snippet && wrap && pre) {
       wrap.style.display = 'block';
       pre.textContent = data.deploy_snippet;
@@ -790,7 +790,7 @@ async function saveCloudExecutorConfig(generateSecret = false) {
 }
 
 async function copyCloudDeploySnippet() {
-  const txt = document.getElementById('cldDeploySnippetPre')?.textContent || '';
+  const txt = $('cldDeploySnippetPre')?.textContent || '';
   if (!txt) return;
   try {
     await navigator.clipboard.writeText(txt);
@@ -808,7 +808,7 @@ async function invokeCloudControl(action) {
     ));
     if (!ok) return;
   }
-  const url = String(document.getElementById('cfgCloudUrl')?.value || '').trim();
+  const url = String($('cfgCloudUrl')?.value || '').trim();
   setFeedback('cldFeedback', true, loc(`正在向云端节点发送 HMAC 签名 [${action}]…`, `Sending HMAC-signed [${action}] to cloud node…`));
   try {
     const data = await _unwrapPostJson(`/api/cloud/${action}`, { url });
@@ -828,14 +828,14 @@ function populateGithubUpdateSettings(snap) {
   if (!snap || typeof snap !== 'object') return;
   const cfg = snap.config || {};
   const creds = snap.github_update_credentials || {};
-  const enEl = document.getElementById('cfgGhUpdateEnabled');
-  const ntEl = document.getElementById('cfgGhUpdateNotify');
-  const whEl = document.getElementById('cfgGhWebhookEnabled');
-  const rpEl = document.getElementById('cfgGhUpdateRepo');
-  const brEl = document.getElementById('cfgGhUpdateBranch');
-  const plEl = document.getElementById('cfgGhUpdatePollMin');
-  const tkEl = document.getElementById('cfgGhUpdateToken');
-  const wsEl = document.getElementById('cfgGhWebhookSecret');
+  const enEl = $('cfgGhUpdateEnabled');
+  const ntEl = $('cfgGhUpdateNotify');
+  const whEl = $('cfgGhWebhookEnabled');
+  const rpEl = $('cfgGhUpdateRepo');
+  const brEl = $('cfgGhUpdateBranch');
+  const plEl = $('cfgGhUpdatePollMin');
+  const tkEl = $('cfgGhUpdateToken');
+  const wsEl = $('cfgGhWebhookSecret');
   if (enEl) enEl.checked = Boolean(cfg.github_update_enabled);
   if (ntEl) ntEl.checked = cfg.github_update_notify !== false;
   if (whEl) whEl.checked = Boolean(cfg.github_webhook_enabled);
@@ -855,8 +855,8 @@ function populateGithubUpdateSettings(snap) {
   );
 
   const tkSt = creds.token || {};
-  const tkPill = document.getElementById('ghTokenStatusPill');
-  const tkClr = document.getElementById('btnClearGhToken');
+  const tkPill = $('ghTokenStatusPill');
+  const tkClr = $('btnClearGhToken');
   if (tkPill) {
     tkPill.className = 'pill ' + (tkSt.configured ? 'pill-gain' : 'pill-mute');
     tkPill.textContent = tkSt.configured ? loc(`已托管 (${tkSt.masked || '****'})`, `Saved (${tkSt.masked || '****'})`) : loc('未配置', 'Not Set');
@@ -864,15 +864,15 @@ function populateGithubUpdateSettings(snap) {
   if (tkClr) tkClr.style.display = tkSt.configured ? 'inline-flex' : 'none';
 
   const whSt = creds.webhook_secret || {};
-  const whPill = document.getElementById('ghWebhookSecretPill');
-  const whClr = document.getElementById('btnClearGhWhSecret');
+  const whPill = $('ghWebhookSecretPill');
+  const whClr = $('btnClearGhWhSecret');
   if (whPill) {
     whPill.className = 'pill ' + (whSt.configured ? 'pill-gain' : 'pill-mute');
     whPill.textContent = whSt.configured ? loc(`已托管 (${whSt.masked || '****'})`, `Saved (${whSt.masked || '****'})`) : loc('未配置', 'Not Set');
   }
   if (whClr) whClr.style.display = whSt.configured ? 'inline-flex' : 'none';
 
-  const epEl = document.getElementById('ghWebhookEndpointCode');
+  const epEl = $('ghWebhookEndpointCode');
   if (epEl && window.location && window.location.origin) {
     epEl.textContent = `${window.location.origin}/api/system/github-webhook`;
   }
@@ -880,11 +880,11 @@ function populateGithubUpdateSettings(snap) {
 
 function renderGithubUpdateStatusCard(st) {
   _lastGhUpdateStatus = st || null;
-  const badge = document.getElementById('ghUpdateBadge');
-  const meta = document.getElementById('ghUpdateStatusMeta');
-  const box = document.getElementById('ghUpdateSummaryBox');
-  const applyBtn = document.getElementById('btnGhApplyUpdate');
-  const openBtn = document.getElementById('btnGhOpenRelease');
+  const badge = $('ghUpdateBadge');
+  const meta = $('ghUpdateStatusMeta');
+  const box = $('ghUpdateSummaryBox');
+  const applyBtn = $('btnGhApplyUpdate');
+  const openBtn = $('btnGhOpenRelease');
   if (!st || !box) return;
 
   const local = st.local || {};
@@ -958,15 +958,15 @@ async function refreshGithubUpdateStatus() {
 }
 
 async function saveGithubUpdateSettings() {
-  const repo = String(document.getElementById('cfgGhUpdateRepo')?.value || '').trim();
-  const branch = String(document.getElementById('cfgGhUpdateBranch')?.value || 'master').trim() || 'master';
-  const pollMin = Math.max(5, Math.min(1440, parseInt(document.getElementById('cfgGhUpdatePollMin')?.value || '30', 10) || 30));
+  const repo = String($('cfgGhUpdateRepo')?.value || '').trim();
+  const branch = String($('cfgGhUpdateBranch')?.value || 'master').trim() || 'master';
+  const pollMin = Math.max(5, Math.min(1440, parseInt($('cfgGhUpdatePollMin')?.value || '30', 10) || 30));
   const channel = String(pqSelectGetValue('pqGhUpdateChannel', 'releases'));
-  const enabled = Boolean(document.getElementById('cfgGhUpdateEnabled')?.checked);
-  const notify = Boolean(document.getElementById('cfgGhUpdateNotify')?.checked);
-  const whEnabled = Boolean(document.getElementById('cfgGhWebhookEnabled')?.checked);
-  const tok = String(document.getElementById('cfgGhUpdateToken')?.value || '').trim();
-  const whSec = String(document.getElementById('cfgGhWebhookSecret')?.value || '').trim();
+  const enabled = Boolean($('cfgGhUpdateEnabled')?.checked);
+  const notify = Boolean($('cfgGhUpdateNotify')?.checked);
+  const whEnabled = Boolean($('cfgGhWebhookEnabled')?.checked);
+  const tok = String($('cfgGhUpdateToken')?.value || '').trim();
+  const whSec = String($('cfgGhWebhookSecret')?.value || '').trim();
 
   const secrets = {};
   if (tok) secrets.github_update_token = tok;
@@ -1010,12 +1010,12 @@ async function clearGithubUpdateSecret(secretKey) {
 }
 
 async function checkGithubUpdateNow() {
-  const btn = document.getElementById('btnGhCheckNow');
+  const btn = $('btnGhCheckNow');
   if (btn) btn.disabled = true;
   setFeedback('ghUpdateActionFeedback', true, loc('正在连接 GitHub API 检查最新版本…', 'Checking GitHub API for latest updates...'));
   try {
-    const repo = String(document.getElementById('cfgGhUpdateRepo')?.value || '').trim();
-    const branch = String(document.getElementById('cfgGhUpdateBranch')?.value || '').trim();
+    const repo = String($('cfgGhUpdateRepo')?.value || '').trim();
+    const branch = String($('cfgGhUpdateBranch')?.value || '').trim();
     const channel = String(pqSelectGetValue('pqGhUpdateChannel', 'releases'));
     const { res, data } = await postJsonApi('/api/system/update/check', {
       repo,
@@ -1038,7 +1038,7 @@ async function checkGithubUpdateNow() {
 }
 
 async function applyGithubUpdateNow() {
-  const btn = document.getElementById('btnGhApplyUpdate');
+  const btn = $('btnGhApplyUpdate');
   if (!window.confirm(loc('确认执行安全快进拉取 (git pull --ff-only)？若本机有未提交改动或处于实盘模式，后端将自动拒绝以保护数据。', 'Run safe fast-forward pull (git pull --ff-only)? Dirty worktrees or live mode are automatically blocked.'))) {
     return;
   }
@@ -1057,7 +1057,7 @@ async function applyGithubUpdateNow() {
 }
 
 function copyGithubWebhookPath() {
-  const txt = String(document.getElementById('ghWebhookEndpointCode')?.textContent || '/api/system/github-webhook');
+  const txt = String($('ghWebhookEndpointCode')?.textContent || '/api/system/github-webhook');
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(txt).then(() => {
       setFeedback('ghUpdateSaveFeedback', true, loc(`已复制：${txt}`, `Copied: ${txt}`));
@@ -1160,9 +1160,9 @@ function _ssHighlight(text, terms) {
 }
 
 function onSettingsSearchInput() {
-  const inp = document.getElementById('settingsSearchInput');
-  const drop = document.getElementById('settingsSearchDrop');
-  const clr = document.getElementById('settingsSearchClear');
+  const inp = $('settingsSearchInput');
+  const drop = $('settingsSearchDrop');
+  const clr = $('settingsSearchClear');
   if (!inp || !drop) return;
   const raw = String(inp.value || '').trim();
   if (clr) clr.style.display = raw ? 'grid' : 'none';
@@ -1196,7 +1196,7 @@ function onSettingsSearchInput() {
 }
 
 function _renderSettingsSearchDrop(terms) {
-  const drop = document.getElementById('settingsSearchDrop');
+  const drop = $('settingsSearchDrop');
   if (!drop) return;
   drop.style.display = 'block';
   if (!_ssHits.length) {
@@ -1215,17 +1215,17 @@ function _renderSettingsSearchDrop(terms) {
 }
 
 function onSettingsSearchKeydown(ev) {
-  const drop = document.getElementById('settingsSearchDrop');
+  const drop = $('settingsSearchDrop');
   if (!drop || drop.style.display === 'none' || !_ssHits.length) return;
   if (ev.key === 'ArrowDown') {
     ev.preventDefault();
     _ssActiveIdx = (_ssActiveIdx + 1) % _ssHits.length;
-    const terms = String(document.getElementById('settingsSearchInput')?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = String($('settingsSearchInput')?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
     _renderSettingsSearchDrop(terms);
   } else if (ev.key === 'ArrowUp') {
     ev.preventDefault();
     _ssActiveIdx = (_ssActiveIdx - 1 + _ssHits.length) % _ssHits.length;
-    const terms = String(document.getElementById('settingsSearchInput')?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = String($('settingsSearchInput')?.value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
     _renderSettingsSearchDrop(terms);
   } else if (ev.key === 'Enter') {
     ev.preventDefault();
@@ -1242,12 +1242,12 @@ function jumpToSettingsSearchHit(idx) {
     let targetEl = hit.el;
     if (hit.kind === 'dev_param') {
       if (typeof selectDevParamGroup === 'function') selectDevParamGroup(hit.paramGroup || 'all');
-      const pSearch = document.getElementById('devParamSearch');
+      const pSearch = $('devParamSearch');
       if (pSearch) {
         pSearch.value = hit.paramKey || '';
         if (typeof renderDevParamRows === 'function') renderDevParamRows();
       }
-      targetEl = document.getElementById('devParamGrid');
+      targetEl = $('devParamGrid');
     }
     if (targetEl && typeof targetEl.scrollIntoView === 'function') {
       targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -1260,21 +1260,21 @@ function jumpToSettingsSearchHit(idx) {
 }
 
 function closeSettingsSearchDrop() {
-  const drop = document.getElementById('settingsSearchDrop');
+  const drop = $('settingsSearchDrop');
   if (drop) drop.style.display = 'none';
 }
 
 function clearSettingsSearch() {
-  const inp = document.getElementById('settingsSearchInput');
-  const clr = document.getElementById('settingsSearchClear');
+  const inp = $('settingsSearchInput');
+  const clr = $('settingsSearchClear');
   if (inp) { inp.value = ''; inp.focus(); }
   if (clr) clr.style.display = 'none';
   closeSettingsSearchDrop();
 }
 
 document.addEventListener('click', (ev) => {
-  const wrap = document.getElementById('settingsSearchWrap');
-  const drop = document.getElementById('settingsSearchDrop');
+  const wrap = $('settingsSearchWrap');
+  const drop = $('settingsSearchDrop');
   if (wrap && !wrap.contains(ev.target) && (!drop || !drop.contains(ev.target))) {
     closeSettingsSearchDrop();
   }
@@ -1297,7 +1297,7 @@ const _CS_DEFAULT_STEPS = [
 ];
 
 function _customStratSetFb(ok, msg) {
-  const el = document.getElementById('customStratFeedback');
+  const el = $('customStratFeedback');
   if (!el) return;
   el.textContent = String(msg || '');
   el.className = 'cfg-feedback' + (msg ? (ok ? ' ok' : ' err') : '');
@@ -1313,9 +1313,9 @@ function _getActiveStrategyId() {
 }
 
 function _syncCustomStrategyStaticLabels() {
-  const dropT = document.getElementById('customStratDropTitle');
-  const dropS = document.getElementById('customStratDropSub');
-  const clrBtn = document.getElementById('btnCustomStratClear');
+  const dropT = $('customStratDropTitle');
+  const dropS = $('customStratDropSub');
+  const clrBtn = $('btnCustomStratClear');
   if (dropT) dropT.textContent = loc('点击或直接拖拽 .py 策略文件到此处，立即启动 6 关 AST 安检', 'Drop a .py strategy file here or click to run 6-gate AST audit');
   if (dropS) dropS.textContent = loc('实时毛玻璃百分比进度窗 · 防未来函数 PitGate · 默认模拟盘隔离准入', 'Live frosted-glass progress modal · Anti-lookahead PitGate · Sandboxed Paper Entry');
   if (clrBtn) clrBtn.textContent = loc('清空代码', 'Clear');
@@ -1323,8 +1323,8 @@ function _syncCustomStrategyStaticLabels() {
 }
 
 function updateCustomStrategyEditorStats() {
-  const codeEl = document.getElementById('customStratCode');
-  const metaEl = document.getElementById('customStratEditorMeta');
+  const codeEl = $('customStratCode');
+  const metaEl = $('customStratEditorMeta');
   if (!codeEl || !metaEl) return;
   const txt = String(codeEl.value || '');
   const lines = txt ? txt.split(/\r?\n/).length : 0;
@@ -1342,7 +1342,7 @@ function updateCustomStrategyEditorStats() {
 }
 
 function clearCustomStrategyEditor() {
-  const codeEl = document.getElementById('customStratCode');
+  const codeEl = $('customStratCode');
   if (codeEl) {
     codeEl.value = '';
     codeEl.focus();
@@ -1363,8 +1363,8 @@ function _copyTextSilent(text, okMsg) {
 function renderCustomStrategiesList(payload) {
   _csLastPayload = payload || {};
   _syncCustomStrategyStaticLabels();
-  const box = document.getElementById('customStratListBox');
-  const sumBar = document.getElementById('customStratSummaryBar');
+  const box = $('customStratListBox');
+  const sumBar = $('customStratSummaryBar');
   if (!box) return;
   const loaded = Array.isArray(payload?.loaded) ? payload.loaded : [];
   const rejected = Array.isArray(payload?.rejected) ? payload.rejected : [];
@@ -1459,14 +1459,14 @@ async function loadCustomStrategiesUI() {
 }
 
 function toggleCustomStrategyEditor(forceOpen) {
-  const wrap = document.getElementById('customStratEditorWrap');
+  const wrap = $('customStratEditorWrap');
   if (!wrap) return;
   const next = typeof forceOpen === 'boolean' ? forceOpen : (wrap.style.display === 'none' || !wrap.style.display);
   wrap.style.display = next ? 'flex' : 'none';
   _syncCustomStrategyStaticLabels();
   if (next) {
     setTimeout(() => {
-      document.getElementById('customStratCode')?.focus();
+      $('customStratCode')?.focus();
     }, 60);
   }
 }
@@ -1496,8 +1496,8 @@ async function fillCustomStrategyTemplate() {
     const res = await fetch('/api/strategies/custom/template', { cache: 'no-store' });
     const data = await readJsonSafe(res);
     if (!res.ok || !data.code) throw new Error(data.error || ('HTTP ' + res.status));
-    const fnEl = document.getElementById('customStratFilename');
-    const codeEl = document.getElementById('customStratCode');
+    const fnEl = $('customStratFilename');
+    const codeEl = $('customStratCode');
     if (fnEl) fnEl.value = data.filename || 'custom_vol_momentum_demo.py';
     if (codeEl) codeEl.value = data.code;
     toggleCustomStrategyEditor(true);
@@ -1510,7 +1510,7 @@ async function fillCustomStrategyTemplate() {
 
 /* ---------- 6 关毛玻璃安检进度 & 结果弹窗 ---------- */
 function _renderAuditSteps(stepStates) {
-  const listEl = document.getElementById('csAuditStepsList');
+  const listEl = $('csAuditStepsList');
   if (!listEl) return;
   listEl.innerHTML = stepStates.map((st, idx) => {
     const status = st.status || 'pending';
@@ -1536,10 +1536,10 @@ function _renderAuditSteps(stepStates) {
 
 function _setAuditProgressUI(pct, mode, stateLabel, titleText) {
   const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-  const pctEl = document.getElementById('csAuditPct');
-  const stEl = document.getElementById('csAuditStateBadge');
-  const fillEl = document.getElementById('csAuditProgressFill');
-  const titleEl = document.getElementById('csAuditTitle');
+  const pctEl = $('csAuditPct');
+  const stEl = $('csAuditStateBadge');
+  const fillEl = $('csAuditProgressFill');
+  const titleEl = $('csAuditTitle');
   const clsMode = mode === 'pass' ? 'is-pass' : (mode === 'fail' ? 'is-fail' : '');
   if (pctEl) {
     pctEl.textContent = `${p}%`;
@@ -1562,11 +1562,11 @@ function openCustomStrategyAuditModal(filename) {
     _csAuditTimer = null;
   }
   _csAuditRunning = true;
-  const bd = document.getElementById('customStratAuditModalBackdrop');
-  const kicker = document.getElementById('csAuditKicker');
-  const fileEl = document.getElementById('csAuditFileLabel');
-  const resBox = document.getElementById('csAuditResultBox');
-  const foot = document.getElementById('csAuditFooter');
+  const bd = $('customStratAuditModalBackdrop');
+  const kicker = $('csAuditKicker');
+  const fileEl = $('csAuditFileLabel');
+  const resBox = $('csAuditResultBox');
+  const foot = $('csAuditFooter');
   if (kicker) kicker.textContent = loc('AST 安全沙箱 · 6 关实时安检流水线', 'AST SANDBOX · 6-GATE LIVE AUDIT PIPELINE');
   if (fileEl) fileEl.textContent = filename || 'custom_strategy.py';
   if (resBox) {
@@ -1609,7 +1609,7 @@ function closeCustomStrategyAuditModal() {
     clearInterval(_csAuditTimer);
     _csAuditTimer = null;
   }
-  document.getElementById('customStratAuditModalBackdrop')?.classList.remove('open');
+  $('customStratAuditModalBackdrop')?.classList.remove('open');
 }
 
 function _finishCustomStrategyAuditModal(ok, payload, fallbackErr) {
@@ -1640,8 +1640,8 @@ function _finishCustomStrategyAuditModal(ok, payload, fallbackErr) {
   const finalPct = ok ? 100 : Math.max(15, Math.round((passedCnt / totalCnt) * 100));
   const elapsedMs = report?.elapsed_ms ? `${report.elapsed_ms} ms` : '';
 
-  const resBox = document.getElementById('csAuditResultBox');
-  const foot = document.getElementById('csAuditFooter');
+  const resBox = $('csAuditResultBox');
+  const foot = $('csAuditFooter');
 
   if (ok) {
     const st = payload?.strategy || {};
@@ -1705,8 +1705,8 @@ function _finishCustomStrategyAuditModal(ok, payload, fallbackErr) {
 
 function reopenFailedStrategyInEditor() {
   closeCustomStrategyAuditModal();
-  const fnEl = document.getElementById('customStratFilename');
-  const codeEl = document.getElementById('customStratCode');
+  const fnEl = $('customStratFilename');
+  const codeEl = $('customStratCode');
   if (fnEl && _csAuditLastUpload.filename) fnEl.value = _csAuditLastUpload.filename;
   if (codeEl && _csAuditLastUpload.code) codeEl.value = _csAuditLastUpload.code;
   toggleCustomStrategyEditor(true);
@@ -1830,8 +1830,8 @@ function _ingestCustomStrategyFileObject(file, onDone) {
 }
 
 async function submitCustomStrategyCode() {
-  const filename = (document.getElementById('customStratFilename')?.value || 'my_custom_strategy.py').trim();
-  const code = document.getElementById('customStratCode')?.value || '';
+  const filename = ($('customStratFilename')?.value || 'my_custom_strategy.py').trim();
+  const code = $('customStratCode')?.value || '';
   if (!code.trim()) {
     _customStratSetFb(false, loc('请先粘贴或填入策略 Python 代码。', 'Please paste or fill Python strategy code first.'));
     return;
@@ -1842,7 +1842,7 @@ async function submitCustomStrategyCode() {
 
 /* ---------- 策略源码 & 6 关体检详情查看弹窗 ---------- */
 function closeCustomStrategyViewerModal() {
-  document.getElementById('customStratViewerModalBackdrop')?.classList.remove('open');
+  $('customStratViewerModalBackdrop')?.classList.remove('open');
 }
 
 function switchCustomStrategyViewerTab(tab) {
@@ -1854,7 +1854,7 @@ function switchCustomStrategyViewerTab(tab) {
 }
 
 function _renderCustomStrategyViewerBody() {
-  const bodyEl = document.getElementById('csViewerBody');
+  const bodyEl = $('csViewerBody');
   const d = _csViewerState.data;
   if (!bodyEl || !d) return;
   const report = d.audit_report || {};
@@ -1942,14 +1942,14 @@ function downloadCustomStrategyViewerCode() {
 
 async function openCustomStrategyViewer(identifier, initialTab) {
   if (!identifier) return;
-  const bd = document.getElementById('customStratViewerModalBackdrop');
-  const titleEl = document.getElementById('csViewerTitle');
-  const metaEl = document.getElementById('csViewerMetaLine');
-  const badgesEl = document.getElementById('csViewerBadges');
-  const bodyEl = document.getElementById('csViewerBody');
-  const footEl = document.getElementById('csViewerFooter');
-  const tabSrcBtn = document.getElementById('csViewerTabSourceBtn');
-  const tabAudBtn = document.getElementById('csViewerTabAuditBtn');
+  const bd = $('customStratViewerModalBackdrop');
+  const titleEl = $('csViewerTitle');
+  const metaEl = $('csViewerMetaLine');
+  const badgesEl = $('csViewerBadges');
+  const bodyEl = $('csViewerBody');
+  const footEl = $('csViewerFooter');
+  const tabSrcBtn = $('csViewerTabSourceBtn');
+  const tabAudBtn = $('csViewerTabAuditBtn');
   if (tabSrcBtn) tabSrcBtn.textContent = loc('源码预览', 'Source Code');
   if (tabAudBtn) tabAudBtn.textContent = loc('6 关 AST 体检与风控参数', '6-Gate AST Audit & Risk');
   if (titleEl) titleEl.textContent = loc('正在加载策略源码与体检报告…', 'Loading strategy source & audit...');
@@ -2011,13 +2011,13 @@ async function editCustomStrategyInWorkbench(identifier) {
     const res = await fetch('/api/strategies/custom/source?id=' + encodeURIComponent(identifier), { cache: 'no-store' });
     const data = await readJsonSafe(res);
     if (!res.ok || !data?.ok) throw new Error(data?.error || ('HTTP ' + res.status));
-    const fnEl = document.getElementById('customStratFilename');
-    const codeEl = document.getElementById('customStratCode');
+    const fnEl = $('customStratFilename');
+    const codeEl = $('customStratCode');
     if (fnEl) fnEl.value = data.file || 'my_custom_strategy.py';
     if (codeEl) codeEl.value = data.code || '';
     toggleCustomStrategyEditor(true);
     updateCustomStrategyEditorStats();
-    document.getElementById('customStratEditorWrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    $('customStratEditorWrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     _customStratSetFb(true, loc(`已将「${data.file}」载入编辑器，修改后点击「AST 安检并导入」即可覆盖并重新安检。`, `Loaded "${data.file}" into editor. Click "AST Audit & Import" to re-audit & overwrite.`));
   } catch (err) {
     _customStratSetFb(false, loc('载入策略代码失败：', 'Failed to load strategy code: ') + err);
@@ -2065,7 +2065,7 @@ async function deleteCustomStrategyUI(strategyId) {
 // 初始化拖拽上传与编辑器 Tab 缩进体验
 (function _bindCustomStrategyWorkbenchEvents() {
   const bind = () => {
-    const dz = document.getElementById('customStratDropzone');
+    const dz = $('customStratDropzone');
     if (dz && !dz.dataset.pqBound) {
       dz.dataset.pqBound = '1';
       dz.addEventListener('dragenter', (e) => {
@@ -2108,11 +2108,11 @@ async function deleteCustomStrategyUI(strategyId) {
       dz.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          document.getElementById('customStratFileInput')?.click();
+          $('customStratFileInput')?.click();
         }
       });
     }
-    const ta = document.getElementById('customStratCode');
+    const ta = $('customStratCode');
     if (ta && !ta.dataset.pqBound) {
       ta.dataset.pqBound = '1';
       ta.addEventListener('keydown', (e) => {
@@ -2134,7 +2134,7 @@ async function deleteCustomStrategyUI(strategyId) {
 
 /* ==================== 设置中心：研究台自动进化与影跑同步（双向实时联动） ==================== */
 function _setAutoEvoFb(ok, msg) {
-  const el = document.getElementById('setAutoEvoFeedback');
+  const el = $('setAutoEvoFeedback');
   if (!el) return;
   el.textContent = String(msg || '');
   el.className = 'cfg-feedback' + (msg ? (ok ? ' ok' : ' err') : '');
@@ -2143,7 +2143,7 @@ function _setAutoEvoFb(ok, msg) {
 
 function _localizeResearchAutoEvoCard() {
   const setTxt = (id, cn, en) => {
-    const el = document.getElementById(id);
+    const el = $(id);
     if (el) el.textContent = loc(cn, en);
   };
   setTxt('setAutoEvoGroupTitle', '研究台自动进化与影跑同步', 'Research OS Auto-Evolution & Shadow Paper Sync');
@@ -2175,15 +2175,15 @@ function _renderResearchAutoEvoSettingsCard(st) {
   const edfs = (st && st.edfs) || {};
   const asym = (st && st.asymmetric_evolution) || {};
 
-  const chkAuto = document.getElementById('cfgResearchAutoEnabled');
-  const chkInc = document.getElementById('cfgResearchAutoIncubation');
-  const chkSh = document.getElementById('cfgResearchAutoShadow');
+  const chkAuto = $('cfgResearchAutoEnabled');
+  const chkInc = $('cfgResearchAutoIncubation');
+  const chkSh = $('cfgResearchAutoShadow');
   if (chkAuto) chkAuto.checked = Boolean(cfg.auto_enabled);
   if (chkInc) chkInc.checked = Boolean(cfg.allow_factor_incubation);
   if (chkSh) chkSh.checked = Boolean(cfg.auto_shadow_sync);
 
-  const badge = document.getElementById('setAutoEvoStatusBadge');
-  const meta = document.getElementById('setAutoEvoHeadMeta');
+  const badge = $('setAutoEvoStatusBadge');
+  const meta = $('setAutoEvoHeadMeta');
   const autoOn = Boolean(cfg.auto_enabled);
   const edfsState = String(edfs.state || 'SLEEPING').toUpperCase();
   const gen = Number(asym.generation || 0);

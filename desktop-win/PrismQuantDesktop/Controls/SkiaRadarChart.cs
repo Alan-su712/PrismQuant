@@ -1,3 +1,4 @@
+using PrismQuantDesktop.Services;
 using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
@@ -21,20 +22,10 @@ public sealed class SkiaRadarChart : Control
     private static SKTypeface UiSemiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
     private static event Action? GlobalFontChanged;
 
-    public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath)
+    internal static void SetGlobalFont(SKTypeface? reg, SKTypeface? bold)
     {
-        try
-        {
-            SKTypeface? reg = (!string.IsNullOrEmpty(regularTtfPath) && System.IO.File.Exists(regularTtfPath))
-                ? SKTypeface.FromFile(regularTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            SKTypeface? bold = (!string.IsNullOrEmpty(boldTtfPath) && System.IO.File.Exists(boldTtfPath))
-                ? SKTypeface.FromFile(boldTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            if (reg != null) UiRegular = reg;
-            if (bold != null) UiSemiBold = bold;
-        }
-        catch { }
+        if (reg != null) UiRegular = reg;
+        if (bold != null) UiSemiBold = bold;
         GlobalFontChanged?.Invoke();
     }
 
@@ -98,7 +89,7 @@ public sealed class SkiaRadarChart : Control
 
             if (axes.Count < 3)
             {
-                c.DrawText("等待罗盘评估数据…", w * 0.5f, h * 0.5f + 4f, lblP);
+                c.DrawText(LocaleService.Tr("等待罗盘评估数据…"), w * 0.5f, h * 0.5f + 4f, lblP);
                 return;
             }
 
@@ -147,7 +138,7 @@ public sealed class SkiaRadarChart : Control
                 var lp = Pt(i, 1.24f);
                 lblP.TextAlign = lp.X < cx - 8f ? SKTextAlign.Right : (lp.X > cx + 8f ? SKTextAlign.Left : SKTextAlign.Center);
                 float ty = lp.Y + 3.5f;
-                c.DrawText(axes[i].Label, lp.X, ty, lblP);
+                c.DrawText(LocaleService.Tr(axes[i].Label), lp.X, ty, lblP);
             }
 
             // 数据多边形（柔光填色 + 轮廓线 + 顶点圆点）

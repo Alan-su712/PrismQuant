@@ -19,7 +19,8 @@ import os
 import threading
 import time
 from collections import OrderedDict, deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ from typing import Any, Callable
 
 from quant_system.dashboard.status_builder import _read_json as safe_read_json
 from quant_system.engine.journal import sanitize_text
+from quant_system.io_utils import FileLock
 from quant_system.paths import (
     PREDICTION_ARB_SCAN_PATH,
     PREDICTION_CALIBRATION_REPORT_PATH,
@@ -37,7 +39,7 @@ from quant_system.paths import (
     PREDICTION_TAIL_CARRY_SCAN_PATH,
     RUNTIME,
 )
-from quant_system.runtime_config import load_runtime_config
+from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH, RuntimeConfigConflict, load_runtime_config, parse_strict_json, read_strict_settings_json
 
 logger = logging.getLogger(__name__)
 
@@ -64,9 +66,12 @@ class _AutopilotJob:
     last_summary: str = ""
     last_error: str = ""
     last_payload: dict[str, Any] | None = None
+    command_guard: _ControlGuard | None = None
+    cancelled: bool = False
 
 
 _VALID_DOMAINS: tuple[str, ...] = ("tradfi", "crypto", "prediction")
+_ControlGuard = Callable[[str, bool], str | None]
 _MAX_AUTOPILOT_WORKERS = 3
 _MAX_LLM_CACHE_ENTRIES = 128
 _DEFAULT_HEAVY_JOB_MAX_RSS_MB = 1024.0
@@ -155,12 +160,11 @@ def _load_bounded_l2_frames(
     max_frames_per_market: int = _CAUSAL_BT_MAX_FRAMES_PER_MARKET,
     max_read_sec: float = _CAUSAL_BT_MAX_READ_SEC,
 ) -> tuple[dict[str, list[dict[str, Any]]], str, tuple[str, int, int] | None, int]:
-    """流式有界读取最新 1 个 l2_ticks_*.jsonl.gz 文件，仅提取因果撮合必需标量字段，严防全量解压炸爆内存。"""
+    """流式读取最新一份超短快照，仅保留回放必需的标量和有界档位。"""
+    from quant_system.prediction.l2_tick_recorder import ReplaySeries, append_replay_line
     if not snap_dir.is_dir():
         return {}, "", None, 0
     files = sorted(snap_dir.glob("l2_ticks_*.jsonl.gz"), key=lambda p: p.name, reverse=True)
-    if not files:
-        files = sorted(snap_dir.glob("*.jsonl.gz"), key=lambda p: p.name, reverse=True)
     if not files:
         return {}, "", None, 0
 
@@ -171,50 +175,21 @@ def _load_bounded_l2_frames(
     except OSError:
         return {}, latest_fp.name, None, 0
 
-    mkt_series: dict[str, list[dict[str, Any]]] = {}
+    mkt_series = ReplaySeries()
+    if len(files) > 1:
+        mkt_series.limits.add("latest_file_only")
     raw_frames = 0
     t0 = time.monotonic()
     with gzip.open(latest_fp, "rt", encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            if raw_frames >= max_raw_frames or (time.monotonic() - t0) >= max_read_sec:
+            if raw_frames >= max_raw_frames:
+                mkt_series.limits.add("raw_frames")
                 break
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(rec, dict):
-                continue
+            if (time.monotonic() - t0) >= max_read_sec:
+                mkt_series.limits.add("read_time")
+                break
             raw_frames += 1
-            ts_u = str(rec.get("ts_utc") or "")
-            for m in rec.get("markets") or []:
-                if not isinstance(m, dict):
-                    continue
-                mid = str(m.get("market_id") or "")
-                if not mid:
-                    continue
-                bucket = mkt_series.get(mid)
-                if bucket is None:
-                    if len(mkt_series) >= max_markets:
-                        continue
-                    bucket = []
-                    mkt_series[mid] = bucket
-                elif len(bucket) >= max_frames_per_market:
-                    continue
-                bucket.append({
-                    "_ts_utc": ts_u,
-                    "underlying_symbol": m.get("underlying_symbol"),
-                    "clob_best_bid_yes": m.get("clob_best_bid_yes"),
-                    "clob_best_ask_yes": m.get("clob_best_ask_yes"),
-                    "spot_price": m.get("spot_price"),
-                    "seconds_to_expiry": m.get("seconds_to_expiry"),
-                    "short_interval_sec": m.get("short_interval_sec"),
-                    "calibrated_prob_yes": m.get("calibrated_prob_yes"),
-                    "market_prob_yes": m.get("market_prob_yes"),
-                    "sigma_1m_pct": m.get("sigma_1m_pct"),
-                })
+            append_replay_line(mkt_series, line, max_markets=max_markets, max_frames=max_frames_per_market)
     return mkt_series, latest_fp.name, sig, raw_frames
 
 
@@ -277,11 +252,49 @@ def _to_us_eastern(dt_utc: datetime) -> datetime:
 
 
 def _is_us_equity_opra_window(dt_et: datetime) -> bool:
-    """美股交易日常规时段：周一至周五 美东 09:45–16:20（闭区间）。"""
-    if dt_et.weekday() >= 5:
-        return False
-    mins = dt_et.hour * 60 + dt_et.minute
-    return (9 * 60 + 45) <= mins <= (16 * 60 + 20)
+    """按美东交易日历，开盘十五分钟后至股票收盘前。"""
+    from quant_system.calendar import session_bounds
+
+    bounds = session_bounds(dt_et.date())
+    return bool(bounds and bounds[0] + timedelta(minutes=15) <= dt_et < bounds[1])
+
+
+def _opra_delay(now: datetime, interval: float) -> float:
+    """保留原小时轮询，临近收盘时对齐研究窗口，给残缺批次留下补采机会。"""
+    from quant_system.calendar import session_bounds, to_et
+    from quant_system.options.opra import CLOSE_WINDOW
+
+    et = to_et(now)
+    bounds = session_bounds(et.date())
+    if not bounds or et >= bounds[1]:
+        return interval
+    until_window = (bounds[1] - CLOSE_WINDOW - et).total_seconds()
+    if until_window > 0:
+        return min(interval, until_window)
+    # 一般三分钟复查，最后预留半分钟补采。已进入最后半分钟不再密集重试。
+    until_last = (bounds[1] - et).total_seconds() - 30.0
+    if 0 < until_last < 180.0:
+        return min(interval, max(5.0, until_last))
+    return min(interval, 180.0)
+
+
+def _check_ledger_write(scheduler) -> None:
+    from quant_system.engine.runner import is_kill_switch_active
+
+    if getattr(scheduler, "_manual_ctx", None) is not None:
+        scheduler._check_running_command()
+    if is_kill_switch_active(scheduler.kill_switch_path):
+        raise RuntimeConfigConflict("KILL_SWITCH_ACTIVE")
+
+
+@contextmanager
+def _prediction_write_guard(scheduler, cfg):
+    from quant_system.prediction.auto_runner import prediction_paper_write_guard
+
+    # 等配置和账本锁时不占用调度锁。取得锁和原子替换前均复核暂停及急停。
+    with prediction_paper_write_guard(cfg, scheduler.runtime_config_path, scheduler.kill_switch_path):
+        _check_ledger_write(scheduler)
+        yield lambda: _check_ledger_write(scheduler)
 
 
 class AutopilotOrchestrator:
@@ -332,6 +345,7 @@ class AutopilotOrchestrator:
             Path(market_narrative_arena_path) if market_narrative_arena_path else None
         )
         self.edfs_scheduler: Any | None = edfs_scheduler
+        self._edfs_init_lock = threading.Lock()
 
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
@@ -340,6 +354,8 @@ class AutopilotOrchestrator:
         self._jobs: dict[str, _AutopilotJob] = {}
         self._started_utc: str = ""
         self._global_paused: bool = False
+        self._prefs_version: bytes | None = None
+        self._paused_ids: set[str] = set()
         self._domain_paused: dict[str, bool] = {d: False for d in _VALID_DOMAINS}
         self._mind_auto_llm: bool = False
         self._mind_debate_use_llm: bool = False
@@ -377,45 +393,72 @@ class AutopilotOrchestrator:
         self._load_prefs()
 
     def _load_prefs(self) -> None:
-        if not self.prefs_path.is_file():
-            return
         try:
-            raw = json.loads(self.prefs_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            self._prefs_version = self.prefs_path.read_bytes()
+            raw = read_strict_settings_json(self.prefs_path)
+            flags = ("global_paused", "mind_auto_llm", "mind_debate_use_llm")
+            if not isinstance(raw, dict) or any(type(raw.get(key, False)) is not bool for key in flags):
+                raise ValueError
+            domains = raw.get("domain_paused", {})
+            paused = raw.get("paused_jobs", [])
+            if (not isinstance(domains, dict) or any(type(v) is not bool for v in domains.values())
+                    or not isinstance(paused, list) or any(not isinstance(v, str) for v in paused)
+                    or not self._prefs_unchanged()):
+                raise ValueError
+        except FileNotFoundError:
+            self._global_paused = self._prefs_version is not None
             return
-        if not isinstance(raw, dict):
+        except (OSError, ValueError):
+            self._global_paused = True
             return
         with self._lock:
-            self._mind_auto_llm = bool(raw.get("mind_auto_llm", False))
-            self._mind_debate_use_llm = bool(raw.get("mind_debate_use_llm", False))
-            self._global_paused = bool(raw.get("global_paused", False))
+            self._mind_auto_llm = raw.get("mind_auto_llm", False)
+            self._mind_debate_use_llm = raw.get("mind_debate_use_llm", False)
+            self._global_paused = raw.get("global_paused", False)
             raw_dp = raw.get("domain_paused")
             if isinstance(raw_dp, dict):
                 for d in _VALID_DOMAINS:
                     if d in raw_dp:
                         self._domain_paused[d] = bool(raw_dp[d])
-            paused_ids = set(str(x) for x in (raw.get("paused_jobs") or []))
+            self._paused_ids = set(paused)
             for jid, job in self._jobs.items():
-                if jid in paused_ids:
+                if jid in self._paused_ids:
                     job.enabled = False
 
-    def _save_prefs(self) -> None:
-        with self._lock:
-            doc = {
-                "mind_auto_llm": self._mind_auto_llm,
-                "mind_debate_use_llm": self._mind_debate_use_llm,
-                "global_paused": self._global_paused,
-                "domain_paused": dict(self._domain_paused),
-                "paused_jobs": [jid for jid, job in self._jobs.items() if not job.enabled],
-                "updated_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            }
+    def _prefs_unchanged(self) -> bool:
         try:
-            self.prefs_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.prefs_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.prefs_path)
+            return self.prefs_path.read_bytes() == self._prefs_version
+        except FileNotFoundError:
+            return self._prefs_version is None
         except OSError:
-            pass
+            return False
+
+    def _save_prefs(self) -> bool:
+        """调用方持调度锁。仅在本机偏好文件仍属已读版本时保存。"""
+        try:
+            with FileLock(self.prefs_path.with_suffix(".lock")):
+                if not self._prefs_unchanged():
+                    raise RuntimeConfigConflict()
+                paused = (self._paused_ids - self._jobs.keys()) | {jid for jid, job in self._jobs.items() if not job.enabled}
+                doc = {
+                    "mind_auto_llm": self._mind_auto_llm,
+                    "mind_debate_use_llm": self._mind_debate_use_llm,
+                    "global_paused": self._global_paused,
+                    "domain_paused": dict(self._domain_paused),
+                    "paused_jobs": sorted(paused),
+                    "updated_utc": datetime.now(timezone.utc).isoformat(),
+                }
+                tmp = self.prefs_path.with_suffix(".tmp")
+                encoded = json.dumps(doc, ensure_ascii=False, indent=2)
+                tmp.write_text(encoded, encoding="utf-8", newline="\n")
+                os.replace(tmp, self.prefs_path)
+                self._prefs_version = encoded.encode("utf-8")
+                self._paused_ids = paused
+                return True
+        except (OSError, RuntimeConfigConflict):
+            self._global_paused = True
+            self._cancel_pending_locked()
+            return False
 
     def register_job(
         self,
@@ -435,6 +478,7 @@ class AutopilotOrchestrator:
         with self._lock:
             self._jobs[job_id] = _AutopilotJob(
                 job_id=job_id,
+                enabled=job_id not in self._paused_ids,
                 label_cn=label_cn,
                 label_en=label_en,
                 interval_sec=max(5.0, float(interval_sec)),
@@ -452,6 +496,7 @@ class AutopilotOrchestrator:
         from quant_system.runtime_config import is_crypto_venue
 
         rt_cfg = load_runtime_config(self.runtime_config_path)
+        self._check_running_command(rt_cfg.venue)
         venue = str(rt_cfg.venue or "binance").strip().lower()
         is_crypto = is_crypto_venue(venue)
         return is_crypto, (venue if is_crypto else "binance"), rt_cfg
@@ -476,6 +521,23 @@ class AutopilotOrchestrator:
         return (first_existing or "binance"), rt_cfg
 
     def _register_default_jobs(self) -> None:
+        from quant_system.options.opra import close_window
+        from quant_system.trading_terminal.chart_history import refresh_history
+
+        root = Path(self.paper_ledger_path).resolve().parent if self.paper_ledger_path else RUNTIME
+        if root.name.lower() in {"paper", "live"}:
+            root = root.parent
+        history = root / "trading_terminal" / "robinhood_24_5"
+        self.register_job(
+            job_id="tradfi_chart_history",
+            label_cn="美股夜盘图表归档",
+            label_en="US overnight chart archive",
+            interval_sec=3600.0,
+            initial_delay_sec=32.5,
+            fn=lambda: refresh_history(history, self._check_running_command),
+            group="tradfi",
+        )
+
         # 1) 预测市场组合套利雷达（每 90s 全腿 CLOB L2 校验 + 命中短期真套利自动模拟成套建仓）
         self.register_job(
             job_id="pred_arb_radar",
@@ -612,7 +674,7 @@ class AutopilotOrchestrator:
             label_cn="嘉信 OPRA 期权曲面每日同步",
             label_en="Schwab OPRA Vol & GEX Daily Sync",
             interval_sec=3600.0,
-            initial_delay_sec=25.0,
+            initial_delay_sec=0.0 if close_window(self._current_utc_now()) else 25.0,
             fn=self._job_tradfi_opra_options_sync,
             group="tradfi_core",
             domain="tradfi",
@@ -1076,7 +1138,8 @@ class AutopilotOrchestrator:
         st = bridge.get_status()
         if not self._is_manual_trigger() and not bool(st.get("active")):
             return {"skipped": True, "summary": "模拟盘前向影跑未激活（可在研究台一键部署冠军配方）"}
-        res = bridge.step_forward_paper()
+        _check_ledger_write(self)
+        res = bridge.step_forward_paper(commit_guard=lambda: _check_ledger_write(self))
         if not res.get("ok"):
             return {"ok": False, "summary": str(res.get("error") or "影跑推进跳过")}
         gap = res.get("reality_gap") or {}
@@ -1106,22 +1169,40 @@ class AutopilotOrchestrator:
             base_dir=base_dir,
             runtime_config_path=self.runtime_config_path,
             secrets_path=self.secrets_path,
+            kill_switch_path=self.kill_switch_path,
         )
-        is_crypto, _, _ = self._is_crypto_domain()
-        mkt = "crypto" if is_crypto else "tradfi"
-        if not self._is_manual_trigger() and not bool(disp.get_status().get("config", {}).get("auto_enabled", False)):
+        status = disp.get_status()
+        revision = status.get("config_revision")
+        if not isinstance(revision, str) or not revision:
+            return {"ok": False, "summary": "科研调度配置无法确认，已取消本轮"}
+        timed = not self._is_manual_trigger()
+        if timed and status["config"]["auto_enabled"] is not True:
             return {"skipped": True, "summary": "AI 中央科研调度台未开启自动巡航（可在研究台一键开启）"}
-        rep = disp.run_cycle_sync(market=mkt, trigger="autopilot_center")
+        _check_ledger_write(self)
+        rep = disp.run_cycle_sync(trigger="autopilot_center", honor_timer=timed, expected_revision=revision,
+                                  commit_guard=lambda: _check_ledger_write(self))
+        if rep.get("not_due"):
+            return {"skipped": True, "summary": "未到下一次科研检查时间"}
+        mkt = str(rep.get("market") or status["config"]["market_mode"])
         if not rep.get("ok"):
             return {"ok": False, "summary": str(rep.get("error") or "AI 中央科研调度执行跳过")}
         cta = rep.get("cta_optimization") or {}
         audit = rep.get("ai_audit") or {}
+        if rep.get("idle"):
+            reason = "验证凭证变化，等待复核" if rep.get("requires_revalidation") else "输入未变，未重复评估"
+            if rep.get("stale"):
+                reason = "最新收盘行情尚未收齐，未试验"
+            return {"ok": True, "run_id": rep.get("run_id"), "summary": f"[{mkt.upper()}] {reason}"}
+        ret, sharpe = cta.get("oos_return_pct"), cta.get("oos_sharpe")
+        if (cta.get("has_valid_candidate") is False or not cta.get("selected_recipe")
+                or not all(type(x) in (int, float) and math.isfinite(x) for x in (ret, sharpe))):
+            return {"ok": True, "run_id": rep.get("run_id"), "summary": f"[{mkt.upper()}] 本轮无可评估的候选配方"}
         return {
             "ok": True,
             "run_id": rep.get("run_id"),
             "summary": (
                 f"[{mkt.upper()}] {audit.get('grade', 'CAUTION')} · {cta.get('selected_recipe', {}).get('label_cn', '')} · "
-                f"20% OOS {cta.get('oos_return_pct', 0):+.2f}% (Sharpe {cta.get('oos_sharpe', 0):.2f})"
+                f"20% OOS {ret:+.2f}% (Sharpe {sharpe:.2f})"
             ),
         }
 
@@ -1161,15 +1242,18 @@ class AutopilotOrchestrator:
         }
 
     def _job_pred_deribit_surface(self) -> dict[str, Any]:
-        from quant_system.engine.runner import is_kill_switch_active
         from quant_system.prediction import l2_tick_recorder as _l2_rec_mod
+        from quant_system.prediction.auto_runner import prediction_paper_allowed
         from quant_system.prediction.deribit_options_pricer import (
             execute_deribit_surface_paper_entries,
             scan_deribit_crypto_strike_opportunities,
         )
         from quant_system.prediction.prediction_ledger import PredictionPaperLedger
 
-        rt_cfg = load_runtime_config(self.runtime_config_path)
+        try:
+            rt_cfg = load_runtime_config(self.runtime_config_path, strict_prediction=True)
+        except (OSError, ValueError, TypeError, OverflowError):
+            return {"ok": False, "skipped": True, "summary": "配置不可用，跳过预测模拟交易"}
         scan_res = scan_deribit_crypto_strike_opportunities(
             bankroll_usd=rt_cfg.prediction_paper_capital_usd,
             min_edge_pct=max(3.5, min(float(rt_cfg.prediction_auto_min_edge_pct), 6.0)),
@@ -1206,8 +1290,7 @@ class AutopilotOrchestrator:
 
         placed: list[dict[str, Any]] = []
         alpha_mode = str(getattr(rt_cfg, "prediction_alpha_mode", "route_a_multi_alpha") or "route_a_multi_alpha").lower()
-        kill_active = is_kill_switch_active(self.kill_switch_path) if self.kill_switch_path else is_kill_switch_active()
-        if alpha_mode == "route_a_multi_alpha" and bool(rt_cfg.prediction_auto_enabled) and (not kill_active):
+        if alpha_mode == "route_a_multi_alpha" and prediction_paper_allowed(rt_cfg, self.kill_switch_path):
             ledger = PredictionPaperLedger(
                 ledger_path=self.pred_ledger_path,
                 initial_capital=rt_cfg.prediction_paper_capital_usd,
@@ -1223,18 +1306,27 @@ class AutopilotOrchestrator:
             daily_halted = bool((today_realized + float(ledger.state.get("unrealized_pnl_usd") or 0.0)) <= -max_loss_usd)
             if not daily_halted:
                 from quant_system.prediction.auto_runner import load_prediction_auto_status
+                from quant_system.prediction.calibration_engine import compute_online_brier_guard
 
                 auto_st = load_prediction_auto_status(cfg=rt_cfg)
-                brier_mult = float(auto_st.get("brier_kelly_mult") or 1.0)
-                stake_cap = min(float(rt_cfg.prediction_max_stake_usd), max(10.0, round(init_cap * 0.04, 2)))
-                placed = execute_deribit_surface_paper_entries(
-                    scan_res,
-                    ledger,
-                    max_deribit_open=max(2, min(4, int(rt_cfg.prediction_auto_max_open))),
-                    max_single_stake_usd=stake_cap,
-                    require_clob_l2=bool(rt_cfg.prediction_require_clob_l2),
-                    brier_kelly_mult=brier_mult,
-                )
+                guard = compute_online_brier_guard(ledger.state, strategy_pillar="DERIBIT_SURFACE")
+                scales = (auto_st.get("brier_kelly_mult"), guard.get("kelly_scale_mult"))
+                if (not guard.get("circuit_breaker_tripped") and guard.get("status") != "CIRCUIT_BREAKER_HALT"
+                        and auto_st.get("brier_guard_status") != "CIRCUIT_BREAKER_HALT"
+                        and all(type(s) in (int, float) and 0 < s <= 1 for s in scales)):
+                    try:
+                        with _prediction_write_guard(self, rt_cfg) as check:
+                            placed = execute_deribit_surface_paper_entries(
+                                scan_res,
+                                ledger,
+                                commit_guard=check,
+                                max_deribit_open=max(2, min(4, int(rt_cfg.prediction_auto_max_open))),
+                                max_single_stake_usd=float(rt_cfg.prediction_max_stake_usd),
+                                require_clob_l2=bool(rt_cfg.prediction_require_clob_l2),
+                                brier_kelly_mult=min(scales),
+                            )
+                    except RuntimeConfigConflict:
+                        return {"ok": False, "skipped": True, "summary": "模拟授权已变更，取消预测建仓", "payload": {**scan_res, "auto_placed": []}}
 
         surfs = scan_res.get("surfaces") or {}
         vrp_btc = (surfs.get("BTC") or {}).get("vrp_ratio")
@@ -1251,24 +1343,36 @@ class AutopilotOrchestrator:
         }
 
     def _job_pred_slow_lp_maker(self) -> dict[str, Any]:
+        from quant_system.prediction.auto_runner import prediction_paper_allowed
         from quant_system.prediction.slow_lp_maker import step_slow_lp_paper_engine
 
-        rt_cfg = load_runtime_config(self.runtime_config_path)
+        try:
+            rt_cfg = load_runtime_config(self.runtime_config_path, strict_prediction=True)
+        except (OSError, ValueError, TypeError, OverflowError):
+            return {"ok": False, "skipped": True, "summary": "配置不可用，跳过预测模拟做市"}
+        if not prediction_paper_allowed(rt_cfg, self.kill_switch_path):
+            return {"ok": True, "skipped": True, "summary": "未授权预测模拟做市"}
         cap = max(100.0, float(rt_cfg.prediction_paper_capital_usd or 1000.0))
         quote_notional = max(15.0, min(50.0, round(cap * 0.025, 2)))
-        res = step_slow_lp_paper_engine(
-            max_markets=6,
-            quote_notional_usd=quote_notional,
-            max_inventory_usd=round(quote_notional * 3.0, 2),
-            state_path=self.pred_slow_lp_path,
-            persist=True,
-        )
+        try:
+            res = step_slow_lp_paper_engine(
+                max_markets=6,
+                quote_notional_usd=quote_notional,
+                max_inventory_usd=round(quote_notional * 3.0, 2),
+                state_path=self.pred_slow_lp_path,
+                persist=True,
+                write_guard=lambda: _prediction_write_guard(self, rt_cfg),
+            )
+        except RuntimeConfigConflict:
+            return {"ok": False, "skipped": True, "summary": "模拟授权已变更，取消模拟做市写入"}
+        if res.get("ok") is not True:
+            return {"ok": False, "summary": "慢盘模拟做市未完成", "payload": res}
         return {
             "ok": True,
             "summary": (
                 f"慢盘 LP 活跃 {res.get('active_markets_count', 0)} 场 (双边 {res.get('two_sided_count', 0)}) · "
-                f"累计成交 {res.get('total_fills', 0)} · 点差 ${float(res.get('pure_spread_pnl_usd') or 0):+.2f} · "
-                f"LP奖励 ${float(res.get('lp_rewards_accrued_usd') or 0):+.4f}"
+                f"模拟成交 {res.get('total_fills', 0)} · 模拟盯市 ${float(res.get('pure_spread_pnl_usd') or 0):+.2f} · "
+                f"奖励估算 ${float(res.get('lp_rewards_accrued_usd') or 0):+.4f}"
             ),
             "payload": res,
         }
@@ -1357,6 +1461,7 @@ class AutopilotOrchestrator:
         from quant_system.venues.perps.registry import get_exchange_profile
 
         pool_mode = str(rt_cfg.crypto_scan_pool or "crypto_major").strip().lower()
+        self._check_running_command()
         scan_res = scan_crypto_omni_matrix(
             venue=vid,
             pool_mode=pool_mode,
@@ -1380,6 +1485,7 @@ class AutopilotOrchestrator:
             if sec_pools:
                 sec_pool = sec_pools[self._crypto_sec_pool_idx % len(sec_pools)]
                 self._crypto_sec_pool_idx += 1
+                self._check_running_command()
                 scan_crypto_omni_matrix(
                     venue=vid,
                     pool_mode=sec_pool,
@@ -1389,6 +1495,8 @@ class AutopilotOrchestrator:
                     secrets_path=self.secrets_path,
                 )
                 refreshed_pools.append(sec_pool)
+        except RuntimeConfigConflict:
+            raise
         except Exception:  # noqa: BLE001
             pass
 
@@ -1433,15 +1541,25 @@ class AutopilotOrchestrator:
 
     def _resolve_edfs_scheduler(self) -> Any | None:
         """安全获取 EDFS 调度器实例（优先复用外部注入实例，缺失时 lazy 初始化默认实例）。"""
-        if self.edfs_scheduler is not None:
-            return self.edfs_scheduler
-        try:
-            from quant_system.research_os.edfs import create_default_edfs_scheduler
+        with self._edfs_init_lock:
+            if self.edfs_scheduler is None:
+                try:
+                    from quant_system.research_os.edfs import create_default_edfs_scheduler
 
-            self.edfs_scheduler = create_default_edfs_scheduler()
+                    self.edfs_scheduler = create_default_edfs_scheduler()
+                except Exception:
+                    return None
             return self.edfs_scheduler
-        except Exception:  # noqa: BLE001
-            return None
+
+    def _process_edfs_event(self, scheduler: Any, event_id: str) -> str:
+        """只在现有事件入队后处理一步。没有核准假设时不产生试验。"""
+        if not callable(getattr(scheduler, "tick", None)):
+            return ""
+        _check_ledger_write(self)
+        outcome = scheduler.tick()
+        if not event_id or (outcome.get("event") or {}).get("event_id") != event_id:
+            return ""
+        return str(outcome.get("action") or "")
 
     def _job_crypto_paper_drift_audit(self) -> dict[str, Any]:
         vid, _ = self._resolve_crypto_autopilot_venue()
@@ -1449,6 +1567,9 @@ class AutopilotOrchestrator:
 
         edfs_sched = self._resolve_edfs_scheduler()
         report = audit_alpha_x_paper_drift(venue=vid, persist=True, edfs_scheduler=edfs_sched)
+        if report.get("edfs_enqueued") is True:
+            event_id = (report.get("edfs_event") or {}).get("event_id")
+            report["edfs_action"] = self._process_edfs_event(edfs_sched, event_id)
         drifted = bool(report.get("drift_detected"))
         n_tr = int(report.get("total_closed_trades") or 0)
         reasons = report.get("drift_reasons") or []
@@ -1694,7 +1815,8 @@ class AutopilotOrchestrator:
             step_kwargs: dict[str, Any] = {"market_snapshots": snaps, "persist": True}
             if carry_state_path is not None:
                 step_kwargs["state_path"] = carry_state_path
-            res = step_carry_shadow_ledger(**step_kwargs)
+            _check_ledger_write(self)
+            res = step_carry_shadow_ledger(**step_kwargs, commit_guard=lambda: _check_ledger_write(self))
             st = res.get("state") or {} if isinstance(res, dict) else {}
             payload = {**res, "market_snapshots": snaps} if isinstance(res, dict) else {"market_snapshots": snaps}
         else:
@@ -1749,9 +1871,13 @@ class AutopilotOrchestrator:
 
                     cache_p = self._resolve_cross_venue_scan_cache_path()
                     cache_p.parent.mkdir(parents=True, exist_ok=True)
-                    atomic_write_json(cache_p, cross_venue_scan)
+                    atomic_write_json(cache_p, cross_venue_scan, before_replace=lambda: _check_ledger_write(self))
+                except RuntimeConfigConflict:
+                    raise
                 except Exception:  # noqa: BLE001
                     pass
+        except RuntimeConfigConflict:
+            raise
         except Exception as err:  # noqa: BLE001
             cross_venue_scan = {
                 "ok": False,
@@ -1873,13 +1999,21 @@ class AutopilotOrchestrator:
             collect_live_option_snapshots,
         )
         from quant_system.paths import OPTIONS_SNAPSHOTS_DIR
+        from quant_system.options.opra import close_window, eligible_snapshot
+        from quant_system.research_os.data_warehouse import opra_warehouse_nowait, warehouse_connection
+        from quant_system.research_os.opra_defense import SYMBOLS, missing_daily
 
-        snap_dir = Path(self.options_snapshots_dir) if self.options_snapshots_dir else OPTIONS_SNAPSHOTS_DIR
-        now_utc = self._current_utc_now()
-        if now_utc.tzinfo is None:
-            now_utc = now_utc.replace(tzinfo=timezone.utc)
-        now_et = _to_us_eastern(now_utc)
-        day_str = now_utc.strftime("%Y-%m-%d")
+        db_path = self._resolve_warehouse_path()
+        default_dir = db_path.parent.parent / "options_snapshots" if self.runtime_config_path else OPTIONS_SNAPSHOTS_DIR
+        snap_dir = Path(self.options_snapshots_dir) if self.options_snapshots_dir else default_dir
+
+        def clock() -> datetime:
+            stamp = self._current_utc_now()
+            return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+        now_utc = clock()
+        day_str = _to_us_eastern(now_utc).date().isoformat()
+        manual = self._is_manual_trigger()
 
         # 回灌前先记录当日 summary.json 既有修改时间，避免离线补建 summary.json 误触发 3h 去重
         today_summary_path = snap_dir / day_str / "summary.json"
@@ -1897,8 +2031,13 @@ class AutopilotOrchestrator:
             "rows_upserted": 0,
             "latest_date": None,
         }
+        closing = not manual and close_window(now_utc)
         try:
-            bf = backfill_options_snapshots_to_warehouse(snapshot_dir=snap_dir)
+            with opra_warehouse_nowait() if closing else nullcontext():
+                bf = backfill_options_snapshots_to_warehouse(
+                    snapshot_dir=snap_dir, warehouse_db_path=db_path, incremental=True,
+                    session_day=day_str if closing else None,
+                )
             if isinstance(bf, dict):
                 backfill_res = bf
         except Exception as err:  # noqa: BLE001
@@ -1915,9 +2054,12 @@ class AutopilotOrchestrator:
             f"离线回灌 {int(backfill_res.get('days_backfilled') or 0)} 日/"
             f"{int(backfill_res.get('rows_upserted') or 0)} 条"
         )
-        manual = self._is_manual_trigger()
-
-        # 仅在美股交易日常规时段（美东周一至周五 09:45-16:20）自动采集实时快照，手动触发允许绕过
+        # 回灌可能横跨收盘窗口，不能沿用回灌前的盘中去重和档数。
+        now_utc = clock()
+        now_et = _to_us_eastern(now_utc)
+        if day_str != now_et.date().isoformat():
+            day_str = now_et.date().isoformat()
+            pre_backfill_mtime = None
         if (not manual) and (not _is_us_equity_opra_window(now_et)):
             return {
                 "skipped": True,
@@ -1929,8 +2071,33 @@ class AutopilotOrchestrator:
                 },
             }
 
-        # 防重复拉取：当日 summary.json 已存在且距今 < 3 小时且非手动触发时优雅跳过
-        if (not manual) and pre_backfill_mtime is not None:
+        # 盘中摘要不能挤掉收盘批次。缺失或不合格的标的可在窗口内单独重试。
+        remaining = None
+        retry_daily = []
+        archive_only = False
+        if not manual and close_window(now_utc):
+            from quant_system.options.schwab_chain import DEFAULT_OPTION_WATCHLIST
+            from quant_system.research_os.opra_defense import sync_daily, verified_sessions
+
+            daily = {}
+            archive_only = backfill_res.get("ok") is False
+            if not archive_only and db_path.is_file():
+                try:
+                    with opra_warehouse_nowait(), warehouse_connection(db_path) as con:
+                        # 排队时已有其它写入完成，按取得锁后的时点核对，避免重复请求。
+                        now_utc = clock()
+                        daily = verified_sessions(con, now_utc, now_et.date()).get(now_et.date(), {})
+                        retry_daily = missing_daily(con, daily, now_et.date(), now_utc)
+                except Exception:
+                    # 读库失败不能错过当日原件。未能核实入库前不发送研究通知。
+                    archive_only = True
+            if not close_window(clock()):
+                return {"skipped": True, "summary": "读库期间收盘，停止采集", "payload": {"reason": "outside_us_rth"}}
+            remaining = [s for s in DEFAULT_OPTION_WATCHLIST if s not in daily]
+            if not remaining and not retry_daily and not archive_only:
+                return {"skipped": True, "summary": "当日收盘样本已齐",
+                        "payload": {"reason": "close_complete", "close_sample_ready": all(s in daily for s in SYMBOLS)}}
+        elif not manual and pre_backfill_mtime is not None:
             age_real = time.time() - pre_backfill_mtime
             age_ref = now_utc.timestamp() - pre_backfill_mtime
             recent_ages = [max(0.0, a) for a in (age_real, age_ref) if -5.0 <= a < 10_800.0]
@@ -1949,8 +2116,35 @@ class AutopilotOrchestrator:
                     },
                 }
 
+        self._check_running_command()
         try:
-            recs = collect_live_option_snapshots(snapshot_dir=snap_dir, persist_warehouse=True)
+            def collect(targets):
+                if targets == []:
+                    return []
+                return collect_live_option_snapshots(
+                    snapshot_dir=snap_dir, persist_warehouse=not archive_only, warehouse_db_path=db_path,
+                    **({"symbols": targets, "strike_count": None} if targets else {}),
+                )
+
+            # 先收尚缺的核心期权，再补核心日线，最后才轮到额外标的。
+            core = [s for s in remaining if s in SYMBOLS] if retry_daily else []
+            recs = collect(core) or []
+            if retry_daily and close_window(clock()):
+                from quant_system.broker import schwab_oauth
+
+                try:
+                    with opra_warehouse_nowait():
+                        client = schwab_oauth.client()
+                        stamp = clock()
+                        if close_window(stamp) and _to_us_eastern(stamp).date() == now_et.date():
+                            sync_daily(client, retry_daily, stamp, db_path)
+                except Exception:
+                    # 未授权、请求或写库失败保留缺口，下一轮只重试缺失项。
+                    pass
+            extra = [s for s in remaining if s not in SYMBOLS] if retry_daily else remaining
+            stamp = clock()
+            if not retry_daily or (close_window(stamp) and _to_us_eastern(stamp).date() == now_et.date()):
+                recs.extend(collect(extra) or [])
         except Exception as err:  # noqa: BLE001
             # 未配置/未授权嘉信凭证时按 _job_tradfi_risk_radar 同款风格优雅跳过，不刷红警
             msg = sanitize_text(str(err))[:100]
@@ -1981,33 +2175,74 @@ class AutopilotOrchestrator:
                 }
             raise
 
-        valid_recs = [
-            r
-            for r in (recs or [])
-            if isinstance(r, dict)
-            and not r.get("error")
-            and str(r.get("symbol") or "").strip()
-            and str(r.get("data_source") or "") != "unavailable"
-        ]
-        symbols_count = len(valid_recs)
-        as_of_date = (
-            str(valid_recs[0].get("as_of_date") or "").strip()[:10]
-            if valid_recs
-            else day_str
-        ) or day_str
-        symbols = [str(r.get("symbol")).strip().upper() for r in valid_recs]
+        completed = clock()
+        available_at = datetime.fromtimestamp(math.ceil(completed.timestamp()), timezone.utc)
+        archived = [r for r in (recs or []) if isinstance(r, dict) and not r.get("error")
+                    and r.get("symbol") and r.get("data_source") != "unavailable"]
+        if archive_only:
+            return {
+                "ok": False, "skipped": False,
+                "summary": f"研究库暂不可用，已保存 {len(archived)} 份期权原件，待补录核验",
+                "payload": {"reason": "warehouse_unavailable", "archived_count": len(archived),
+                            "symbols_count": 0, "failed_count": len(recs or []) - len(archived),
+                            "edfs_enqueued": False},
+            }
+        valid_recs = [r for r in archived if r.get("quality") == "verified"
+                      and eligible_snapshot(r, r["symbol"], day_str, available_at)]
+        symbols = [r["symbol"] for r in valid_recs]
+        symbols_count = len(symbols)
+        preview_count = len(archived) - symbols_count
+        failed_count = len(recs or []) - len(archived)
+        # 回应行数不能证明昨天在内的连续历史。新收和补收共用同一套落库检查。
+        requested = [s for s in SYMBOLS if s in symbols or s in retry_daily]
+        bars_missing = len(requested)
+        if requested and db_path.is_file():
+            try:
+                with opra_warehouse_nowait() if remaining is not None else nullcontext():
+                    with warehouse_connection(db_path) as con:
+                        checked_at = clock()
+                        if remaining is not None:
+                            daily = verified_sessions(con, checked_at, now_et.date()).get(now_et.date(), {})
+                            requested = [s for s in SYMBOLS if s in daily or s in requested]
+                        bars_missing = len(missing_daily(con, requested, now_et.date(), checked_at))
+            except Exception:
+                # 未能复核时仍视为缺失，不发完成回执。
+                pass
+        if remaining == [] and retry_daily:
+            return {
+                "ok": not bars_missing, "skipped": False,
+                "summary": f"收盘期权已齐，日线仍不足 {bars_missing} 个标的",
+                "payload": {"reason": "daily_missing" if bars_missing else "close_complete",
+                            "daily_missing": bars_missing, "edfs_enqueued": False,
+                            "close_sample_ready": not bars_missing and all(s in daily for s in SYMBOLS)},
+            }
+        # 通知表示新截面入库。收盘研究齐备另看固定八只及其连续日线。
+        close_ready = None
+        if remaining is not None:
+            close_ready = not bars_missing and all(s in daily for s in SYMBOLS)
+        as_of_date = day_str
 
         edfs_enqueued = False
         edfs_note = ""
-        if symbols_count >= 1 and self.edfs_scheduler is not None and hasattr(self.edfs_scheduler, "enqueue_event"):
+        edfs_action = ""
+        scheduler = self._resolve_edfs_scheduler() if symbols_count >= 1 else None
+        # 收件数量可先报告。研究通知须等到入库的整秒，并以当下时钟复核。
+        if scheduler is not None:
+            delay = (available_at - clock()).total_seconds()
+            if 0 < delay < 1:
+                time.sleep(delay)
+            if clock() < available_at:
+                edfs_note = "尚未到研究可用时间"
+                scheduler = None
+        if scheduler is not None and hasattr(scheduler, "enqueue_event"):
             try:
                 from quant_system.research_os.edfs.models import TriggerEvent, TriggerEventType
 
                 ev = TriggerEvent(
-                    event_id=f"opra_sync_{as_of_date}_{symbols_count}",
+                    event_id=f"opra_sync_{as_of_date}_{'_'.join(sorted(symbols))}",
                     event_type=TriggerEventType.DATA_INGESTED,
                     priority=1,
-                    timestamp_utc=now_utc,
+                    timestamp_utc=available_at,
                     payload={
                         "source": "schwab_opra_options_sync",
                         "as_of_date": as_of_date,
@@ -2015,27 +2250,40 @@ class AutopilotOrchestrator:
                         "symbols": symbols,
                     },
                 )
-                res_q = self.edfs_scheduler.enqueue_event(ev)
+                _check_ledger_write(self)
+                res_q = scheduler.enqueue_event(ev)
                 if isinstance(res_q, tuple) and len(res_q) >= 1:
                     edfs_enqueued = bool(res_q[0])
                     edfs_note = str(res_q[1]) if len(res_q) >= 2 else ""
                 else:
                     edfs_enqueued = True
+                if edfs_enqueued:
+                    edfs_action = self._process_edfs_event(scheduler, ev.event_id)
+            except RuntimeConfigConflict:
+                raise
             except Exception as err:  # noqa: BLE001
                 edfs_note = sanitize_text(str(err))[:80]
 
         return {
             "ok": True,
+            "skipped": not archived,
             "summary": (
-                f"嘉信 OPRA 曲面已同步 {symbols_count} 标的 ({as_of_date}) · {bf_tag}"
+                f"嘉信期权合格 {symbols_count}，仅预览 {preview_count}，失败 {failed_count}，"
+                f"日线待核或不足 {bars_missing} ({as_of_date}) · {bf_tag}"
+                + (" · 收盘研究样本未齐" if close_ready is False else "")
                 + (" · 已推送 EDFS" if edfs_enqueued else "")
             ),
             "payload": {
                 "as_of_date": as_of_date,
                 "symbols_count": symbols_count,
+                "preview_count": preview_count,
+                "failed_count": failed_count,
+                "daily_missing": bars_missing,
+                "close_sample_ready": close_ready,
                 "symbols": symbols,
                 "backfill": backfill_res,
                 "edfs_enqueued": edfs_enqueued,
+                "edfs_action": edfs_action,
                 "edfs_note": edfs_note,
             },
         }
@@ -2065,6 +2313,7 @@ class AutopilotOrchestrator:
                 ),
                 "payload": {"as_of": existing.get("as_of"), "count": len(existing["holdings"]), "top3": top3},
             }
+        self._check_running_command()
         rep = generate_h19_watchlist_pre2025(top_k=20, save_path=save_p)
         holds = list(rep.get("holdings") or [])
         top3 = [str(h.get("symbol") or "") for h in holds[:3]]
@@ -2081,13 +2330,13 @@ class AutopilotOrchestrator:
         assets: list[str] = []
         for r in scan_doc.get("rows") or []:
             if isinstance(r, dict):
-                for k in ("clob_token_yes", "clob_token_no"):
-                    tid = str(r.get(k) or "").strip()
-                    if tid:
-                        assets.append(tid)
+                yes, no = (str(r.get(k) or "").strip() for k in ("clob_token_yes", "clob_token_no"))
+                if yes and no and yes != no and yes not in assets and no not in assets:
+                    assets.extend((yes, no))
+                    if len(assets) == 80:
+                        break
         ws = get_global_dual_ws(auto_start=True)
-        if assets:
-            ws.update_clob_assets(assets)
+        ws.update_clob_assets(assets)
         snap = ws.snapshot()
         return {
             "ok": True,
@@ -2152,7 +2401,7 @@ class AutopilotOrchestrator:
         arbs = detect_cross_duration_arbitrage(rows)
         return {
             "ok": True,
-            "summary": f"自动报价 {len(quotes)} 场（双边活跃 {active_two_sided}）· 跨期套利 {len(arbs)} 组",
+            "summary": f"自动报价 {len(quotes)} 场（双边活跃 {active_two_sided}）· 价差观察 {len(arbs)} 组（仅供研究）",
             "payload": {
                 "quotes": quotes,
                 "cross_duration_arbs": arbs,
@@ -2173,8 +2422,6 @@ class AutopilotOrchestrator:
             return {"ok": True, "skipped": True, "summary": "暂无本地 L2 快照目录，跳过因果做市审计"}
         latest_files = sorted(snap_dir.glob("l2_ticks_*.jsonl.gz"), key=lambda p: p.name, reverse=True)
         if not latest_files:
-            latest_files = sorted(snap_dir.glob("*.jsonl.gz"), key=lambda p: p.name, reverse=True)
-        if not latest_files:
             return {"ok": True, "skipped": True, "summary": "暂无本地 L2 快照文件，跳过因果做市审计"}
         try:
             st = latest_files[0].stat()
@@ -2192,7 +2439,7 @@ class AutopilotOrchestrator:
         frames_by_market: dict[str, list[dict[str, Any]]] | None = None
         try:
             frames_by_market, src_name, sig, raw_frames = _load_bounded_l2_frames(snap_dir)
-            if not frames_by_market:
+            if not frames_by_market and not raw_frames and not getattr(frames_by_market, "limits", None):
                 return {"ok": True, "skipped": True, "summary": f"L2 快照 {src_name or '-'} 无有效帧，跳过审计"}
             res = run_causal_maker_backtest(
                 frames_by_market=frames_by_market,
@@ -2206,9 +2453,10 @@ class AutopilotOrchestrator:
             res["sampled_raw_frames"] = raw_frames
             return {
                 "ok": True,
-                "summary": (
-                    f"因果 L2 有界审计 ({src_name}) {res.get('markets_tested', 0)} 场 ({raw_frames} 帧) · "
-                    f"纯点差 ${float(res.get('pure_spread_pnl_usd') or 0):+.2f} · 含返佣 ${float(res.get('total_pnl_with_rebate_usd') or 0):+.2f}"
+                "summary": ("截取部分样本，" if res.get("truncated") else "") + (
+                    f"盘口回放 ({src_name}) {res['markets_tested']} 场 ({raw_frames} 帧) · "
+                    f"模拟盯市 ${res['pure_spread_pnl_usd']:+.2f}，无正式结算"
+                    if res["zero_lookahead_verified"] else "快照时序、来源或深度证据不足，仅供诊断"
                 ),
                 "payload": res,
             }
@@ -2220,12 +2468,42 @@ class AutopilotOrchestrator:
 
     # ---------- 调度核心与生命周期 ----------
 
-    def pause_job(self, job_id: str) -> dict[str, Any]:
+    def _check_control_locked(self, guard: _ControlGuard | None, domain: str, *, resume=False, run=False) -> str | None:
+        if guard is None:
+            return
+        running = self._thread is not None and self._thread.is_alive() and not self._stop_evt.is_set()
+        venue = guard(domain, running)
+        if ((resume or run) and self._global_paused) or (run and self._domain_paused.get(domain, False)):
+            raise RuntimeConfigConflict("AUTOPILOT_PAUSED")
+        return venue
+
+    def _check_running_command(self, loaded_venue: str | None = None) -> None:
+        """自动与手动任务都复核撤销状态，手动指令另核对原账户条件。"""
+        control = getattr(self._manual_ctx, "control", None)
+        if control is not None:
+            job, guard = control
+            with self._lock:
+                venue = self._check_control_locked(guard, job.domain, run=True)
+                if (job.cancelled or not job.enabled or self._stop_evt.is_set() or self._global_paused
+                        or not self._prefs_unchanged()
+                        or self._domain_paused.get(job.domain, False)
+                        or (guard is not None and loaded_venue and loaded_venue != venue)):
+                    raise RuntimeConfigConflict()
+
+    def _cancel_pending_locked(self, domain: str | None = None) -> None:
+        # 恢复只允许新一轮作业，不复活暂停前已排队或尚未写账的指令。
+        for job in self._jobs.values():
+            if domain is None or job.domain == domain:
+                job.cancelled = True
+
+    def pause_job(self, job_id: str, *, guard: _ControlGuard | None = None) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return {"ok": False, "error": f"未知作业: {job_id}"}
+            self._check_control_locked(guard, job.domain)
             job.enabled = False
+            job.cancelled = True
             msg = f"作业「{job.label_cn}」状态已更改为：已暂停"
             self._recent_events.appendleft({
                 "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -2233,14 +2511,16 @@ class AutopilotOrchestrator:
                 "level": "warn",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "job_id": job_id, "enabled": False, "title": "调度设置已更改", "summary": msg}
 
-    def resume_job(self, job_id: str) -> dict[str, Any]:
+    def resume_job(self, job_id: str, *, guard: _ControlGuard | None = None) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return {"ok": False, "error": f"未知作业: {job_id}"}
+            self._check_control_locked(guard, job.domain, resume=True)
             job.enabled = True
             job.next_run_mono = time.monotonic() + 1.0
             msg = f"作业「{job.label_cn}」状态已更改为：全自动运行中"
@@ -2250,15 +2530,19 @@ class AutopilotOrchestrator:
                 "level": "ok",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                job.enabled = False
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "job_id": job_id, "enabled": True, "title": "调度设置已更改", "summary": msg}
 
-    def pause_domain(self, domain: str) -> dict[str, Any]:
+    def pause_domain(self, domain: str, *, guard: _ControlGuard | None = None) -> dict[str, Any]:
         dom = str(domain or "").strip().lower()
         if dom not in _VALID_DOMAINS:
             return {"ok": False, "error": f"未知分区: {domain}"}
         with self._lock:
+            self._check_control_locked(guard, dom)
             self._domain_paused[dom] = True
+            self._cancel_pending_locked(dom)
             lbl = _DOMAIN_LABELS_CN.get(dom, dom)
             msg = f"「{lbl}自动化调度」已更改为：已暂停"
             self._recent_events.appendleft({
@@ -2268,14 +2552,16 @@ class AutopilotOrchestrator:
                 "level": "warn",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "domain": dom, "domain_paused": True, "title": "调度设置已更改", "summary": msg}
 
-    def resume_domain(self, domain: str) -> dict[str, Any]:
+    def resume_domain(self, domain: str, *, guard: _ControlGuard | None = None) -> dict[str, Any]:
         dom = str(domain or "").strip().lower()
         if dom not in _VALID_DOMAINS:
             return {"ok": False, "error": f"未知分区: {domain}"}
         with self._lock:
+            self._check_control_locked(guard, dom, resume=True)
             self._domain_paused[dom] = False
             now_m = time.monotonic()
             for j in self._jobs.values():
@@ -2290,12 +2576,15 @@ class AutopilotOrchestrator:
                 "level": "ok",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                self._domain_paused[dom] = True
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "domain": dom, "domain_paused": False, "title": "调度设置已更改", "summary": msg}
 
     def pause_all(self) -> dict[str, Any]:
         with self._lock:
             self._global_paused = True
+            self._cancel_pending_locked()
             msg = "「全自动调度总开关」已更改为：全部暂停"
             self._recent_events.appendleft({
                 "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -2303,11 +2592,13 @@ class AutopilotOrchestrator:
                 "level": "warn",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "global_paused": True, "title": "调度设置已更改", "summary": msg}
 
-    def resume_all(self) -> dict[str, Any]:
+    def resume_all(self, *, guard: _ControlGuard | None = None) -> dict[str, Any]:
         with self._lock:
+            self._check_control_locked(guard, "")
             self._global_paused = False
             now_m = time.monotonic()
             for j in self._jobs.values():
@@ -2320,12 +2611,15 @@ class AutopilotOrchestrator:
                 "level": "ok",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "global_paused": False, "title": "调度设置已更改", "summary": msg}
 
     def set_mind_auto_llm(self, enabled: bool) -> dict[str, Any]:
+        if type(enabled) is not bool:
+            return {"ok": False, "error": "模型开关必须传入布尔值"}
         with self._lock:
-            self._mind_auto_llm = bool(enabled)
+            self._mind_auto_llm = enabled
             if self._mind_auto_llm:
                 # 用户主动重新开启时，立即解除退避冷却并清零失败计数
                 self._llm_consecutive_failures = 0
@@ -2337,12 +2631,16 @@ class AutopilotOrchestrator:
                 "level": "info",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                self._mind_auto_llm = False
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "mind_auto_llm": self._mind_auto_llm, "title": "设置已更改", "summary": msg}
 
     def set_mind_debate_llm(self, enabled: bool) -> dict[str, Any]:
+        if type(enabled) is not bool:
+            return {"ok": False, "error": "模型开关必须传入布尔值"}
         with self._lock:
-            self._mind_debate_use_llm = bool(enabled)
+            self._mind_debate_use_llm = enabled
             if self._mind_debate_use_llm:
                 self._llm_consecutive_failures = 0
                 self._llm_circuit_open_until_mono = 0.0
@@ -2353,10 +2651,12 @@ class AutopilotOrchestrator:
                 "level": "info",
                 "message": msg,
             })
-        self._save_prefs()
+            if self._save_prefs() is False:
+                self._mind_debate_use_llm = False
+                return {"ok": False, "error": "调度偏好未保存，已在本进程暂停，请检查文件后重新加载"}
         return {"ok": True, "mind_debate_use_llm": self._mind_debate_use_llm, "title": "设置已更改", "summary": msg}
 
-    def run_domain_now(self, domain: str) -> dict[str, Any]:
+    def run_domain_now(self, domain: str, *, guard: _ControlGuard | None = None) -> dict[str, Any]:
         """异步触发指定分区内全部已启用作业（不阻塞 HTTP，交由后台 Worker 池并发执行）。"""
         dom = str(domain or "").strip().lower()
         if dom not in _VALID_DOMAINS:
@@ -2364,11 +2664,13 @@ class AutopilotOrchestrator:
         now_m = time.monotonic()
         queued: list[_AutopilotJob] = []
         with self._lock:
-            self._domain_paused[dom] = False
+            self._check_control_locked(guard, dom, run=True)
             pool = self._pool
             is_running = bool(self._thread is not None and self._thread.is_alive() and not self._stop_evt.is_set())
             for job in self._jobs.values():
                 if job.domain == dom and job.enabled and not job.running:
+                    job.command_guard = guard
+                    job.cancelled = False
                     job.next_run_mono = now_m
                     if not is_running:
                         job.running = True
@@ -2388,6 +2690,8 @@ class AutopilotOrchestrator:
                     self._manual_ctx.manual = True
                     try:
                         self._execute_job(jb)
+                    except RuntimeConfigConflict:
+                        continue
                     finally:
                         self._manual_ctx.manual = False
             threading.Thread(target=_bg_fire, args=(queued,), daemon=True, name=f"pq-fire-{dom}").start()
@@ -2402,14 +2706,19 @@ class AutopilotOrchestrator:
             "summary": msg,
         }
 
-    def run_job_now(self, job_id: str) -> dict[str, Any]:
-        """同步执行单个已注册作业（供单元测试或手动加速触发，不受当前域守卫跳过）。"""
+    def run_job_now(self, job_id: str, *, guard: _ControlGuard | None = None) -> dict[str, Any]:
+        """手动调度在占用作业前复核账户、分区和暂停状态。"""
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return {"ok": False, "error": f"未知作业: {job_id}"}
             if job.running:
                 return {"ok": False, "error": f"作业 {job_id} 正在运行中"}
+            self._check_control_locked(guard, job.domain, run=True)
+            if guard is not None and not job.enabled:
+                raise RuntimeConfigConflict("AUTOPILOT_PAUSED")
+            job.command_guard = guard
+            job.cancelled = False
             job.running = True
         self._manual_ctx.manual = True
         try:
@@ -2424,9 +2733,13 @@ class AutopilotOrchestrator:
             self._llm_tradfi_cache.popitem(last=False)
 
     def _execute_job(self, job: _AutopilotJob) -> dict[str, Any]:
+        with self._lock:
+            guard, job.command_guard = job.command_guard, None
+        self._manual_ctx.control = (job, guard)
         t0 = time.monotonic()
         ts_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         is_heavy = job.job_id in _HEAVY_MEMORY_JOBS
+        is_opra = job.job_id == "tradfi_opra_options_sync"
         res: dict[str, Any] | None = None
         cached_payload: dict[str, Any] | None = None
         try:
@@ -2467,6 +2780,7 @@ class AutopilotOrchestrator:
                             "summary": summary_txt,
                         }
 
+            self._check_running_command()
             res = job.fn() or {}
             dur_ms = int((time.monotonic() - t0) * 1000)
             skipped = bool(res.get("skipped")) if isinstance(res, dict) else False
@@ -2474,6 +2788,9 @@ class AutopilotOrchestrator:
             raw_payload = res.get("payload") if isinstance(res, dict) else None
             if isinstance(raw_payload, dict):
                 cached_payload = _trim_heavy_payload(raw_payload) if is_heavy else raw_payload
+                # 采集器的 skipped 也表示无可用原件。全批请求失败必须更新本轮错误及缓存。
+                if is_opra and skipped and raw_payload.get("failed_count"):
+                    biz_failed = True
             if biz_failed:
                 err_src = res.get("error") or res.get("summary") or "作业返回 ok=False"
                 err_msg = sanitize_text(str(err_src))[:160]
@@ -2510,6 +2827,8 @@ class AutopilotOrchestrator:
                 job.last_error = ""
                 if skipped:
                     job.skip_count += 1
+                    if is_opra:
+                        job.last_payload = cached_payload
                     job.next_run_mono = time.monotonic() + job.interval_sec
                 else:
                     job.run_count += 1
@@ -2530,8 +2849,16 @@ class AutopilotOrchestrator:
                         "message": f"{job.label_cn}：{job.last_summary}",
                     })
                 summary_out = job.last_summary
-            return {"ok": True, "skipped": skipped, "summary": summary_out}
+            return {"ok": res.get("ok") is not False, "skipped": skipped, "summary": summary_out}
         except Exception as err:  # noqa: BLE001
+            if isinstance(err, RuntimeConfigConflict):
+                with self._lock:
+                    job.running = False
+                    job.skip_count += 1
+                    job.next_run_mono = time.monotonic() + job.interval_sec
+                if guard is not None and self._is_manual_trigger():
+                    raise
+                return {"ok": False, "skipped": True, "summary": "调度条件已变化，取消排队指令"}
             dur_ms = int((time.monotonic() - t0) * 1000)
             err_msg = sanitize_text(f"{type(err).__name__}: {err}")[:160]
             with self._lock:
@@ -2541,6 +2868,9 @@ class AutopilotOrchestrator:
                 job.last_run_utc = ts_iso
                 job.last_duration_ms = dur_ms
                 job.last_error = err_msg
+                if is_opra:
+                    job.last_payload = None
+                    job.last_summary = err_msg
                 # 失败指数退避（最多退避至 3× 周期，绝不打爆 CPU 或代理）
                 backoff = min(job.interval_sec * 3.0, job.interval_sec * (1.5 ** min(job.fail_streak, 3)))
                 job.next_run_mono = time.monotonic() + backoff
@@ -2554,6 +2884,11 @@ class AutopilotOrchestrator:
                 })
             return {"ok": False, "error": err_msg}
         finally:
+            self._manual_ctx.control = None
+            if is_opra:
+                delay = _opra_delay(self._current_utc_now(), job.interval_sec)
+                with self._lock:
+                    job.next_run_mono = min(job.next_run_mono, time.monotonic() + delay)
             if is_heavy:
                 res = None
                 cached_payload = None
@@ -2578,6 +2913,7 @@ class AutopilotOrchestrator:
     def stop(self) -> None:
         self._stop_evt.set()
         with self._lock:
+            self._cancel_pending_locked()
             th = self._thread
         if th is not None and th.is_alive():
             th.join(timeout=2.0)
@@ -2601,6 +2937,8 @@ class AutopilotOrchestrator:
                             and (not job.running)
                             and now_m >= job.next_run_mono
                         ):
+                            if job.command_guard is None:
+                                job.cancelled = False
                             job.running = True
                             due.append(job)
             for idx, job in enumerate(due):
@@ -2612,7 +2950,15 @@ class AutopilotOrchestrator:
                             rem.running = False
                     break
                 try:
-                    cur_pool.submit(self._execute_job, job)
+                    task = cur_pool.submit(self._execute_job, job)
+                    if isinstance(task, Future):
+                        def release_cancelled(done, queued=job):
+                            if done.cancelled():
+                                with self._lock:
+                                    queued.running = False
+                                    queued.command_guard = None
+                                    queued.skip_count += 1
+                        task.add_done_callback(release_cancelled)
                 except RuntimeError:
                     with self._lock:
                         for rem in due[idx:]:
@@ -2728,9 +3074,51 @@ def peek_existing_orchestrator(
     runtime_config_path: Path | str | None = None,
 ) -> AutopilotOrchestrator | None:
     """只读探测已创建的 AutopilotOrchestrator 实例（绝不懒创建新实例）。"""
-    key = str(Path(runtime_config_path).resolve()) if runtime_config_path else "__default__"
+    key = str(Path(runtime_config_path or DEFAULT_RUNTIME_CONFIG_PATH).resolve())
     with _ORCH_LOCK:
         return _ORCH_INSTANCES.get(key)
+
+
+def research_timer_guard(runtime_config_path: Path | None, prefs_dir: Path) -> Callable[[], None]:
+    """内部科研轮询与中央作业共用暂停状态，不创建额外的调度实例。"""
+    job_id = "research_os_central_cycle"
+    prefs = prefs_dir / "autopilot_prefs.json"
+
+    def current() -> bytes | None:
+        active = peek_existing_orchestrator(runtime_config_path)
+        if active is not None and active.prefs_path.resolve() == prefs.resolve():
+            with active._lock:
+                job = active._jobs.get(job_id)
+                if (active._global_paused or active._stop_evt.is_set() or job_id in active._paused_ids
+                        or (job is not None and not job.enabled) or not active._prefs_unchanged()):
+                    raise RuntimeConfigConflict("AUTOPILOT_PAUSED")
+                raw = active._prefs_version
+        else:
+            try:
+                raw = prefs.read_bytes()
+            except FileNotFoundError:
+                return None
+            except OSError:
+                raise RuntimeConfigConflict("AUTOPILOT_PAUSED") from None
+        if raw is not None:
+            try:
+                data = parse_strict_json(raw)
+            except (ValueError, RecursionError):
+                raise RuntimeConfigConflict("AUTOPILOT_PAUSED") from None
+            if (not isinstance(data, dict) or data.get("global_paused") is not False
+                    or not isinstance(data.get("paused_jobs"), list)
+                    or any(not isinstance(v, str) for v in data["paused_jobs"]) or job_id in data["paused_jobs"]):
+                raise RuntimeConfigConflict("AUTOPILOT_PAUSED")
+        return raw
+
+    version = current()
+
+    def check() -> None:
+        # 暂停后又恢复只允许新一轮，旧轮次不能沿用之前的授权。
+        if current() != version:
+            raise RuntimeConfigConflict("AUTOPILOT_PAUSED")
+
+    return check
 
 
 def get_autopilot_orchestrator(
@@ -2744,7 +3132,7 @@ def get_autopilot_orchestrator(
     h19_watchlist_path: Path | None = None,
     auto_start: bool = False,
 ) -> AutopilotOrchestrator:
-    key = str(Path(runtime_config_path).resolve()) if runtime_config_path else "__default__"
+    key = str(Path(runtime_config_path or DEFAULT_RUNTIME_CONFIG_PATH).resolve())
     with _ORCH_LOCK:
         inst = _ORCH_INSTANCES.get(key)
         if inst is None:
@@ -2758,6 +3146,10 @@ def get_autopilot_orchestrator(
                 h19_watchlist_path=h19_watchlist_path,
             )
             _ORCH_INSTANCES[key] = inst
+        elif kill_switch_path is not None:
+            if inst.kill_switch_path is not None and Path(inst.kill_switch_path).resolve() != Path(kill_switch_path).resolve():
+                raise RuntimeConfigConflict()
+            inst.kill_switch_path = kill_switch_path
     if auto_start:
         inst.start()
     return inst

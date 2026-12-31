@@ -64,7 +64,7 @@ def test_autopilot_registers_sec_structured_events_sync_job(tmp_path: Path) -> N
     orch = _make_orchestrator(tmp_path)
     st = orch.get_status()
     assert st["ok"] is True
-    assert st["job_count"] == 26
+    assert st["job_count"] == 27
     by_id = {j["id"]: j for j in st["jobs"]}
     assert "sec_structured_events_sync" in by_id
 
@@ -74,7 +74,7 @@ def test_autopilot_registers_sec_structured_events_sync_job(tmp_path: Path) -> N
     assert job.initial_delay_sec == pytest.approx(85.0)
 
     tf_st = orch.get_status(domain="tradfi")
-    assert tf_st["job_count"] == 7
+    assert tf_st["job_count"] == 8
 
     p = orch.pause_job("sec_structured_events_sync")
     assert p["ok"] is True and p["enabled"] is False

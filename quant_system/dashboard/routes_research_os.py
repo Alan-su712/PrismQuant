@@ -6,11 +6,13 @@ from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any
 
 from quant_system.engine.journal import sanitize_text
+from quant_system.runtime_config import RuntimeConfigConflict
 from quant_system.research_os.ai_central_dispatcher import get_research_dispatcher
 from quant_system.research_os.cross_sectional import CS_FACTOR_SPECS
 from quant_system.research_os.data_warehouse import (
@@ -58,6 +60,7 @@ from quant_system.research_os.service import (
 RESEARCH_OS_GET_PATHS: frozenset[str] = frozenset(
     {
         "/api/research/overview",
+        "/api/research/lab",
         "/api/research/dispatcher/status",
         "/api/research/dispatcher/asymmetric",
         "/api/research/shadow/status",
@@ -237,6 +240,7 @@ def _dispatcher_for(srv: Any) -> Any:
         saved_runs_lock=lock_path,
         runtime_config_path=getattr(srv, "runtime_config_path", None),
         secrets_path=getattr(srv, "secrets_path", None),
+        kill_switch_path=getattr(srv, "kill_switch_path", None),
     )
 
 
@@ -969,11 +973,12 @@ def _load_rigor_panel_bundle(
     interval: str = "1h",
     symbols: list[str] | None = None,
     n_bars: int = 180,
-) -> tuple[Any, str, list[str]]:
+) -> tuple[Any, str, list[str], bool]:
     """优先从本地 DuckDB 数据仓加载真实多标的面板；样本不足时显式降级为确定性基准面板。"""
     from quant_system.research_os.data_warehouse import (
+        check_panel_timing,
         generate_correlated_universe_benchmark,
-        load_rich_bars_from_warehouse,
+        load_rich_bars_many,
     )
     from quant_system.research_os.panel_alpha_algebra import build_aligned_feature_panel
 
@@ -994,21 +999,11 @@ def _load_rigor_panel_bundle(
         req_syms = list(default_syms)
     req_syms = list(dict.fromkeys(req_syms))[:12]
 
-    panel_by_sym: dict[str, list[dict[str, Any]]] = {}
-    for sym in req_syms:
-        bars: list[dict[str, Any]] = []
-        try:
-            bars = load_rich_bars_from_warehouse(
-                market=mkt,
-                symbol=sym,
-                interval=itv,
-                limit=want_bars,
-                db_path=wh_path,
-            )
-        except Exception:  # noqa: BLE001
-            bars = []
-        if len(bars) >= 60:
-            panel_by_sym[sym] = bars[-want_bars:]
+    # 所有标的共用同一个截止秒。事后补录、早于收盘的版本不可宣称通过时点核验。
+    cutoff = int(time.time())
+    loaded = load_rich_bars_many(mkt, req_syms, itv, limit=want_bars, as_of_ts=cutoff, db_path=wh_path)
+    panel_by_sym = {sym: rows for sym, rows in loaded.items()
+                    if len(rows) >= 60 and all(r.get("source") != "offline_deterministic_benchmark" for r in rows)}
 
     data_source = "warehouse_duckdb"
     if len(panel_by_sym) < 4:
@@ -1025,7 +1020,10 @@ def _load_rigor_panel_bundle(
         market=mkt,
         interval=itv,
     )
-    return bundle, data_source, sorted(panel_by_sym.keys())
+    timing_verified = data_source == "warehouse_duckdb" and check_panel_timing(
+        panel_by_sym, mkt, itv, db_path=wh_path, as_of_ts=cutoff,
+    )["verified"]
+    return bundle, data_source, sorted(panel_by_sym.keys()), timing_verified
 
 
 def _load_asymmetric_scheduler(wh_path: Path) -> Any:
@@ -1174,6 +1172,22 @@ def _get_overview_safe(runs_path: Path, wh_path: Path) -> dict[str, Any]:
 def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str]]) -> bool:
     if path not in RESEARCH_OS_GET_PATHS:
         return False
+    if path == "/api/research/lab":
+        from quant_system.research_os.lab_reports import GROUPS, load_report
+
+        groups = qs.get("group", [])
+        if handler.client_address[0] not in ("127.0.0.1", "::1"):
+            handler._send_json({"ok": False, "error": "仅限本机读取"}, 403)
+        elif len(groups) != 1 or groups[0] not in GROUPS:
+            handler._send_json({"ok": False, "error": "请选择一个实验室"}, 400)
+        else:
+            try:
+                report = load_report(groups[0])
+            except (OSError, ValueError, ArithmeticError, RecursionError):
+                handler._send_json({"ok": False, "error": "本机报告缺失或核验未通过"}, 422)
+            else:
+                handler._send_json({"ok": True, "report": report})
+        return True
     runs_path, _, wh_path = _research_paths(srv)
     if path == "/api/research/overview":
         try:
@@ -1201,7 +1215,7 @@ def handle_research_os_get(handler: Any, srv: Any, path: str, qs: dict[str, list
         return True
     if path == "/api/research/shadow/live-candidates":
         try:
-            handler._send_json({"ok": True, "live_candidates": _shadow_for(srv).list_live_candidates()})
+            handler._send_json({"ok": True, "live_candidates": _shadow_for(srv).review_queue((qs.get("verify") or [""])[0])})
         except Exception as err:  # noqa: BLE001
             handler._send_json({"ok": False, "live_candidates": [], "error": sanitize_text(f"{type(err).__name__}: {err}")}, 200)
         return True
@@ -1501,24 +1515,69 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
     sec_path = _as_path(getattr(srv, "secrets_path", None))
 
     try:
+        revision = {}
+        if path in ("/api/research/dispatcher/run-now", "/api/research/dispatcher/config"):
+            if "expected_revision" in body:
+                value = body["expected_revision"]
+                if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{32}", value):
+                    raise ValueError("科研调度配置版本无效")
+                revision = {"expected_revision": value}
+            if "expected" in body:
+                raise ValueError("科研调度需要配置版本")
+            # 两条入口与调度实际支持的市场、周期一致，禁止无效选择被改成默认实验。
+            markets = {"tradfi", "tradfi_50", "crypto", "crypto_broad", "both"}
+            intervals = {"5m", "15m", "1h", "4h", "1d"}
+            params = {k: v for k, v in body.items() if k != "expected_revision"}
+            for key, choices in (
+                ("market", markets), ("market_mode", markets), ("interval", intervals),
+                ("tradfi_market_pool", {"tradfi", "tradfi_50"}), ("tradfi_interval", intervals),
+                ("crypto_market_pool", {"crypto", "crypto_broad"}), ("crypto_interval", intervals),
+            ):
+                if key in params:
+                    value = params[key]
+                    if not isinstance(value, str) or value.strip().lower() not in choices:
+                        raise ValueError("科研调度市场或周期无效")
+                    params[key] = value.strip().lower()
+            if "market" in params and "market_mode" in params:
+                if params.pop("market") != params["market_mode"]:
+                    raise ValueError("科研调度市场选择不一致")
         if path == "/api/research/dispatcher/run-now":
+            if params.keys() - {"market", "market_mode", "interval", "force_sync", "use_llm"}:
+                raise ValueError("科研调度启动参数无效")
+            if any(type(body[k]) is not bool for k in ("use_llm", "force_sync") if k in body) or (
+                revision and "use_llm" not in body
+            ):
+                raise ValueError("请明确指定布尔类型的模型和同步开关")
             disp = _dispatcher_for(srv)
-            raw_mkt = str(body.get("market") or body.get("market_mode") or "").strip().lower()
-            mkt_arg = raw_mkt if raw_mkt in {"tradfi", "tradfi_50", "crypto", "crypto_broad", "both"} else None
-            iv_arg = _clean_interval(body.get("interval")) if body.get("interval") else None
             res = disp.run_now_async(
-                market=mkt_arg,
-                interval=iv_arg,
-                force_sync=bool(body.get("force_sync", False)),
-                use_llm=body.get("use_llm") if "use_llm" in body else None,
+                market=params.get("market", params.get("market_mode")),
+                interval=params.get("interval"),
+                force_sync=body.get("force_sync", False),
+                use_llm=body.get("use_llm"),
                 trigger="manual_one_click",
+                **revision,
             )
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
         if path == "/api/research/dispatcher/config":
+            if params.keys() - {
+                "market_mode", "interval", "tradfi_market_pool", "tradfi_interval", "crypto_market_pool",
+                "crypto_interval", "limit", "cycle_minutes", "auto_enabled", "auto_sync_if_stale",
+                "use_llm", "auto_propose_if_pass", "allow_factor_incubation", "auto_shadow_sync", "auto_approve_research", "cross_asset_hard_gate",
+            }:
+                raise ValueError("科研调度配置字段无效")
+            for key in ("cycle_minutes", "limit"):
+                if key in params:
+                    value = params[key]
+                    try:
+                        if isinstance(value, bool) or (isinstance(value, float) and not value.is_integer()):
+                            raise ValueError
+                        params[key] = int(value)
+                    except (TypeError, ValueError, OverflowError):
+                        raise ValueError("科研调度周期分钟数和样本数量必须是整数") from None
             disp = _dispatcher_for(srv)
-            cfg = disp.update_config(body)
+            cfg = disp.update_config(params, **revision)
             handler._send_json({"ok": True, "config": cfg, "status": disp.get_status()}, 200)
             return True
 
@@ -1540,27 +1599,38 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
+        condition = {}
+        if path in ("/api/research/shadow/promote-candidate", "/api/research/shadow/parity-audit",
+                    "/api/research/shadow/step", "/api/research/shadow/toggle"):
+            if "expected_revision" in body or ("expected" in body and not isinstance(body["expected"], dict)):
+                raise ValueError("影跑部署条件无效")
+            if "expected" in body:
+                condition = {"expected": body["expected"]}
         if path == "/api/research/shadow/promote-candidate":
             res = _shadow_for(srv).promote_to_live_candidate(
                 note=str(body.get("note") or ""),
-                force=bool(body.get("force", False)),
+                force=body.get("force", False),
+                **condition,
             )
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
         if path == "/api/research/shadow/decide-candidate":
+            decision = body.get("decision")
+            if decision is None and type(body.get("approve")) is bool:
+                decision = "approve" if body["approve"] else "reject"
             res = _shadow_for(srv).decide_live_candidate(
                 candidate_id=str(body.get("candidate_id") or body.get("id") or ""),
-                decision=str(body.get("decision") or ("approve" if body.get("approve") else "reject")),
+                decision=str(decision or ""),
                 note=str(body.get("note") or ""),
-                confirm_approval=bool(body.get("confirm_approval", False) or body.get("confirmed", False)),
+                confirm_approval=body.get("confirm_approval", body.get("confirmed")) is True,
             )
             status_code = 200 if res.get("ok") else (403 if res.get("code") in {"APPROVAL_CONFIRM_REQUIRED", "GATE_NOT_PASSED"} else 400)
             handler._send_json(res, status_code)
             return True
 
         if path == "/api/research/shadow/parity-audit":
-            res = _shadow_for(srv).audit_paper_backtest_parity()
+            res = _shadow_for(srv).audit_paper_backtest_parity(**condition)
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
@@ -1576,12 +1646,12 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                     400,
                 )
                 return True
-            res = _shadow_for(srv).step_forward_paper()
+            res = _shadow_for(srv).step_forward_paper(**condition)
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
         if path == "/api/research/shadow/toggle":
-            res = _shadow_for(srv).toggle_active(bool(body.get("active", True)))
+            res = _shadow_for(srv).toggle_active(body.get("active"), **condition)
             handler._send_json(res, 200 if res.get("ok") else 400)
             return True
 
@@ -1699,8 +1769,14 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
         if path == "/api/research/footprint":
             market = _clean_market(body.get("market"))
             symbol = _clean_symbol(body.get("symbol"), market)
+            if body.get("market") and market.startswith("crypto") != symbol.endswith("USDT"):
+                handler._send_json({"ok": False, "error": "足迹市场与标的不符"}, 400)
+                return True
             res = run_footprint_service(
                 symbol=symbol,
+                venue=body.get("venue"),
+                product_type=body.get("product_type"),
+                runtime_config_path=rt_cfg_path,
                 limit=_opt_int(body, "limit", 3000),
                 num_bars=_opt_int(body, "num_bars", 16),
                 force_fetch=bool(body.get("force_fetch", False)),
@@ -2128,8 +2204,10 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 )
             return True
         if path == "/api/research/rigor/verify-formula":
-            import numpy as np
+            from quant_system.research_os.asymmetric_scheduler import _compute_panel_forward_returns
+            from quant_system.research_os.hmm_regime import _bars_per_year
             from quant_system.research_os.autopsy_synthesizer import (
+                _long_short_path,
                 canonical_ast_hash,
                 derive_gp2013_closed_form_tau,
             )
@@ -2152,7 +2230,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             raw_syms = body.get("symbols")
             req_syms = [str(s) for s in raw_syms] if isinstance(raw_syms, list) else None
 
-            bundle, data_source, used_syms = _load_rigor_panel_bundle(
+            bundle, data_source, used_syms, timing_verified = _load_rigor_panel_bundle(
                 wh_path,
                 market=market,
                 interval=interval,
@@ -2186,10 +2264,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 tradable_mask=bundle.tradable_mask,
                 market=bundle.market,
             )
-            ret_1 = np.asarray(bundle.get_field("ret_1"), dtype=np.float64)
-            fwd_ret = np.full_like(ret_1, np.nan)
-            if ret_1.shape[0] > horizon:
-                fwd_ret[:-horizon, :] = ret_1[horizon:, :]
+            fwd_ret, one_bar = _compute_panel_forward_returns(bundle, horizon)
 
             ortho_raw = evaluate_panel_orthogonality_and_ic(
                 factor_mat,
@@ -2198,24 +2273,13 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 tradable_mask=bundle.tradable_mask,
                 horizon=horizon,
             )
-            t_len = factor_mat.shape[0]
-            ls_ret = np.zeros(max(0, t_len - horizon), dtype=np.float64)
-            for t_idx in range(ls_ret.size):
-                row_f = factor_mat[t_idx]
-                row_r = fwd_ret[t_idx]
-                m_row = bundle.tradable_mask[t_idx] & np.isfinite(row_f) & np.isfinite(row_r)
-                if int(np.sum(m_row)) < 4:
-                    continue
-                xf = row_f[m_row]
-                xr = row_r[m_row]
-                xf = xf - float(np.mean(xf))
-                denom = float(np.sum(np.abs(xf)))
-                if denom > 1e-12:
-                    ls_ret[t_idx] = float(np.sum((xf / denom) * xr))
-            anti_deg = check_anti_degeneracy(
-                ls_ret,
-                periods_per_year=252.0 if market.startswith("tradfi") else 365.0 * 24.0,
+            ls_ret, _, unpriced = _long_short_path(
+                factor_mat[:-1], bundle.tradable_mask[:-1], one_bar[:-1],
             )
+            periods = _bars_per_year(interval, market)
+            anti_deg = check_anti_degeneracy(ls_ret, periods_per_year=periods)
+            if unpriced:
+                anti_deg = {**anti_deg, "passed": False, "reason": "INCOMPLETE_MARKS"}
             gp_tau = derive_gp2013_closed_form_tau(factor_mat, fee_bps=fee_bps)
 
             prefix_ok = bool(prefix_res.get("passed"))
@@ -2223,6 +2287,8 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 verdict = "LEAKAGE_BLOCKED"
             elif graveyard_hit:
                 verdict = "GRAVEYARD_HIT"
+            elif not timing_verified or unpriced:
+                verdict = "DIAGNOSTIC_ONLY"
             elif bool(anti_deg.get("passed")) and abs(float(ortho_raw.get("gross_hac_t") or 0.0)) >= 1.5:
                 verdict = "PASS"
             else:
@@ -2238,7 +2304,13 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                     "data_source": data_source,
                     "symbols": used_syms,
                     "bars_evaluated": int(factor_mat.shape[0]),
+                    "timing_verified": timing_verified,
+                    "periods_per_year": periods,
+                    "horizon": horizon,
+                    "diagnostic_only": True,
+                    "live_unlock_allowed": False,
                     "verdict": verdict,
+                    "unpriced_positions": unpriced,
                     "prefix_invariance": prefix_res,
                     "graveyard_hit": graveyard_hit,
                     "graveyard_entry": graveyard_entry,
@@ -2259,7 +2331,9 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             return True
 
         if path == "/api/research/rigor/autopsy":
-            import numpy as np
+            from dataclasses import replace
+            from quant_system.research_os.asymmetric_scheduler import _compute_panel_forward_returns
+            from quant_system.research_os.hmm_regime import _bars_per_year
             from quant_system.research_os.autopsy_synthesizer import (
                 derive_gp2013_closed_form_tau,
                 diagnose_factor_autopsy,
@@ -2278,41 +2352,48 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             raw_syms = body.get("symbols")
             req_syms = [str(s) for s in raw_syms] if isinstance(raw_syms, list) else None
 
-            bundle, data_source, used_syms = _load_rigor_panel_bundle(
+            bundle, data_source, used_syms, timing_verified = _load_rigor_panel_bundle(
                 wh_path,
                 market=market,
                 interval=interval,
                 symbols=req_syms,
                 n_bars=n_bars,
             )
-            factor_mat = compile_and_eval_panel_factor(
-                formula,
-                bundle.fields,
-                tradable_mask=bundle.tradable_mask,
-                market=bundle.market,
+            # 先切断诊断样本，再计算信号和标签，最后几根没有到期的收益保持缺失。
+            is_end = int(len(bundle.timestamps) * .70)
+            training = replace(
+                bundle, timestamps=bundle.timestamps[:is_end],
+                fields={k: v[:is_end] for k, v in bundle.fields.items()},
+                listed_mask=bundle.listed_mask[:is_end], tradable_mask=bundle.tradable_mask[:is_end],
+                active_mask=bundle.active_mask[:is_end],
             )
-            ret_1 = np.asarray(bundle.get_field("ret_1"), dtype=np.float64)
-            fwd_ret = np.full_like(ret_1, np.nan)
-            if ret_1.shape[0] > horizon:
-                fwd_ret[:-horizon, :] = ret_1[horizon:, :]
-
-            is_end = max(32, int(factor_mat.shape[0] * 0.70))
+            factor_mat = compile_and_eval_panel_factor(
+                formula, training.fields, tradable_mask=training.tradable_mask, market=training.market,
+            )
+            fwd_ret, ret_1 = _compute_panel_forward_returns(training, horizon)
+            periods = _bars_per_year(interval, market)
             report = diagnose_factor_autopsy(
                 formula,
-                factor_mat[:is_end],
-                fwd_ret[:is_end],
-                raw_1bar_ret_is=ret_1[:is_end],
-                tradable_mask_is=bundle.tradable_mask[:is_end],
+                factor_mat,
+                fwd_ret,
+                raw_1bar_ret_is=ret_1,
+                tradable_mask_is=training.tradable_mask,
                 fee_bps=fee_bps,
                 horizon=horizon,
+                periods_per_year=periods,
             )
-            gp_tau = derive_gp2013_closed_form_tau(factor_mat[:is_end], fee_bps=fee_bps)
+            gp_tau = derive_gp2013_closed_form_tau(factor_mat, fee_bps=fee_bps)
             out = _sanitize_json_numbers(
                 {
                     "ok": True,
                     "data_source": data_source,
                     "symbols": used_syms,
                     "is_bars_slice": is_end,
+                    "timing_verified": timing_verified,
+                    "periods_per_year": periods,
+                    "horizon": horizon,
+                    "diagnostic_only": True,
+                    "live_unlock_allowed": False,
                     "report": report,
                     "gp2013_tau": gp_tau,
                 }
@@ -2334,7 +2415,7 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
                 recipe_raw["formula"] = formula
                 recipe_raw["market"] = market
                 recipe_raw["interval"] = interval
-                bundle, _, _ = _load_rigor_panel_bundle(wh_path, market=market, interval=interval, n_bars=96)
+                bundle, _, _, _ = _load_rigor_panel_bundle(wh_path, market=market, interval=interval, n_bars=96)
                 try:
                     inv = verify_formula_prefix_invariance(formula, bundle, atol=1e-10)
                 except Exception as err:  # noqa: BLE001
@@ -2414,6 +2495,10 @@ def handle_research_os_post(handler: Any, srv: Any, path: str, body: dict[str, A
             handler._send_json(out, 200)
             return True
 
+    except RuntimeConfigConflict:
+        code = "STALE_STATE" if path.startswith("/api/research/shadow/") else "CONFIG_CONFLICT"
+        handler._send_json({"ok": False, "code": code, "error": "研究状态或授权已变化，请刷新后重新确认"}, 409)
+        return True
     except Exception as err:  # noqa: BLE001
         handler._send_json({"ok": False, "error": sanitize_text(f"{type(err).__name__}: {err}")}, 400)
         return True

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -379,6 +380,38 @@ class FuturesRiskGuard:
         )
 
 
+def _qualified_closures(state: dict, venue: str, strategy: str, cutoff: datetime) -> int:
+    """合约按同一模拟状态中的独立开平仓计数，禁止以普通成交数组替代。"""
+    scope = state.get("paper_scope")
+    if (not isinstance(scope, dict) or not venue or strategy not in {"alpha_x", "alpha_x_regime", "meta_carry_4h"}
+            or state.get("execution_mode") != "paper" or state.get("venue") != venue
+            or state.get("strategy_mode") != strategy or scope.get("market") != "usdm_futures"
+            or scope.get("venue") != venue or scope.get("strategy_mode") != strategy
+            or not re.fullmatch("[0-9a-f]{32}", str(scope.get("paper_id", "")))):
+        return 0
+    rows = state.get("closed_trades")
+    if not isinstance(rows, list):
+        return 0
+    from quant_system.engine.paper_validation import evidence_time
+
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get("paper_scope") != scope:
+            continue
+        try:
+            ident = row["trade_id"]
+            if (not re.fullmatch("[0-9a-f]{32}", ident) or not row["symbol"].strip()
+                    or row["side"] not in ("LONG", "SHORT")
+                    or not all(_is_finite_real(row[k]) and row[k] > 0 for k in ("quantity", "entry_price", "exit_price"))
+                    or not _is_finite_real(row["pnl_usd"])
+                    or not evidence_time(row["opened_utc"]) <= evidence_time(row["closed_utc"]) <= cutoff):
+                return 0
+            seen.add(ident)
+        except (AttributeError, ValueError, KeyError, TypeError, OverflowError):
+            return 0
+    return len(seen)
+
+
 class CryptoLiveGate:
     """加密杠杆合约独立实盘门禁（绝不修改/削弱美股原有 check_live_gate）。"""
 
@@ -394,8 +427,18 @@ class CryptoLiveGate:
         allow_high_leverage_sandbox: bool = False,
         margin_mode: str = "ISOLATED",
         min_paper_trades: int = 5,
+        venue_id: str = "",
+        strategy_mode: str = "",
+        now: datetime | None = None,
     ) -> dict[str, Any]:
         reasons: list[str] = []
+        min_paper_trades = max(5, int(min_paper_trades))
+        cutoff = datetime.now(timezone.utc)
+        if now is not None:
+            if now.tzinfo is None:
+                reasons.append("合约决策时间缺少时区")
+            else:
+                cutoff = min(now, cutoff)
         if is_kill_switch_active(kill_switch_path or KILL_SWITCH_PATH):
             reasons.append("KILL_SWITCH 已激活")
 
@@ -430,30 +473,11 @@ class CryptoLiveGate:
 
         ledger_p = Path(futures_paper_ledger_path or FUTURES_PAPER_LEDGER_PATH)
         state_p = Path(paper_state_path) if paper_state_path is not None else None
-        fills_count = 0
-        any_valid_source = False
-        corrupt_sources = 0
-
-        for src_p in (ledger_p, state_p):
-            if src_p is None or not src_p.is_file():
-                continue
-            data = safe_read_json(src_p, default=None)
-            if not isinstance(data, dict):
-                corrupt_sources += 1
-                continue
-            any_valid_source = True
-            src_fills = len(data.get("fills") or data.get("closed_trades") or [])
-            if src_fills > fills_count:
-                fills_count = src_fills
-
-        if int(min_paper_trades) > 0:
-            if not any_valid_source:
-                if corrupt_sources > 0:
-                    reasons.append("合约模拟盘账本损坏，需重新生成验证")
-                else:
-                    reasons.append(f"尚未在合约模拟盘完成对账运行（请至少先跑通 {min_paper_trades} 笔合约模拟成交）")
-            elif fills_count < int(min_paper_trades):
-                reasons.append(f"合约模拟盘有效成交笔数不足 ({fills_count} / {min_paper_trades})")
+        src = state_p if state_p and state_p.is_file() else ledger_p
+        data = safe_read_json(src, default=None)
+        fills_count = _qualified_closures(data, venue_id, strategy_mode, cutoff) if isinstance(data, dict) else 0
+        if fills_count < min_paper_trades:
+            reasons.append(f"合约模拟盘有效成交笔数不足 ({fills_count} / {min_paper_trades})")
 
         return {
             "passed": len(reasons) == 0,

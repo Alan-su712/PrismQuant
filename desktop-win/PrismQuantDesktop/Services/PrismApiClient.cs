@@ -33,13 +33,20 @@ public sealed record LatencyTelemetrySnapshot(
 /// </summary>
 public sealed class PrismApiClient
 {
-    private readonly CookieContainer _cookies = new();
     private readonly HttpClient _http;
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<ApiResult>> _inflightGets = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(RequestScope, string), Lazy<Task<ApiResult>>> _inflightGets = new();
     private readonly object _latLock = new();
     private readonly Queue<long> _engineRttWindow = new(24);
-    private string _csrfToken = string.Empty;
-    private string _preAuthToken = string.Empty;
+    private static readonly object SessionGate = new();
+    private sealed class Session(RequestScope scope)
+    {
+        public readonly RequestScope Scope = scope;
+        public readonly CookieContainer Cookies = new();
+        public volatile string Token = string.Empty;
+        public volatile bool Required;
+        public bool Notified;
+    }
+    private Session? _session;
 
     private long _engineRttMs;
     private long _engineP50Ms;
@@ -95,6 +102,11 @@ public sealed class PrismApiClient
         try
         {
             if (TryReadFreshRustState(out cached)) return cached;
+            if (BackendHostService.NoLocalListener(RustBase))
+            {
+                SetRustState(false);
+                return false;
+            }
             bool ok = false;
             try
             {
@@ -124,7 +136,7 @@ public sealed class PrismApiClient
         foreach (var part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             int eq = part.IndexOf('=');
-            string k = eq < 0 ? part : part[..eq];
+            string k = Uri.UnescapeDataString(eq < 0 ? part : part[..eq]);
             if (!k.Equals(key, StringComparison.OrdinalIgnoreCase)) continue;
             string v = eq < 0 ? string.Empty : part[(eq + 1)..];
             try { return Uri.UnescapeDataString(v.Replace('+', ' ')).Trim(); }
@@ -150,13 +162,16 @@ public sealed class PrismApiClient
             case "/api/terminal/book-trades":
                 kind = RustKind.BookTrades; marketKey = "market"; rustPathAndQuery = "/rs/terminal/book-trades"; break;
             case "/api/terminal/klines":
-                kind = RustKind.Klines; marketKey = "market"; rustPathAndQuery = "/rs/terminal/klines"; timeoutMs = 2500; break;
+                kind = RustKind.Klines; marketKey = "market"; rustPathAndQuery = "/rs/terminal/klines"; timeoutMs = 5500; break;
             case "/api/realtime/mtm":
                 kind = RustKind.Mtm; marketKey = "domain"; rustPathAndQuery = "/rs/realtime/mtm"; break;
             default:
                 return false;
         }
         if (!string.Equals(GetQueryValue(query, marketKey), "crypto", StringComparison.OrdinalIgnoreCase)) return false;
+        // 快速通道只有默认行情源，不能接管指定渠道或产品的请求。
+        if (GetQueryValue(query, "venue") != null || GetQueryValue(query, "broker") != null ||
+            GetQueryValue(query, "product_type") != null) return false;
         rustPathAndQuery += "?" + query;
         return true;
     }
@@ -174,9 +189,7 @@ public sealed class PrismApiClient
             using var resp = await RustHttp.SendAsync(req, HttpCompletionOption.ResponseContentRead, cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
-                // HTTP 400 表示参数/场所不支持（如非 binance venue 或非 crypto），直接无感回落 Python 8770，不误标 Rust 引擎离线
-                if (resp.StatusCode != HttpStatusCode.BadRequest)
-                    SetRustState(false);
+                // 单个行情源返回错误时，本机引擎仍可服务其他订阅。
                 return null;
             }
             string raw = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
@@ -191,6 +204,10 @@ public sealed class PrismApiClient
                 LatencyMs = sw.ElapsedMilliseconds,
                 Data = data,
             };
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
         }
         catch
         {
@@ -303,7 +320,66 @@ public sealed class PrismApiClient
     }
 
     public string BaseUrl => BackendEndpointService.CurrentBaseUrl;
-    private string ActiveToken => !string.IsNullOrEmpty(_csrfToken) ? _csrfToken : _preAuthToken;
+    private readonly record struct RequestScope(long Version, string Endpoint)
+    {
+        internal bool Current => Version == DesktopCacheService.SessionVersion && Endpoint == BackendEndpointService.CurrentBaseUrl;
+    }
+
+    private RequestScope Capture()
+    {
+        lock (SessionGate) return new(DesktopCacheService.SessionVersion, BaseUrl);
+    }
+
+    private Session? SessionFor(RequestScope scope)
+    {
+        lock (SessionGate)
+        {
+            if (!scope.Current) return null;
+            if (_session?.Scope != scope) _session = new Session(scope);
+            return _session;
+        }
+    }
+
+    private Session? ReplaceSession(RequestScope scope, bool required = false)
+    {
+        lock (SessionGate)
+        {
+            if (!scope.Current) return null;
+            DesktopCacheService.ClearSession();
+            var next = scope with { Version = scope.Version + 1 };
+            if (!next.Current) return null;
+            return _session = new Session(next) { Required = required };
+        }
+    }
+
+    private void RequireLogin(Session session, bool suppress)
+    {
+        Session? next;
+        lock (SessionGate)
+        {
+            next = ReplaceSession(session.Scope, required: true);
+            if (next == null) return;
+            next.Notified = session.Notified || !suppress;
+        }
+        if (!suppress && !session.Notified && next.Scope.Current) OnAuthRequired?.Invoke();
+    }
+
+    // 标准容器不隔离同主机不同端口。仅从本次请求所属会话取用，迟到响应不得写入新容器。
+    private static void AddCookies(HttpRequestMessage request, Session session)
+    {
+        string value = session.Cookies.GetCookieHeader(request.RequestUri!);
+        if (value.Length > 0) request.Headers.TryAddWithoutValidation("Cookie", value);
+    }
+
+    private static void AcceptCookies(Uri uri, HttpResponseMessage response, Session session)
+    {
+        if (!response.Headers.TryGetValues("Set-Cookie", out var values)) return;
+        foreach (string value in values)
+            session.Cookies.SetCookies(uri, value);
+    }
+
+    private string ActiveToken(RequestScope scope) => SessionFor(scope)?.Token ?? string.Empty;
+    private static ApiResult Expired() => new() { Error = "会话或节点已切换，请重新核对操作结果" };
 
     public long LastLatencyMs { get; private set; }
     public LatencyTelemetrySnapshot LatestTelemetry
@@ -314,7 +390,11 @@ public sealed class PrismApiClient
                 return new LatencyTelemetrySnapshot(_engineRttMs, _engineP50Ms, _marketFeedMs, _venueExecMs, _lastResearchMs, DateTime.UtcNow);
         }
     }
-    public bool AuthRequired { get; set; }
+    public bool AuthRequired
+    {
+        get => SessionFor(Capture())?.Required ?? false;
+        set { if (SessionFor(Capture()) is { } session) session.Required = value; }
+    }
     public event Action? OnAuthRequired;
     public event Action<long>? OnLatencyUpdated;
     public event Action<LatencyTelemetrySnapshot>? OnTelemetryUpdated;
@@ -336,12 +416,17 @@ public sealed class PrismApiClient
             || (_inner?.IsBypassed(host) ?? true);
     }
 
+    static PrismApiClient() => BackendEndpointService.EndpointChanged += _ =>
+    {
+        lock (SessionGate) DesktopCacheService.ClearSession();
+    };
+
     public PrismApiClient()
     {
         var handler = new SocketsHttpHandler
         {
-            CookieContainer = _cookies,
-            UseCookies = true,
+            UseCookies = false,
+            AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
             UseProxy = true,
             Proxy = new LoopbackBypassProxy(),
@@ -355,28 +440,41 @@ public sealed class PrismApiClient
             Timeout = Timeout.InfiniteTimeSpan,
         };
         _http.DefaultRequestHeaders.Add("Accept", "application/json");
-        BackendEndpointService.EndpointChanged += _ =>
-        {
-            _csrfToken = string.Empty;
-            _preAuthToken = string.Empty;
-        };
     }
 
-    private Uri BuildUri(string path)
+    private static Uri BuildUri(RequestScope scope, string path)
     {
-        if (Uri.TryCreate(path, UriKind.Absolute, out var abs)) return abs;
+        if (Uri.TryCreate(path, UriKind.Absolute, out var abs) && !abs.IsFile)
+        {
+            if (abs.GetLeftPart(UriPartial.Authority) != new Uri(scope.Endpoint).GetLeftPart(UriPartial.Authority))
+                throw new InvalidOperationException("请求地址与当前节点不匹配");
+            return abs;
+        }
         string p = path.StartsWith('/') ? path : "/" + path;
-        return new Uri(BaseUrl + p);
+        return new Uri(scope.Endpoint + p);
     }
 
     public async Task<HttpResponseMessage?> OpenStreamAsync(string path, CancellationToken ct)
     {
         try
         {
-            var req = new HttpRequestMessage(HttpMethod.Get, BuildUri(path));
-            req.Headers.Add("Origin", BaseUrl);
+            var scope = Capture();
+            using var req = new HttpRequestMessage(HttpMethod.Get, BuildUri(scope, path));
+            req.Headers.Add("Origin", scope.Endpoint);
             req.Headers.Add("Accept", "text/event-stream");
-            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (SessionFor(scope) is not { } session) return null;
+            AddCookies(req, session);
+            var response = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (scope.Current && response.StatusCode == HttpStatusCode.Unauthorized)
+                RequireLogin(session, suppress: false);
+            if (scope.Current)
+            {
+                try { if (response.IsSuccessStatusCode) AcceptCookies(req.RequestUri!, response, session); }
+                catch (CookieException) { response.Dispose(); return null; }
+                return response;
+            }
+            response.Dispose();
+            return null;
         }
         catch
         {
@@ -384,27 +482,22 @@ public sealed class PrismApiClient
         }
     }
 
-    public async Task<string> EnsureCsrfTokenAsync(bool forceRefresh = false)
+    public Task<string> EnsureCsrfTokenAsync(bool forceRefresh = false)
+        => EnsureCsrfTokenAsync(Capture(), forceRefresh);
+
+    private async Task<string> EnsureCsrfTokenAsync(RequestScope scope, bool forceRefresh = false)
     {
-        if (forceRefresh)
-        {
-            _csrfToken = string.Empty;
-            _preAuthToken = string.Empty;
-        }
-        if (!string.IsNullOrEmpty(ActiveToken)) return ActiveToken;
-        var res = await SendAsync(HttpMethod.Get, "/api/auth/status", null, suppressAuthEvent: true, allowCsrfRetry: false, timeoutSec: 20).ConfigureAwait(false);
-        if (res.Ok)
-        {
-            var csrf = res.Data.GetStr("csrf_token");
-            var pre = res.Data.GetStr("pre_auth_token");
-            if (!string.IsNullOrEmpty(csrf)) _csrfToken = csrf;
-            if (!string.IsNullOrEmpty(pre)) _preAuthToken = pre;
-        }
-        return ActiveToken;
+        if (SessionFor(scope) is not { } session) return string.Empty;
+        if (forceRefresh) session.Token = string.Empty;
+        string active = session.Token;
+        if (!string.IsNullOrEmpty(active)) return active;
+        var res = await SendAsync(scope, HttpMethod.Get, "/api/auth/status", null, suppressAuthEvent: true, allowCsrfRetry: false, timeoutSec: 20).ConfigureAwait(false);
+        return res.Ok && scope.Current ? ActiveToken(scope) : string.Empty;
     }
 
     public static string BuildGetCacheKey(string baseUrl, string path)
-        => $"api_get_{baseUrl}|{path}";
+        => path.StartsWith("/api/terminal/", StringComparison.Ordinal) && path.Contains("market=tradfi", StringComparison.Ordinal)
+            ? $"api_get_{baseUrl}|{MarketChannel.SessionMode}|{path}" : $"api_get_{baseUrl}|{path}";
 
     private static bool IsCacheableGetPath(string path)
     {
@@ -419,10 +512,15 @@ public sealed class PrismApiClient
     /// <summary>0ms 同步读取任意 GET 接口的客户端 SWR 缓存（默认不阻塞读盘，适合 UI 切页秒出）。</summary>
     public bool TryGetCachedGet(string path, out JsonElement data, out DateTime savedUtc, TimeSpan? maxAge = null, bool memoryOnly = false)
     {
-        string ck = BuildGetCacheKey(BaseUrl, path);
-        return memoryOnly
+        var scope = Capture();
+        string ck = BuildGetCacheKey(scope.Endpoint, path);
+        bool hit = memoryOnly
             ? DesktopCacheService.TryGetMemoryOnly(ck, out data, out savedUtc, maxAge)
             : DesktopCacheService.TryGet(ck, out data, out savedUtc, maxAge);
+        if (scope.Current) return hit;
+        data = default;
+        savedUtc = default;
+        return false;
     }
 
     /// <summary>
@@ -433,8 +531,7 @@ public sealed class PrismApiClient
     {
         if (!forceNetwork && freshTtl > TimeSpan.Zero && IsCacheableGetPath(path))
         {
-            string ck = BuildGetCacheKey(BaseUrl, path);
-            if (DesktopCacheService.TryGetMemoryOnly(ck, out var cached, out _, freshTtl))
+            if (TryGetCachedGet(path, out var cached, out _, freshTtl, memoryOnly: true))
             {
                 return Task.FromResult(new ApiResult
                 {
@@ -453,73 +550,186 @@ public sealed class PrismApiClient
     {
         // 剃刀计划 Single-Flight GET 去重合并：同一时刻多个视图/心跳并发请求相同 GET 接口时自动复用单次请求，
         // 彻底消除冷启与切页期间 /api/status、/api/realtime/mtm、/api/crypto/omni 的重复请求风暴！
+        var scope = Capture();
         if (path.Equals("/api/ping", StringComparison.OrdinalIgnoreCase))
-            return SendAsync(HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec);
-
-        string key = $"{BaseUrl}|{path}";
-        if (_inflightGets.TryGetValue(key, out var existing) && !existing.IsCompleted)
-            return existing;
-
-        var task = SendGetCoalescedAsync(key, path, suppressAuthEvent, timeoutSec);
-        _inflightGets[key] = task;
-        return task;
+            return SendAsync(scope, HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec);
+        return _inflightGets.GetOrAdd((scope, path), _ =>
+            new Lazy<Task<ApiResult>>(() => SendGetCoalescedAsync(scope, path, suppressAuthEvent, timeoutSec))).Value;
     }
 
-    private async Task<ApiResult> SendGetCoalescedAsync(string key, string path, bool suppressAuthEvent, int timeoutSec)
+    private async Task<ApiResult> SendGetCoalescedAsync(RequestScope scope, string path, bool suppressAuthEvent, int timeoutSec)
     {
         try
         {
+            string cacheKey = BuildGetCacheKey(scope.Endpoint, path);
             // 加密高频三路径优先走 Rust 热通道；返回 null（非加密/Rust 离线/超时/字段不合格）即无感回落 Python。
-            var res = await TryRustGetAsync(path).ConfigureAwait(false)
-                ?? await SendAsync(HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec).ConfigureAwait(false);
+            var res = BackendEndpointService.IsLocalManaged ? await TryRustGetAsync(path).ConfigureAwait(false) : null;
+            res ??= await SendAsync(scope, HttpMethod.Get, path, null, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec).ConfigureAwait(false);
+            if (!scope.Current) return res.StatusCode == 401 ? res : Expired();
             if (res.Ok && IsCacheableGetPath(path) && res.Data.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
             {
-                DesktopCacheService.Set(BuildGetCacheKey(BaseUrl, path), res.Data);
+                DesktopCacheService.SetForSession(cacheKey, res.Data, scope.Version);
             }
             return res;
         }
         finally
         {
-            _inflightGets.TryRemove(key, out _);
+            _inflightGets.TryRemove((scope, path), out _);
         }
+    }
+
+    private static bool MatchesReceipt(JsonElement receipt, JsonObject order, string venue, string product, string orderId, string status)
+    {
+        if (receipt.ValueKind != JsonValueKind.Object || string.IsNullOrWhiteSpace(orderId)) return false;
+        var seen = new HashSet<string>();
+        foreach (var field in receipt.EnumerateObject())
+        {
+            if (!seen.Add(field.Name)) return false;
+            if (field.Name == "ok" && field.Value.ValueKind != (status == "RECONCILED" ? JsonValueKind.False : JsonValueKind.True))
+                return false;
+            var expected = field.Name switch
+            {
+                "venue" or "broker" => venue,
+                "product_type" => product,
+                "order_id" => orderId,
+                "status" => status,
+                "market" or "mode" or "symbol" or "side" or "client_intent_id" or "order_type" or "size_mode"
+                    or "limit_price" or "amount" => order[field.Name]?.ToString(),
+                _ => null
+            };
+            if (expected == null) continue;
+            if (field.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Number)) return false;
+            string actual = field.Value.ToString();
+            if (field.Name is "limit_price" or "amount")
+            {
+                if (!decimal.TryParse(expected, NumberStyles.Float, CultureInfo.InvariantCulture, out var a)
+                    || !decimal.TryParse(actual, NumberStyles.Float, CultureInfo.InvariantCulture, out var b) || a != b)
+                    return false;
+            }
+            else if (!string.Equals(expected, actual, field.Name is "client_intent_id" or "order_id"
+                ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
     }
 
     public async Task<ApiResult> PostAsync(string path, object? payload = null, bool suppressAuthEvent = false, int timeoutSec = 45)
     {
-        if (string.IsNullOrEmpty(ActiveToken))
-            await EnsureCsrfTokenAsync().ConfigureAwait(false);
-        return await SendAsync(HttpMethod.Post, path, payload ?? new { }, suppressAuthEvent, allowCsrfRetry: true, timeoutSec: timeoutSec).ConfigureAwait(false);
+        var scope = Capture();
+        string route;
+        try { route = BuildUri(scope, path).AbsolutePath; }
+        catch (Exception e) when (e is UriFormatException or InvalidOperationException)
+        {
+            return new ApiResult { Error = "请求地址与当前节点不匹配" };
+        }
+        if (route.Equals("/api/auth/logout", StringComparison.OrdinalIgnoreCase))
+        {
+            // 先结束本地会话。旧凭据只交给这一次注销，失败和迟到回执均不再写回。
+            if (SessionFor(scope) is not { } old || ReplaceSession(scope) is not { } next) return Expired();
+            return await SendAsync(next.Scope, HttpMethod.Post, path, payload, suppressAuthEvent,
+                allowCsrfRetry: false, timeoutSec: timeoutSec, logout: old).ConfigureAwait(false);
+        }
+        if (string.IsNullOrEmpty(ActiveToken(scope)))
+            await EnsureCsrfTokenAsync(scope).ConfigureAwait(false);
+        if (!scope.Current) return Expired();
+        if (route == "/api/terminal/order" && payload != null &&
+            JsonSerializer.SerializeToNode(payload) is JsonObject order && order["mode"]?.ToString() == "live" &&
+            order["client_intent_id"] == null)
+        {
+            // 仅保存待核实的随机编号。重启、报价拒绝和响应丢失都不产生新编号。
+            var fields = new[] { "market", "symbol", "side", "order_type", "size_mode", "amount", "limit_price" };
+            var data = JsonSerializer.SerializeToUtf8Bytes(fields.Select(k => order[k]));
+            var name = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
+            bool crypto = string.Equals(order["market"]?.ToString(), "crypto", StringComparison.OrdinalIgnoreCase);
+            string venue = (order["venue"] ?? order["broker"])?.ToString().ToLowerInvariant() ?? (crypto ? "binance" : "schwab");
+            string product = order["product_type"]?.ToString().ToLowerInvariant() ?? (crypto ? "spot" : "equity");
+            string dir = Path.Combine(DesktopPaths.DataRoot, "pending-orders");
+            var scoped = JsonSerializer.SerializeToUtf8Bytes(new { scope.Endpoint, venue, product, name });
+            string file = Path.Combine(dir, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(scoped)));
+            try
+            {
+                Directory.CreateDirectory(dir);
+                // 旧记录只有编号，没有端点证据；不能猜测归属，也不能在新端点另发一笔。
+                if (File.Exists(Path.Combine(dir, name)))
+                    return new ApiResult { Error = "旧版委托缺少节点记录，请先核对原委托" };
+                if (!File.Exists(file))
+                {
+                    using var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    output.Write(Guid.NewGuid().ToByteArray());
+                    output.Flush(true);
+                }
+                string id = new Guid(File.ReadAllBytes(file)).ToString("N");
+                order["client_intent_id"] = id;
+                var result = await SendAsync(scope, HttpMethod.Post, path, order, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec).ConfigureAwait(false);
+                if (!scope.Current) return Expired();
+                bool resolved = result.StatusCode == 409 && result.Data.GetStr("code") == "ORDER_RECONCILED"
+                    && !string.IsNullOrEmpty(result.Data.GetStr("order_id"));
+                if (!result.Ok && !resolved) return result;
+                var details = result.Data.GetObj("result");
+                string orderId = (resolved ? result.Data : details).GetStr("order_id");
+                string status = resolved ? "RECONCILED" : details.GetStr("status");
+                if ((!resolved && (!result.Data.GetBool(false, "ok") || status is not ("SUBMITTED" or "FILLED")))
+                    || !MatchesReceipt(result.Data, order, venue, product, orderId, status)
+                    || (result.Data.TryGetProperty("result", out _) && !MatchesReceipt(details, order, venue, product, orderId, status)))
+                    return new ApiResult { Error = "未确认委托，请先核对订单" };
+                if (new Guid(File.ReadAllBytes(file)).ToString("N") == id) File.Delete(file);
+                return result;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return new ApiResult { Error = "委托编号无法核实，请先核对订单" };
+            }
+        }
+        return await SendAsync(scope, HttpMethod.Post, path, payload ?? new { }, suppressAuthEvent, allowCsrfRetry: route != "/api/terminal/manual-live", timeoutSec: timeoutSec).ConfigureAwait(false);
     }
 
     public async Task<ApiResult> DeleteAsync(string path, object? payload = null, bool suppressAuthEvent = false, int timeoutSec = 45)
     {
-        if (string.IsNullOrEmpty(ActiveToken))
-            await EnsureCsrfTokenAsync().ConfigureAwait(false);
-        return await SendAsync(HttpMethod.Delete, path, payload, suppressAuthEvent, allowCsrfRetry: true, timeoutSec: timeoutSec).ConfigureAwait(false);
+        var scope = Capture();
+        if (string.IsNullOrEmpty(ActiveToken(scope)))
+            await EnsureCsrfTokenAsync(scope).ConfigureAwait(false);
+        return await SendAsync(scope, HttpMethod.Delete, path, payload, suppressAuthEvent, allowCsrfRetry: true, timeoutSec: timeoutSec).ConfigureAwait(false);
     }
 
-    private async Task<ApiResult> SendAsync(HttpMethod method, string path, object? payload, bool suppressAuthEvent, bool allowCsrfRetry = true, int timeoutSec = 45)
+    private async Task<ApiResult> SendAsync(RequestScope scope, HttpMethod method, string path, object? payload, bool suppressAuthEvent, bool allowCsrfRetry = true, int timeoutSec = 45, Session? logout = null)
     {
         var sw = Stopwatch.StartNew();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Clamp(timeoutSec, 5, 300)));
         try
         {
-            using var req = new HttpRequestMessage(method, BuildUri(path));
-            req.Headers.Add("Origin", BaseUrl);
+            if ((logout ?? SessionFor(scope)) is not { } session) return Expired();
+            using var req = new HttpRequestMessage(method, BuildUri(scope, path));
+            req.Headers.Add("Origin", scope.Endpoint);
+            AddCookies(req, session);
+            bool setup = method == HttpMethod.Post && req.RequestUri!.AbsolutePath.Equals("/api/auth/setup", StringComparison.OrdinalIgnoreCase);
+            JsonValueKind protection = JsonValueKind.Undefined;
+            string? admin = null;
             if (method != HttpMethod.Get)
             {
-                string activeTok = ActiveToken;
+                string activeTok = session.Token;
                 if (!string.IsNullOrEmpty(activeTok))
                     req.Headers.Add("X-PrismQuant-Token", activeTok);
                 if (payload is not null || method == HttpMethod.Post)
                 {
                     string json = JsonSerializer.Serialize(payload ?? new { });
+                    if (setup)
+                    {
+                        using var sent = JsonDocument.Parse(json);
+                        var body = sent.RootElement;
+                        if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("enabled", out var flag)
+                            || flag.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+                            || !body.TryGetProperty("username", out var user) || user.ValueKind != JsonValueKind.String
+                            || string.IsNullOrWhiteSpace(admin = user.GetString()?.Trim()))
+                            return new ApiResult { Error = "请核实管理员和登录保护状态" };
+                        protection = flag.ValueKind;
+                    }
                     req.Content = new StringContent(json, Encoding.UTF8, "application/json");
                 }
             }
 
+            if (!scope.Current) return Expired();
             using var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false);
             string raw = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            if (!scope.Current) return Expired();
             sw.Stop();
             RecordLatencySample(path, sw.ElapsedMilliseconds);
 
@@ -536,41 +746,58 @@ public sealed class PrismApiClient
                 catch { }
             }
 
-            if (parsed && root.ValueKind == JsonValueKind.Object)
+            if (!scope.Current) return Expired();
+            if (logout == null && resp.IsSuccessStatusCode)
             {
-                string tok = root.GetStr("csrf_token");
-                if (!string.IsNullOrEmpty(tok)) _csrfToken = tok;
-                string preTok = root.GetStr("pre_auth_token");
-                if (!string.IsNullOrEmpty(preTok)) _preAuthToken = preTok;
-            }
-
-            if (string.Equals(path, "/api/auth/logout", StringComparison.OrdinalIgnoreCase) && resp.IsSuccessStatusCode)
-            {
-                _csrfToken = string.Empty;
+                lock (SessionGate)
+                {
+                    if (!scope.Current) return Expired();
+                    bool reset = method == HttpMethod.Post && req.RequestUri!.AbsolutePath == "/api/auth/reset-totp";
+                    if (setup || reset || method == HttpMethod.Post && req.RequestUri!.AbsolutePath.Equals("/api/auth/login", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (setup)
+                        {
+                            if (root.ValueKind != JsonValueKind.Object
+                                || !root.TryGetProperty("ok", out var ok) || ok.ValueKind != JsonValueKind.True
+                                || !root.TryGetProperty("authenticated", out var auth) || auth.ValueKind != JsonValueKind.True
+                                || !root.TryGetProperty("enabled", out var flag) || flag.ValueKind != protection
+                                || !root.TryGetProperty("username", out var user) || user.ValueKind != JsonValueKind.String
+                                || user.GetString() != admin)
+                                return new ApiResult { Error = "管理员登录保护回执未核实" };
+                        }
+                        else if (reset && (!MarketChannel.Confirmed(root, "ok") || !MarketChannel.Confirmed(root, "authenticated")
+                            || string.IsNullOrWhiteSpace(root.GetStr("csrf_token"))))
+                            return new ApiResult { Error = "登录状态未确认" };
+                        else if (!root.GetBool(false, "ok", "authenticated") || !root.GetBool(true, "authenticated"))
+                            return new ApiResult { Error = "登录状态未确认" };
+                        if (ReplaceSession(scope) is not { } next) return Expired();
+                        session = next;
+                    }
+                    AcceptCookies(req.RequestUri!, resp, session);
+                    string tok = root.GetStr("csrf_token");
+                    if (string.IsNullOrEmpty(tok)) tok = root.GetStr("pre_auth_token");
+                    if (!string.IsNullOrEmpty(tok)) session.Token = tok;
+                }
             }
 
             int code = (int)resp.StatusCode;
             if (code == 403 && allowCsrfRetry && method != HttpMethod.Get)
             {
                 string errCode = parsed ? root.GetStr("code") : string.Empty;
-                bool isCsrf403 = string.IsNullOrEmpty(errCode)
-                    || string.Equals(errCode, "CSRF_INVALID", StringComparison.OrdinalIgnoreCase);
-                if (isCsrf403)
+                if (string.Equals(errCode, "CSRF_INVALID", StringComparison.OrdinalIgnoreCase))
                 {
-                    string refreshed = await EnsureCsrfTokenAsync(forceRefresh: true).ConfigureAwait(false);
-                    if (!string.IsNullOrEmpty(refreshed))
+                    string refreshed = await EnsureCsrfTokenAsync(scope, forceRefresh: true).ConfigureAwait(false);
+                    if (!scope.Current) return Expired();
+                    // 过期后只允许预览与急停重试。授权、委托和恢复都需要用户重新确认。
+                    if (!string.IsNullOrEmpty(refreshed) && method == HttpMethod.Post
+                        && req.RequestUri?.AbsolutePath is "/api/terminal/order-preview" or "/api/kill")
                     {
-                        return await SendAsync(method, path, payload, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec).ConfigureAwait(false);
+                        return await SendAsync(scope, method, path, payload, suppressAuthEvent, allowCsrfRetry: false, timeoutSec: timeoutSec).ConfigureAwait(false);
                     }
                 }
             }
 
-            if (code == 401)
-            {
-                _csrfToken = string.Empty;
-                AuthRequired = true;
-                if (!suppressAuthEvent) OnAuthRequired?.Invoke();
-            }
+            if (code == 401 && logout == null) RequireLogin(session, suppressAuthEvent);
 
             string err = parsed ? root.GetStr("error") : string.Empty;
             if (string.IsNullOrEmpty(err) && !resp.IsSuccessStatusCode)
@@ -594,7 +821,7 @@ public sealed class PrismApiClient
                 Ok = false,
                 StatusCode = 0,
                 LatencyMs = sw.ElapsedMilliseconds,
-                Error = ex.Message,
+                Error = ex is CookieException ? "会话标记无效" : ex.Message,
             };
         }
     }
@@ -667,7 +894,7 @@ public static class JsonExt
         return false;
     }
 
-    public static JsonElement GetObj(this JsonElement el, params string[] names)
+    public static JsonElement GetObj(this JsonElement el, params ReadOnlySpan<string> names)
     {
         foreach (var n in names)
             if (el.TryProp(n, out var v) && v.ValueKind == JsonValueKind.Object)
@@ -675,13 +902,13 @@ public static class JsonExt
         return default;
     }
 
-    public static List<JsonElement> GetArr(this JsonElement el, params string[] names)
+    public static List<JsonElement> GetArr(this JsonElement el, params ReadOnlySpan<string> names)
     {
         foreach (var n in names)
         {
             if (el.TryProp(n, out var v) && v.ValueKind == JsonValueKind.Array)
             {
-                var list = new List<JsonElement>();
+                var list = new List<JsonElement>(v.GetArrayLength());
                 foreach (var item in v.EnumerateArray()) list.Add(item);
                 return list;
             }
@@ -689,7 +916,7 @@ public static class JsonExt
         return [];
     }
 
-    public static string GetStr(this JsonElement el, params string[] names)
+    public static string GetStr(this JsonElement el, params ReadOnlySpan<string> names)
     {
         foreach (var n in names)
         {
@@ -700,7 +927,7 @@ public static class JsonExt
         return string.Empty;
     }
 
-    public static double? GetDouble(this JsonElement el, params string[] names)
+    public static double? GetDouble(this JsonElement el, params ReadOnlySpan<string> names)
     {
         foreach (var n in names)
         {
@@ -714,7 +941,7 @@ public static class JsonExt
         return null;
     }
 
-    public static bool GetBool(this JsonElement el, bool fallback, params string[] names)
+    public static bool GetBool(this JsonElement el, bool fallback, params ReadOnlySpan<string> names)
     {
         foreach (var n in names)
         {

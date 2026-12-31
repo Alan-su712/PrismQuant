@@ -11,6 +11,8 @@ from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc, generate_client_order_id
 from quant_system.venues.base import (
+    confirmed_fill,
+    SpotPosition,
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
@@ -21,16 +23,22 @@ from quant_system.venues.base import (
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
+    spot_limit_terms,
+    spot_available,
+    verified_spot_open_orders,
+    verified_spot_order,
+    verified_spot_submission,
+    verify_order_terms,
     unpack_place_limit_args,
 )
 from quant_system.venues.crypto_protocol import (
+    guarded_spot_submission,
     DEFAULT_OKX_BASE_URL,
     IDEMPOTENT_HTTP_METHODS,
     OKX_FALLBACK_BASES,
     execute_okx_v5_signed_request,
     execute_public_request,
     filter_query_items,
-    format_decimal as _fmt_decimal,
     sync_okx_server_time,
     unwrap_okx_v5_payload,
 )
@@ -188,6 +196,7 @@ class OKXSpotClient:
             clear_cache_on_drift=self._auto_sync_time,
             on_base_switch=self._set_base_url,
             dict_only=True,
+            strict_rows=path == "/api/v5/trade/orders-pending",
         )
 
     def quotes(self, symbols: Sequence[str]) -> dict[str, Quote]:
@@ -279,31 +288,34 @@ class OKXSpotClient:
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
         acct = str(account_id or "okx-spot").strip() or "okx-spot"
         data = self._signed_request("GET", "/api/v5/account/balance")
-        if not data:
-            return acct, 0.0, {}
-        details = data[0].get("details") or []
+        if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+            raise BrokerError("blocked", "OKX 交易账户余额快照缺失或存在歧义")
+        details = data[0].get("details")
         if not isinstance(details, list):
-            details = []
+            raise BrokerError("blocked", "OKX 缺少账户资产明细")
 
         cash = 0.0
         positions: dict[str, Position] = {}
+        seen: set[str] = set()
         for row in details:
-            if not isinstance(row, dict):
-                continue
-            ccy = str(row.get("ccy") or "").strip().upper()
-            if not ccy:
-                continue
-            liab = to_float(row.get("liab"))
-            if liab > 1e-6:
-                raise BrokerError("blocked", f"检测到 OKX {ccy} 杠杆负债 ({liab})，系统仅支持纯现货币币")
-            cash_bal = to_float(row.get("cashBal", row.get("eq")))
-            avail_bal = to_float(row.get("availBal"), default=cash_bal)
-            if cash_bal < -1e-6:
-                raise BrokerError("blocked", f"检测到 OKX {ccy} 负余额 ({cash_bal})，已阻断")
+            if not isinstance(row, dict) or not isinstance(row.get("ccy"), str):
+                raise BrokerError("blocked", "OKX 现货资产明细无效")
+            ccy = row["ccy"].strip().upper()
+            if not ccy or ccy in seen:
+                raise BrokerError("blocked", "OKX 资产币种缺失或重复")
+            seen.add(ccy)
+            if to_float(row.get("liab", 0), -1.0) != 0:
+                raise BrokerError("blocked", "OKX 杠杆负债未知或非零，仅支持纯现货")
+            # 统一账户权益可能含衍生品盈亏，不能用 eq 代替现货数量。
+            cash_bal = to_float(row.get("cashBal"), -1.0)
+            avail_bal = to_float(row.get("availBal", 0), -1.0)
+            if not 0 <= avail_bal <= cash_bal:
+                raise BrokerError("blocked", "OKX 可用余额与现货总量不符")
+            avail_bal = min(spot_available(row.get("availBal", 0)), spot_available(row["cashBal"]))
             if ccy == "USDT":
-                cash = round(max(0.0, avail_bal), 6)
+                cash = avail_bal
                 continue
-            if ccy in _CASH_CCYS or cash_bal <= 1e-8:
+            if ccy in _CASH_CCYS or cash_bal == 0:
                 continue
             sym = f"{ccy}USDT"
             avg_px = to_float(
@@ -311,7 +323,7 @@ class OKXSpotClient:
                 default=self._last_prices.get(sym, 0.0),
             )
             mkt_val = to_float(row.get("eqUsd"), default=round(cash_bal * avg_px, 4))
-            positions[sym] = Position(symbol=sym, quantity=cash_bal, avg_price=avg_px, market_value=mkt_val)
+            positions[sym] = SpotPosition(symbol=sym, quantity=cash_bal, available_quantity=avail_bal, avg_price=avg_px, market_value=mkt_val)
         return acct, cash, positions
 
     def open_orders(
@@ -323,16 +335,18 @@ class OKXSpotClient:
     ) -> list[OpenOrder]:
         del account_id
         ref = ensure_utc(now) if now is not None else ensure_utc(self._clock())
-        params: list[tuple[str, Any]] = [("instType", "SPOT")]
+        page_size = 100
+        params: list[tuple[str, Any]] = [("instType", "SPOT"), ("limit", page_size)]
         if symbol:
             params.append(("instId", to_venue_symbol(symbol, self.venue_id)))
         rows = self._signed_request("GET", "/api/v5/trade/orders-pending", params=params)
+        rows = verified_spot_open_orders(rows, "sz", id_key="ordId", symbol_key="instId")
+        if len(rows) >= page_size:
+            raise BrokerError("blocked", "OKX 现货挂单首个分页已满，无法核实完整列表")
         orders: list[OpenOrder] = []
         for row in rows:
-            oid = str(row.get("ordId") or "").strip()
-            sym = from_venue_symbol(str(row.get("instId") or ""), self.venue_id)
-            if not oid or not sym:
-                continue
+            oid = str(row["ordId"]).strip()
+            sym = from_venue_symbol(row["instId"], self.venue_id)
             status = _normalize_okx_status(row.get("state"))
             if status in {"FILLED", "CANCELED", "REJECTED"}:
                 continue
@@ -367,7 +381,7 @@ class OKXSpotClient:
             return to_venue_symbol(cached, self.venue_id), raw
         raise BrokerError("rejected", f"OKX Spot 订单 {raw} 缺少对应交易对 instId")
 
-    def place_limit(self, *args: Any, **kwargs: Any) -> str:
+    def place_limit(self, *args: Any, report_submission: Any = None, pre_submit_check: Callable[[], bool] | None = None, **kwargs: Any) -> str:
         kw = dict(kwargs)
         explicit_cid = kw.pop("client_order_id", None) or kw.pop("clOrdId", None)
         _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kw)
@@ -378,10 +392,7 @@ class OKXSpotClient:
             raise BrokerError("rejected", f"OKX 不支持的委托方向：{side}")
         if not (math.isfinite(float(qty)) and math.isfinite(float(limit_price))) or qty <= 0 or limit_price <= 0:
             raise BrokerError("rejected", "OKX 下单数量与限价必须为有限正数 (> 0)")
-        qty_str = _fmt_decimal(qty, 8 if float(qty) < 0.001 else 6)
-        px_str = _fmt_decimal(limit_price, 8 if float(limit_price) < 0.01 else 6)
-        if to_float(qty_str, 0.0) <= 0.0 or to_float(px_str, 0.0) <= 0.0:
-            raise BrokerError("rejected", "OKX 下单数量或限价经精度规整后为 0")
+        qty_str, px_str = spot_limit_terms(self, inst_id, norm_side, qty, limit_price, report_submission)
 
         cl_ord_id = str(explicit_cid or generate_client_order_id("PQOKS"))
         # 硬锁纯现货币币模式：tdMode="cash", ordType="limit"
@@ -394,16 +405,19 @@ class OKXSpotClient:
             "px": px_str,
             "clOrdId": cl_ord_id,
         }
-        rows = self._signed_request("POST", "/api/v5/trade/order", json_body=body)
-        if not rows:
-            raise BrokerError("other", "OKX 下单返回空 data")
+        with guarded_spot_submission(pre_submit_check):
+            rows = self._signed_request("POST", "/api/v5/trade/order", json_body=body)
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise BrokerError("other", "OKX 下单未返回唯一回执")
         first = rows[0]
-        s_code = str(first.get("sCode", "0")).strip()
-        if s_code != "0":
-            raise BrokerError("rejected", f"OKX 下单被拒绝 ({s_code}): {first.get('sMsg')}")
-        oid = str(first.get("ordId") or "").strip()
-        if not oid:
-            raise BrokerError("other", "OKX 下单未返回有效 ordId")
+        s_code = str(first.get("sCode")).strip()
+        if not s_code.isdecimal():
+            raise BrokerError("other", "OKX 下单回执不明确，须查单确认")
+        oid = verified_spot_submission(
+            first, inst_id, norm_side, float(qty_str), cl_ord_id, quantity_key="sz", client_key="clOrdId",
+            fill_key="accFillSz", symbol_key="instId", id_key="ordId", status_key="state",
+            report=report_submission, rejected=s_code != "0", price=float(px_str),
+        )
         self._order_symbols[oid] = internal_sym
         return oid
 
@@ -434,6 +448,8 @@ class OKXSpotClient:
                 if isinstance(row, dict) and str(row.get("clOrdId") or "").strip() == cid:
                     oid = str(row.get("ordId") or "").strip()
                     sym = from_venue_symbol(str(row.get("instId") or ""), self.venue_id)
+                    row = verified_spot_order(row, to_venue_symbol(sym, self.venue_id), id_key="ordId",
+                                              symbol_key="instId", client_ref=("clOrdId", cid))
                     if oid:
                         self._order_symbols[oid] = sym
                     return {
@@ -442,8 +458,8 @@ class OKXSpotClient:
                         "symbol": sym,
                         "side": str(row.get("side") or "").strip().upper(),
                         "quantity": to_float(row.get("sz")),
-                        "filled_quantity": to_float(row.get("accFillSz")),
-                        "limit_price": to_float(row.get("px")),
+                        "filled_quantity": confirmed_fill(row.get("accFillSz"), row.get("state")),
+                        "limit_price": to_float(row.get("price")),
                         "status": _normalize_okx_status(row.get("state")),
                     }
             return None
@@ -461,23 +477,23 @@ class OKXSpotClient:
             raise
         if not rows or not isinstance(rows[0], dict):
             return None
-        item = rows[0]
-        oid = str(item.get("ordId") or "").strip()
-        sym = from_venue_symbol(str(item.get("instId") or venue_sym), self.venue_id)
+        item = verified_spot_order(rows, venue_sym, id_key="ordId", symbol_key="instId", client_ref=("clOrdId", cid))
+        oid = str(item["ordId"]).strip()
+        sym = from_venue_symbol(item["instId"], self.venue_id)
         if oid:
             self._order_symbols[oid] = sym
         return {
             "order_id": oid,
-            "client_order_id": str(item.get("clOrdId") or cid),
+            "client_order_id": item["clOrdId"],
             "symbol": sym,
             "side": str(item.get("side") or "").strip().upper(),
             "quantity": to_float(item.get("sz")),
-            "filled_quantity": to_float(item.get("accFillSz")),
-            "limit_price": to_float(item.get("px")),
+            "filled_quantity": confirmed_fill(item.get("accFillSz"), item.get("state")),
+            "limit_price": to_float(item.get("price")),
             "status": _normalize_okx_status(item.get("state")),
         }
 
-    def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
+    def get_order_status(self, *args: Any, expected_order: dict | None = None, **kwargs: Any) -> tuple[str, float]:
         _acct_id, order_id, explicit_sym = unpack_order_ref_args(*args, **kwargs)
         inst_id, raw_oid = self._resolve_inst_and_ord_id(order_id, explicit_sym)
         rows = self._signed_request(
@@ -485,10 +501,12 @@ class OKXSpotClient:
             "/api/v5/trade/order",
             params=[("instId", inst_id), ("ordId", raw_oid)],
         )
-        if not rows:
+        if not isinstance(rows, list) or not rows:
             raise BrokerError("other", f"OKX 未找到订单详情: {raw_oid}")
-        item = rows[0]
-        return _normalize_okx_status(item.get("state")), to_float(item.get("accFillSz"))
+        item = verified_spot_order(rows, inst_id, raw_oid, id_key="ordId", symbol_key="instId")
+        verify_order_terms(item, expected_order, "sz", "clOrdId")
+        status = _normalize_okx_status(item.get("state"))
+        return status, confirmed_fill(item.get("accFillSz"), status)
 
     def test_connection(self) -> dict[str, Any]:
         t0 = time.perf_counter()

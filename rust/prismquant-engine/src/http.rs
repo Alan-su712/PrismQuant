@@ -7,7 +7,7 @@
 //! - GET /rs/events  (text/event-stream)
 
 use crate::binance::{BinanceRest, WsHub, DEFAULT_MTM_SYMBOLS};
-use crate::state::{EngineState, Venue, MAX_CANDLES};
+use crate::state::{Candle, EngineState, Venue, MAX_CANDLES};
 use crate::util::{display_pair, fmt_hhmmss, normalize_interval, normalize_symbol, now_ms, price_decimals, qty_decimals, round_to};
 use crate::win;
 use axum::extract::{Query, State};
@@ -89,7 +89,8 @@ async fn book_trades(State(ctx): State<Arc<AppCtx>>, Query(q): Query<HashMap<Str
     let Some(book) = ctx.state.books.get(&key).map(|b| b.clone()) else {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "book unavailable").into_response();
     };
-    if book.bids.is_empty() && book.asks.is_empty() && book.trades.is_empty() {
+    if book.bids.is_empty() || book.asks.is_empty() ||
+        now_ms() - book.ws_ms.max(book.rest_ms) >= crate::binance::BOOK_STALE_MS {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "upstream depth empty").into_response();
     }
 
@@ -128,6 +129,10 @@ async fn book_trades(State(ctx): State<Arc<AppCtx>>, Query(q): Query<HashMap<Str
             "market": "crypto",
             "venue": venue.as_str(),
             "depth_mode": "l2_orderbook",
+            "feed_source": if venue == Venue::Spot { "binance_spot_l2" } else { "binance_perpetual_l2" },
+            "product_type": if venue == Venue::Spot { "spot" } else { "perpetual" },
+            "size_unit": "base",
+            "base_currency": symbol.trim_end_matches("USDT"),
             "tape_mode": "tick_live",
             "healthy": true,
             "bid": bid,
@@ -147,6 +152,26 @@ async fn book_trades(State(ctx): State<Arc<AppCtx>>, Query(q): Query<HashMap<Str
         }
     }))
     .into_response()
+}
+
+#[derive(serde::Serialize)]
+struct Chart {
+    symbol: String,
+    interval: &'static str,
+    market: &'static str,
+    product_type: &'static str,
+    feed_source: &'static str,
+    venue: &'static str,
+    candles: Vec<Candle>,
+    from_snapshot: bool,
+    updated_ms: i64,
+}
+
+#[derive(serde::Serialize)]
+struct ChartResponse {
+    ok: bool,
+    source: &'static str,
+    klines: Chart,
 }
 
 async fn klines(State(ctx): State<Arc<AppCtx>>, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
@@ -178,42 +203,36 @@ async fn klines(State(ctx): State<Arc<AppCtx>>, Query(q): Query<HashMap<String, 
     }
     ctx.rest.ensure_klines(&ctx.state, venue, &symbol, interval, limit).await;
 
-    let candles: Vec<Value> = match ctx.state.klines.get(&key) {
+    let (candles, from_snapshot, updated_ms) = match ctx.state.klines.get(&key) {
         Some(series) => {
+            if series.depth == 0 || now_ms() - series.ws_ms.max(series.rest_ms) >= crate::binance::KLINE_STALE_MS {
+                return err_json(StatusCode::SERVICE_UNAVAILABLE, "行情正在重新同步").into_response();
+            }
             let skip = series.candles.len().saturating_sub(limit);
-            series
-                .candles
-                .iter()
-                .skip(skip)
-                .map(|c| {
-                    json!({
-                        "t": c.t,
-                        "o": c.o,
-                        "h": c.h,
-                        "l": c.l,
-                        "c": c.c,
-                        "v": c.v,
-                    })
-                })
-                .collect()
+            // 只在锁内复制紧凑的柱数据，离开锁后直接序列化，避免逐柱构建键值树。
+            (series.candles.range(skip..).copied().collect(), series.from_snapshot, series.ws_ms.max(series.rest_ms))
         }
-        None => Vec::new(),
+        None => (Vec::new(), false, 0),
     };
     if candles.is_empty() {
         return err_json(StatusCode::SERVICE_UNAVAILABLE, "kline upstream empty").into_response();
     }
 
-    Json(json!({
-        "ok": true,
-        "source": "rust_engine",
-        "klines": {
-            "symbol": symbol,
-            "interval": interval,
-            "venue": venue.as_str(),
-            "candles": candles,
-        }
-    }))
-    .into_response()
+    Json(ChartResponse {
+        ok: true,
+        source: "rust_engine",
+        klines: Chart {
+            symbol,
+            interval,
+            market: "crypto",
+            product_type: if venue == Venue::Spot { "spot" } else { "perpetual" },
+            feed_source: if venue == Venue::Spot { "binance_spot_klines" } else { "binance_perpetual_klines" },
+            venue: venue.as_str(),
+            candles,
+            from_snapshot,
+            updated_ms,
+        },
+    }).into_response()
 }
 
 async fn realtime_mtm(State(ctx): State<Arc<AppCtx>>, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {

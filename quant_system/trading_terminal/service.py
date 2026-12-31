@@ -5,6 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import json
 import math
+import re
 import threading
 import time
 import urllib.error
@@ -12,17 +13,24 @@ import urllib.parse
 import urllib.request
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import Any, Callable
 
 from quant_system.broker.base import BrokerError, Quote
 from quant_system.broker.paper_broker import PaperBroker
+from quant_system.broker.schwab_client import (
+    equity_limit_terms, schwab_display_trade, schwab_quote_fields as _schwab_quote_fields, schwab_trade_time_ms,
+)
+from quant_system.calendar import is_extended_23h_session, us_session_phase
+from quant_system.engine.journal import Journal, sanitize_text
+from quant_system.engine.paper_validation import MANUAL_STRATEGY, paper_scope, verified_paper_report
 from quant_system.data.market_data import fetch_market_klines
-from quant_system.engine.journal import sanitize_text
 from quant_system.paths import KILL_SWITCH_PATH, LIVE_LEDGER_PATH, RUNTIME
 from quant_system.runtime_config import load_runtime_config
 from quant_system.secrets_store import default_vault_path, get_vault_for_path
 from quant_system.security import TamperEvidentAuditChain
+from quant_system.trading_terminal.market_sources import DISPLAY_SKEW_MS, PublicCryptoFeed, positive, subscribed_us_book, supported
 
 CRYPTO_TERMINAL_SYMBOLS: tuple[str, ...] = (
     "BTCUSDT",
@@ -61,16 +69,46 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _fresh_ms(stamp: int) -> bool:
+    from quant_system.config import Settings
+
+    return 0 <= _utc_now().timestamp() * 1000 - stamp <= Settings.max_quote_age_s * 1000
+
+
+_DEFAULT_PREVIEW_UNIT = object()
+
+
+def _spot_tunnel() -> int:
+    from quant_system.net.market_proxy import read_pin, tunnel_port, tunnel_ready
+
+    try:
+        port = tunnel_port(read_pin())
+        return port if port and tunnel_ready(port) else 0
+    except OSError:
+        return 0
+
+
+def _usable_spot(book: dict, symbol: str, quote: Quote) -> bool:
+    return (book.get("market") == "crypto" and book.get("venue") == "binance"
+            and book.get("product_type") == "spot" and book.get("healthy") is True
+            and book.get("feed_source") == "binance_spot_l2" and book.get("symbol") == quote.symbol == symbol
+            and 0 < quote.bid <= quote.ask and math.isfinite(quote.ask)
+            and _fresh_ms(book.get("quote_time_ms") or book.get("received_ms") or 0))
+
+
+def _paper_source(book: dict[str, Any]) -> bool:
+    channel = (book.get("market"), book.get("venue"), book.get("product_type"))
+    return bool(book.get("healthy") and channel in {
+        ("tradfi", "schwab", "equity"), ("crypto", "binance", "spot"),
+    })
+
+
+_TAPE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="terminal-tape")
+
+
 def _http_get_bytes(url: str, timeout: float = 2.8) -> bytes:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "PrismQuant-Terminal/1.0",
-            "Accept": "application/json",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read(2 * 1024 * 1024)
+    from quant_system.net.market_proxy import public_bytes
+    return public_bytes(url, timeout, {"User-Agent": "PrismQuant-Terminal/1.0", "Accept": "application/json"}, 2 * 1024 * 1024)
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -152,6 +190,7 @@ class _CryptoPaperLedger:
 
     def _default_state(self) -> dict[str, Any]:
         return {
+            "paper_scope": {**paper_scope("binance", MANUAL_STRATEGY), "paper_id": uuid.uuid4().hex},
             "initial_capital": self._initial_capital,
             "cash": self._initial_capital,
             "fees_paid": 0.0,
@@ -160,6 +199,14 @@ class _CryptoPaperLedger:
             "fills": [],
             "updated_at": _utc_now().isoformat(),
         }
+
+    @property
+    def ledger_path(self) -> Path:
+        return self._path
+
+    def paper_scope(self) -> dict:
+        with self._lock:
+            return dict(self._data.get("paper_scope") or {})
 
     def _load_or_init(self) -> dict[str, Any]:
         if self._path.is_file():
@@ -172,11 +219,10 @@ class _CryptoPaperLedger:
                     loaded.setdefault("fees_paid", 0.0)
                     loaded.setdefault("initial_capital", self._initial_capital)
                     return loaded
-            except Exception:
-                pass
-        data = self._default_state()
-        _atomic_write_json(self._path, data)
-        return data
+            except (OSError, ValueError):
+                raise BrokerError("blocked", "模拟账本无法读取，已保留原文件") from None
+            raise BrokerError("blocked", "模拟账本缺少必要字段，已保留原文件")
+        return self._default_state()
 
     def _save(self) -> None:
         self._data["updated_at"] = _utc_now().isoformat()
@@ -339,7 +385,7 @@ class _CryptoPaperLedger:
             new_avg = ((old_q * old_avg) + (qty * fill_price)) / new_q if new_q > 0 else fill_price
             positions[symbol] = {
                 "quantity": new_q,
-                "avg_price": round(new_avg, 6),
+                "avg_price": new_avg,
                 "updated_at": _utc_now().isoformat(),
             }
         else:
@@ -367,15 +413,13 @@ class _CryptoPaperLedger:
             "side": side,
             "order_type": order_type,
             "quantity": qty,
-            "price": round(fill_price, 6),
+            "price": fill_price,
             "notional": round(notional, 4),
             "fee": round(fee, 6),
             "timestamp": _utc_now().isoformat(),
         }
         fills = self._data.setdefault("fills", [])
         fills.append(fill_row)
-        if len(fills) > 200:
-            del fills[:-200]
         self._save()
         return {"status": "FILLED", "order": None, "fill": fill_row}
 
@@ -489,6 +533,25 @@ class _CryptoPaperLedger:
             }
 
 
+def _merge_tail(previous, latest, interval, limit):
+    """仅拼接有交集的连续行情柱，缺口、乱序和回退都必须全量重取。"""
+    if not latest.get("ok") or latest.get("feed_source") != previous.get("feed_source"):
+        return None
+    old, new = previous["candles"], latest["candles"]
+    step = int(interval[:-1]) * {"m": 60, "h": 3600, "d": 86400}[interval[-1]]
+    if len(new) != 4 or new[-1]["t"] < old[-1]["t"] or new[0]["t"] > old[-1]["t"]:
+        return None
+    if any(b["t"] - a["t"] != step for a, b in zip(new, new[1:])):
+        return None
+    if new[0]["t"] not in {b["t"] for b in old[-4:]}:
+        return None
+    merged = [b for b in old if b["t"] < new[0]["t"]] + new
+    if len(merged) < limit:
+        return None
+    return {**latest, "candles": merged[-limit:], "count": limit,
+            **({"history_retry_at": previous["history_retry_at"]} if "history_retry_at" in previous else {})}
+
+
 class TradingTerminalService:
     """跨市场独立下单终端聚合与执行服务。"""
 
@@ -512,44 +575,59 @@ class TradingTerminalService:
         self._http_get = http_get or _http_get_bytes
         self._live_ledger_path = Path(live_ledger_path) if live_ledger_path is not None else LIVE_LEDGER_PATH
         self._live_broker_factory = live_broker_factory
+        self._manual_sessions: dict[str, tuple[bytes, object]] = {}
         self._lock = threading.RLock()
-        self._book_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
-        self._kline_cache: dict[tuple[str, str, str, int], tuple[float, dict[str, Any]]] = {}
+        self._book_cache: dict[tuple[str, ...], tuple[float, dict[str, Any]]] = {}
+        self._book_locks = [threading.Lock() for _ in range(64)]
+        self._kline_pending: dict[tuple, concurrent.futures.Future] = {}
+        self._kline_cache: dict[tuple, tuple[float, dict[str, Any]]] = {}
+        self._contract_values: dict[str, tuple[float, float | None]] = {}
         self._crypto_universe_cache: tuple[float, list[str]] | None = None
         self._tradfi_search_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
 
         self._tradfi_ledger_path = self._runtime_dir / "tradfi_paper_ledger.json"
         self._crypto_ledger_path = self._runtime_dir / "crypto_paper_ledger.json"
-        self._tradfi_paper = PaperBroker(
-            self._tradfi_ledger_path,
-            initial_capital=_DEFAULT_INITIAL_CASH,
-            fee_bps=_TRADFI_FEE_BPS,
-        )
-        self._crypto_paper = _CryptoPaperLedger(
-            self._crypto_ledger_path,
-            initial_capital=_DEFAULT_INITIAL_CASH,
-        )
+        self._equity_account: PaperBroker | None = None
+        self._spot_account: _CryptoPaperLedger | None = None
+
+    @property
+    def _tradfi_paper(self) -> PaperBroker:
+        with self._lock:
+            if self._equity_account is None:
+                self._equity_account = PaperBroker(
+                    self._tradfi_ledger_path, paper_scope=paper_scope("schwab", MANUAL_STRATEGY),
+                    initial_capital=_DEFAULT_INITIAL_CASH, fee_bps=_TRADFI_FEE_BPS,
+                )
+            return self._equity_account
+
+    @property
+    def _crypto_paper(self) -> _CryptoPaperLedger:
+        with self._lock:
+            if self._spot_account is None:
+                self._spot_account = _CryptoPaperLedger(self._crypto_ledger_path)
+            return self._spot_account
 
     # ---------- 实时盘口与逐笔拉取 ----------
 
     def _fetch_crypto_book_and_trades(self, symbol: str) -> dict[str, Any]:
         endpoints = ("https://data-api.binance.vision", "https://api.binance.com")
-        asks_raw: list[list[Any]] = []
-        bids_raw: list[list[Any]] = []
+        feed = PublicCryptoFeed(self._http_get, "binance", "spot", symbol)
+        bids_parsed, asks_parsed = [], []
         trades_raw: list[dict[str, Any]] = []
         feed_source = "offline_reference"
 
         for base in endpoints:
             try:
                 depth_url = f"{base}/api/v3/depth?symbol={urllib.parse.quote(symbol)}&limit=10"
+                tr_url = f"{base}/api/v3/aggTrades?symbol={urllib.parse.quote(symbol)}&limit=20"
+                tape = _TAPE_POOL.submit(self._http_get, tr_url, 2.5) if self._http_get is _http_get_bytes else None
                 depth_data = json.loads(self._http_get(depth_url, 2.5).decode("utf-8"))
                 if isinstance(depth_data, dict) and depth_data.get("asks") and depth_data.get("bids"):
-                    asks_raw = depth_data["asks"][:6]
-                    bids_raw = depth_data["bids"][:6]
+                    bids_parsed, asks_parsed, stamp = feed.parse_depth(depth_data, 1.0)
+                    received = int(_utc_now().timestamp() * 1000)
                     feed_source = "binance_l2_live"
                     try:
-                        tr_url = f"{base}/api/v3/aggTrades?symbol={urllib.parse.quote(symbol)}&limit=20"
-                        tr_data = json.loads(self._http_get(tr_url, 2.5).decode("utf-8"))
+                        tr_data = json.loads(tape.result() if tape else self._http_get(tr_url, 2.5))
                         if isinstance(tr_data, list):
                             trades_raw = tr_data
                     except Exception:
@@ -558,22 +636,9 @@ class TradingTerminalService:
             except Exception:
                 continue
 
-        if asks_raw and bids_raw:
-            asks_parsed: list[dict[str, Any]] = []
-            cum_ask = 0.0
-            for px_s, qty_s in asks_raw:
-                px, qty = float(px_s), float(qty_s)
-                cum_ask += px * qty
-                asks_parsed.append({"price": px, "amount": qty, "total": round(cum_ask, 2)})
+        if asks_parsed and bids_parsed:
             # 卖盘按价格由高到低排列（最接近盘口的卖一在底部紧贴 Mid Price）
             asks_sorted = list(reversed(asks_parsed))
-
-            bids_parsed: list[dict[str, Any]] = []
-            cum_bid = 0.0
-            for px_s, qty_s in bids_raw:
-                px, qty = float(px_s), float(qty_s)
-                cum_bid += px * qty
-                bids_parsed.append({"price": px, "amount": qty, "total": round(cum_bid, 2)})
 
             best_ask = asks_parsed[0]["price"]
             best_bid = bids_parsed[0]["price"]
@@ -603,7 +668,7 @@ class TradingTerminalService:
                 "market": "crypto",
                 "feed_source": feed_source,
                 "depth_mode": "l2_book",
-                "tape_mode": "tick_live",
+                "tape_mode": "tick_live" if recent_trades else "unavailable",
                 "market_session": "open_24_7",
                 "security_status": "Open",
                 "exchange": "BINANCE",
@@ -620,7 +685,7 @@ class TradingTerminalService:
                 "asks": asks_sorted,
                 "bids": bids_parsed,
                 "recent_trades": recent_trades,
-                "quote_time_ms": recent_trades[0]["ts_ms"] if recent_trades else int(time.time() * 1000),
+                "quote_time_ms": stamp, "received_ms": received,
                 "updated_at": _utc_now().isoformat(),
             }
 
@@ -654,23 +719,10 @@ class TradingTerminalService:
                 return payload[symbol]
         except Exception:
             pass
-        # 兜底：若底层为自定义简化 mock，则回退标准 quotes() 接口
-        qmap = sc.quotes([symbol])
-        q = qmap.get(symbol)
-        if q is not None and q.mid > 0:
-            return {
-                "quote": {
-                    "bidPrice": float(q.bid),
-                    "askPrice": float(q.ask),
-                    "lastPrice": float(q.last),
-                    "quoteTime": int(q.timestamp.timestamp() * 1000),
-                    "securityStatus": "Normal",
-                },
-                "realtime": True,
-            }
+        # 简化报价缺少实时性标记，盘口无法采用，避免再次请求同一接口。
         return None
 
-    def _fetch_tradfi_book_and_trades(self, symbol: str) -> dict[str, Any]:
+    def _fetch_tradfi_book_and_trades(self, symbol: str, *, strict: bool = False) -> dict[str, Any]:
         bid = 0.0
         ask = 0.0
         last = 0.0
@@ -679,13 +731,13 @@ class TradingTerminalService:
         last_size = 0.0
         regular_close = 0.0
         regular_pct = 0.0
-        net_change = 0.0
-        net_pct = 0.0
         day_stats: dict[str, Any] = {}
         security_status = ""
         market_session = "offline"
         exchange = "US"
-        quote_time_ms = int(time.time() * 1000)
+        quote_time_ms = 0
+        display: dict[str, Any] = {"display_last_price": None, "display_trade_time_ms": None, "display_last_size": None}
+        executable = False
         feed_source = "offline_reference"
 
         # 1. 优先读取嘉信 Schwab 完整真实 L1 NBBO 报价（含买一量/卖一量/常规收盘/盘后价/休市状态）
@@ -693,47 +745,32 @@ class TradingTerminalService:
             node = self._fetch_schwab_raw_quote(symbol)
             if isinstance(node, dict):
                 q = node.get("quote") if isinstance(node.get("quote"), dict) else node
+                if any(x.get("adapted") or str(x.get("symbol", symbol)).upper() != symbol for x in (node, q)):
+                    raise ValueError("缺少标的一致的原始嘉信报价")
                 reg = node.get("regular") if isinstance(node.get("regular"), dict) else {}
                 ref = node.get("reference") if isinstance(node.get("reference"), dict) else {}
 
-                bid = float(q.get("bidPrice") or q.get("bid") or 0.0)
-                ask = float(q.get("askPrice") or q.get("ask") or 0.0)
+                bid, ask, quote_time_ms = _schwab_quote_fields(node, q)
                 last = float(q.get("lastPrice") or q.get("mark") or q.get("closePrice") or 0.0)
                 bid_size = float(q.get("bidSize") or 0.0)
                 ask_size = float(q.get("askSize") or 0.0)
                 last_size = float(q.get("lastSize") or 0.0)
                 regular_close = float(reg.get("regularMarketLastPrice") or q.get("closePrice") or q.get("mark") or 0.0)
                 regular_pct = float(reg.get("regularMarketPercentChange") or 0.0)
-                net_change = float(q.get("netChange") or 0.0)
-                net_pct = float(q.get("netPercentChange") or 0.0)
                 security_status = str(q.get("securityStatus") or "").strip()
                 exchange = str(ref.get("exchangeName") or "NASDAQ/NYSE").strip()
-                raw_qt = q.get("quoteTime") or q.get("tradeTime") or reg.get("regularMarketTradeTime")
-                if raw_qt is not None:
-                    try:
-                        q_num = int(float(raw_qt))
-                        quote_time_ms = q_num if q_num > 10_000_000_000 else q_num * 1000
-                    except Exception:
-                        pass
-
                 # 优先合并 Schwab extended 23H 盘前/盘后/夜盘实时盘口（修复夜盘时段 quote 停留在盘后 19:59 ET 冻结价的问题）
                 ext_node = node.get("extended") if isinstance(node.get("extended"), dict) else {}
                 has_ext_live = False
+                use_ext = False
                 if ext_node:
-                    ext_bid = float(ext_node.get("bidPrice") or ext_node.get("bid") or 0.0)
-                    ext_ask = float(ext_node.get("askPrice") or ext_node.get("ask") or 0.0)
+                    ext_bid, ext_ask, ext_qt_ms = _schwab_quote_fields(ext_node)
                     ext_last = float(ext_node.get("lastPrice") or ext_node.get("mark") or 0.0)
-                    ext_qt_ms = 0
-                    raw_ext_qt = ext_node.get("quoteTime") or ext_node.get("tradeTime")
-                    if raw_ext_qt is not None:
-                        try:
-                            eq_num = int(float(raw_ext_qt))
-                            ext_qt_ms = eq_num if eq_num > 10_000_000_000 else eq_num * 1000
-                        except Exception:
-                            ext_qt_ms = 0
                     has_ext_live = bool(ext_bid > 0 and ext_ask > 0) or ext_last > 0
                     use_ext = has_ext_live and ((ext_qt_ms > 0 and ext_qt_ms > quote_time_ms) or (bid <= 0 or ask <= 0))
                     if use_ext:
+                        if ext_node.get("adapted") or str(ext_node.get("symbol", symbol)).upper() != symbol:
+                            raise ValueError("扩展时段报价标的不一致")
                         if ext_bid > 0:
                             bid = ext_bid
                         if ext_ask > 0:
@@ -751,23 +788,51 @@ class TradingTerminalService:
                         if ext_qt_ms > 0:
                             quote_time_ms = ext_qt_ms
 
+                observed = ext_node if use_ext else q
+                last_trade = float(observed.get("lastPrice") or 0)
+                now_ms = int(_utc_now().timestamp() * 1000)
+                trade_time = schwab_trade_time_ms(observed, now_ms)
+                display_node, display_px, display_time = schwab_display_trade(
+                    symbol, observed, q if use_ext else ext_node, quote_time_ms, now_ms + DISPLAY_SKEW_MS,
+                )
+                display_size, _ = self._parse_optional_positive_float(display_node.get("lastSize"), "成交量")
+                display = {"display_last_price": display_px, "display_trade_time_ms": display_time or None,
+                           "display_last_size": display_size if display_px else None}
+                if display_time:
+                    display["display_trade_session"] = us_session_phase(datetime.fromtimestamp(display_time / 1000, timezone.utc))
+                prev_close = float(q.get("closePrice") or 0.0)
                 day_stats = {
                     "open": float(q.get("openPrice") or 0.0),
                     "high": float(q.get("highPrice") or 0.0),
                     "low": float(q.get("lowPrice") or 0.0),
-                    "prev_close": float(q.get("closePrice") or regular_close or 0.0),
+                    "prev_close": prev_close,
                     "volume": float(q.get("totalVolume") or 0.0),
-                    "net_change": net_change,
-                    "net_pct": net_pct,
                 }
+                # 盘前、盘后成交必须用同一笔价格和昨收计算，不能拼接常规时段的涨跌。
+                if display_px and prev_close > 0:
+                    day_stats["net_change"] = round(display_px - prev_close, 6)
+                    day_stats["net_pct"] = round((display_px / prev_close - 1) * 100, 8)
+                elif display_px:
+                    if display_node.get("netChange") is not None:
+                        day_stats["net_change"] = float(display_node["netChange"])
+                    if display_node.get("netPercentChange") is not None:
+                        day_stats["net_pct"] = float(display_node["netPercentChange"])
                 if bid > 0 or ask > 0 or last > 0:
                     feed_source = "schwab_l1_live"
-                    st_low = security_status.lower()
-                    if "halt" in st_low or ("closed" in st_low and not has_ext_live):
-                        market_session = "closed"
+                    executable = (
+                        node.get("realtime", True) is True and q.get("realtime", True) is True
+                        and (node.get("realtime") is True or q.get("realtime") is True) and _fresh_ms(quote_time_ms)
+                        and 0 < bid <= ask and math.isfinite(ask) and quote_time_ms > 0
+                        and (not use_ext or (ext_node.get("realtime", True) is True
+                                             and 0 < ext_bid <= ext_ask and ext_qt_ms > 0))
+                    )
+                    for quote_node in (node, q, ext_node if use_ext else {}):
+                        status = str(quote_node.get("securityStatus") or "").strip()
+                        if status and status.lower() not in {"normal", "open", "trading"}:
+                            security_status = status
+                            market_session = "closed"
+                            break
                     else:
-                        from quant_system.calendar import us_session_phase
-
                         phase = us_session_phase(_utc_now())
                         if phase == "regular":
                             market_session = "open"
@@ -775,14 +840,49 @@ class TradingTerminalService:
                             market_session = phase
                         else:
                             market_session = "closed"
+                    executable = executable and market_session not in {"closed", "maintenance"}
         except Exception:
             pass
 
+        if strict:
+            if (feed_source != "schwab_l1_live" or not 0 < bid <= ask or not 0 < quote_time_ms <= now_ms + DISPLAY_SKEW_MS
+                    or (use_ext and (not 0 < ext_bid <= ext_ask or not ext_qt_ms))
+                    or not all(math.isfinite(v) for v in (bid, ask, last, bid_size, ask_size, last_size,
+                                                         regular_close, regular_pct, *day_stats.values()))):
+                raise ValueError("嘉信缺少可核实的双边报价")
+            if use_ext:
+                bid_size = float(ext_node.get("bidSize") or 0)
+                ask_size = float(ext_node.get("askSize") or 0)
+            if not (0 <= bid_size < math.inf and 0 <= ask_size < math.inf):
+                raise ValueError("盘口数量无效")
+            result = self._build_l1_nbbo_book(
+                symbol=symbol, market="tradfi", bid=bid, ask=ask, last=last_trade,
+                bid_size=bid_size, ask_size=ask_size, last_size=last_size,
+                regular_close=regular_close, regular_pct=regular_pct, day_stats=day_stats,
+                feed_source=feed_source if executable else "schwab_l1_reference",
+                market_session=market_session, security_status=security_status,
+                exchange=exchange, quote_time_ms=quote_time_ms,
+            ) | display | {"tape_mode": "unavailable", "recent_trades": [], "realtime": executable,
+                 "quote_executable": executable}
+            if not 0 < last_trade < math.inf:
+                result["last_price"] = None
+            elif trade_time:
+                result["trade_time_ms"] = trade_time
+            for side in ("bid", "ask"):
+                if not result[side + "_size"]:
+                    result[side + "_size"] = None
+                    result[side + "s"][0].update(amount=None, total=None)
+            return result
+
         # 2. 获取近期 1m 柱以提供分钟成交节拍（诚实标注 1m Bar Tape，不冒充逐笔 Tick）
         candles: list[dict[str, Any]] = []
+        tape_source = "unavailable"
         try:
-            k_res = fetch_market_klines(market="tradfi", symbol=symbol, interval="1m", limit=24)
+            k_res = fetch_market_klines(market="tradfi", symbol=symbol, interval="1m", limit=24,
+                                        runtime_config_path=self._runtime_config_path, include_overlays=False)
             candles = list(k_res.get("candles") or [])
+            if candles:
+                tape_source = str(k_res.get("source") or "unavailable")
             if last <= 0 and candles:
                 last = float(candles[-1].get("close") or candles[-1].get("c") or 0.0)
                 if last > 0:
@@ -790,9 +890,8 @@ class TradingTerminalService:
                     bid = round(last - half, 2)
                     ask = round(last + half, 2)
                     regular_close = last
-                    feed_source = "yahoo_l1_proxy"
-                    from quant_system.calendar import us_session_phase
-
+                    feed_source = tape_source.split("_", 1)[0] + "_l1_proxy"
+                    executable = False
                     phase_fb = us_session_phase(_utc_now())
                     market_session = "open" if phase_fb == "regular" else phase_fb
         except Exception:
@@ -806,7 +905,9 @@ class TradingTerminalService:
             feed_source = "offline_reference"
             market_session = "offline"
 
-        return self._build_l1_nbbo_book(
+        if feed_source == "schwab_l1_live" and not executable:
+            feed_source = "schwab_l1_reference"
+        result = self._build_l1_nbbo_book(
             symbol=symbol,
             market="tradfi",
             bid=bid,
@@ -824,7 +925,11 @@ class TradingTerminalService:
             exchange=exchange,
             quote_time_ms=quote_time_ms,
             candles=candles,
-        )
+            display_trade=display,
+        ) | display | {"quote_executable": executable, "realtime": executable, "tape_source": tape_source}
+        if feed_source.startswith("schwab_l1_") and trade_time and 0 < last_trade < math.inf:
+            result["trade_time_ms"] = trade_time
+        return result
 
     def _fallback_last_price(self, market: str, symbol: str) -> float:
         defaults = {
@@ -840,7 +945,7 @@ class TradingTerminalService:
             "TSLA": 265.0,
         }
         try:
-            k = fetch_market_klines(market=market, symbol=symbol, interval="5m", limit=5)
+            k = self.get_klines(market=market, symbol=symbol, interval="5m", limit=5)
             cs = k.get("candles") or []
             if cs:
                 last_c = float(cs[-1].get("close") or cs[-1].get("c") or 0.0)
@@ -870,7 +975,10 @@ class TradingTerminalService:
         exchange: str = "US",
         quote_time_ms: int | None = None,
         candles: list[dict[str, Any]] | None = None,
+        display_trade: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        # 旧模拟路径仍使用参考价格，但不能把参考价格包装成真实盘口和成交。
+        verified_depth = feed_source in {"schwab_l1_live", "schwab_l1_reference"} and 0 < bid <= ask and math.isfinite(ask)
         dec = _price_decimals(max(last, bid, ask, 1.0), market)
         if bid <= 0:
             bid = round(last * 0.9998, dec)
@@ -900,16 +1008,19 @@ class TradingTerminalService:
             )
 
         q_ms = int(quote_time_ms if quote_time_ms is not None else int(time.time() * 1000))
-        if feed_source != "offline_reference" and last > 0 and (not recent_trades or q_ms > int(recent_trades[0].get("ts_ms") or 0) + 1000):
+        tape_px = display_trade["display_last_price"] if display_trade is not None else last
+        tape_size = display_trade["display_last_size"] if display_trade is not None else last_size
+        tape_ms = (display_trade or {}).get("display_trade_time_ms") or q_ms
+        if feed_source != "offline_reference" and tape_px and tape_px > 0 and (not recent_trades or tape_ms > int(recent_trades[0].get("ts_ms") or 0) + 1000):
             ref_prev = float(recent_trades[0]["price"]) if recent_trades else regular_close
             recent_trades.insert(
                 0,
                 {
-                    "price": round(last, dec),
-                    "amount": round(max(0.0, last_size), 2),
-                    "side": "buy" if last >= (ref_prev or last) else "sell",
-                    "time": _fmt_hhmmss(q_ms),
-                    "ts_ms": q_ms,
+                    "price": round(tape_px, dec),
+                    "amount": round(max(0.0, tape_size or 0), 2),
+                    "side": "buy" if tape_px >= (ref_prev or tape_px) else "sell",
+                    "time": _fmt_hhmmss(tape_ms),
+                    "ts_ms": tape_ms,
                 },
             )
             recent_trades = recent_trades[:16]
@@ -919,12 +1030,13 @@ class TradingTerminalService:
             "display_symbol": _display_pair(symbol, market),
             "market": market,
             "feed_source": feed_source,
-            "depth_mode": "l1_nbbo",
-            "tape_mode": "bar_tape_1m" if recent_trades else "offline",
+            "depth_mode": "l1_nbbo" if verified_depth else "unavailable",
+            "tape_mode": "bar_tape_1m" if verified_depth and candles and recent_trades else "unavailable",
             "market_session": market_session,
             "security_status": security_status,
             "exchange": exchange,
-            "healthy": feed_source != "offline_reference",
+            "healthy": verified_depth,
+            "quote_executable": False,
             "bid": round(bid, dec),
             "ask": round(ask, dec),
             "bid_size": round(max(0.0, bid_size), 4),
@@ -938,9 +1050,9 @@ class TradingTerminalService:
             "spread_bps": spread_bps,
             "price_decimals": dec,
             "qty_decimals": 0 if market == "tradfi" else _qty_decimals(mid, market),
-            "asks": [ask_row],
-            "bids": [bid_row],
-            "recent_trades": recent_trades,
+            "asks": [ask_row] if verified_depth else [],
+            "bids": [bid_row] if verified_depth else [],
+            "recent_trades": recent_trades if verified_depth and candles else [],
             "quote_time_ms": q_ms,
             "quote_time_str": _fmt_hhmmss(q_ms),
             "updated_at": _utc_now().isoformat(),
@@ -952,7 +1064,14 @@ class TradingTerminalService:
         symbol: str,
         interval: str = "1m",
         limit: int = 5,
+        *,
+        venue: str = "",
+        product_type: str = "",
     ) -> list[dict[str, Any]]:
+        if venue or product_type or _norm_market(market) == "crypto":
+            data = self.get_klines(market=market, symbol=symbol, interval=interval, limit=limit,
+                                   venue=venue, product_type=product_type)
+            return data["candles"][-limit:]
         m = _norm_market(market)
         sym = _norm_symbol(symbol, m)
         clean_iv = str(interval or "1m").strip().lower()
@@ -964,6 +1083,8 @@ class TradingTerminalService:
                 symbol=sym,
                 interval=clean_iv,
                 limit=max(2, min(int(limit), 12)),
+                runtime_config_path=self._runtime_config_path,
+                include_overlays=False,
             )
             return list(k_res.get("candles") or [])
         except Exception:
@@ -1273,38 +1394,161 @@ class TradingTerminalService:
             )
         return items_us[:cap]
 
-    def get_book_and_trades(self, market: str, symbol: str, *, force: bool = False) -> dict[str, Any]:
+    def _ibkr_quotes_client(self):
+        from quant_system.venues.ibkr_client import IBKRClient
+
+        cfg = load_runtime_config(self._runtime_config_path) if self._runtime_config_path else load_runtime_config()
+        return IBKRClient(gateway_url=cfg.ibkr_gateway_url, verify_ssl=cfg.ibkr_verify_ssl, timeout=2.5)
+
+    def _read_crypto_book(self, symbol: str, venue: str, product: str) -> dict[str, Any]:
+        feed = PublicCryptoFeed(self._http_get, venue, product, symbol)
+        value = 1.0
+        if venue == "okx":
+            with self._lock:
+                deadline, value = self._contract_values.get(symbol, (0.0, None))
+            if time.monotonic() >= deadline:
+                try:
+                    value = feed.okx_contract_value()
+                except Exception:
+                    value = None
+                with self._lock:
+                    if len(self._contract_values) > 96:
+                        self._contract_values.clear()
+                    self._contract_values[symbol] = (time.monotonic() + (3600 if value else 60), value)
+        # 深度和逐笔并发获取，逐笔失败时保留盘口。
+        tape = _TAPE_POOL.submit(feed.trades)
+        bids, asks, timestamp = feed.depth(value)
+        received = int(_utc_now().timestamp() * 1000)
+        try:
+            trades = tape.result()
+            for row in trades:
+                row["time"] = _fmt_hhmmss(row["ts_ms"])
+        except Exception:
+            trades = []
+        bid, ask = bids[0]["price"], asks[0]["price"]
+        mid = positive((bid + ask) / 2)
+        return {
+            "feed_source": f"{venue}_{product}_l2", "depth_mode": "l2_book",
+            "tape_mode": "tick_live" if trades else "unavailable", "recent_trades": trades,
+            "market_session": "open_24_7", "exchange": venue.upper(), "healthy": True,
+            "bid": bid, "ask": ask, "bid_size": bids[0]["amount"], "ask_size": asks[0]["amount"],
+            "bids": bids, "asks": list(reversed(asks)), "mid_price": mid,
+            "last_price": trades[0]["price"] if trades else None, "quote_time_ms": timestamp, "received_ms": received,
+            "spread_bps": round((ask - bid) / mid * 10_000, 2),
+            "price_decimals": _price_decimals(mid, "crypto"), "qty_decimals": _qty_decimals(mid, "crypto"),
+            "contract_value": value if venue == "okx" else None,
+            "contract_value_currency": _base_asset(symbol, "crypto") if venue == "okx" and value else None,
+        }
+
+    def _read_book(self, market: str, symbol: str, venue: str, product: str) -> dict[str, Any]:
+        info = {
+            "market": market, "venue": venue, "product_type": product,
+            "symbol": symbol, "display_symbol": _display_pair(symbol, market),
+            "base_currency": _base_asset(symbol, market), "quote_executable": False,
+            "size_unit": "shares" if market == "tradfi" else ("contracts" if venue == "okx" else "base"),
+        }
+        try:
+            if not supported(market, venue, product, symbol):
+                raise ValueError("未接入此渠道或产品")
+            if market == "crypto":
+                result = self._read_crypto_book(symbol, venue, product)
+            elif venue == "schwab":
+                result = self._fetch_tradfi_book_and_trades(symbol, strict=True)
+            elif venue == "moomoo":
+                cfg = load_runtime_config(self._runtime_config_path) if self._runtime_config_path else load_runtime_config()
+                result = subscribed_us_book(cfg.moomoo_host, cfg.moomoo_port, symbol)
+            else:
+                from quant_system.prism_core.realtime.mtm_service import peek_tradfi_tick
+
+                tick = peek_tradfi_tick("ibkr", symbol)
+                if not tick or not _fresh_ms(int(tick["updated_ms"])):
+                    raise ValueError("缺少新鲜的已订阅盈透盘口")
+                bid, ask = positive(tick["bid"]), positive(tick["ask"])
+                # 旧估值缓存会用参考价补缺档、用中价补成交，无法区分时不展示。
+                if bid >= ask or positive(tick["price"]) in (bid, ask):
+                    raise ValueError("盈透双边报价无效")
+                result = {
+                    "feed_source": "ibkr_l1", "depth_mode": "l1_book", "tape_mode": "unavailable",
+                    "exchange": "IBKR", "healthy": True, "received_ms": int(tick["updated_ms"]),
+                    "bid": bid, "ask": ask, "mid_price": positive((bid + ask) / 2),
+                    "last_price": None, "quote_time_ms": 0, "bid_size": None, "ask_size": None,
+                    "bids": [{"price": bid, "amount": None, "total": None}],
+                    "asks": [{"price": ask, "amount": None, "total": None}], "recent_trades": [],
+                }
+        except Exception:
+            result = {
+                "feed_source": "unavailable", "depth_mode": "unavailable", "tape_mode": "unavailable",
+                "healthy": False, "bids": [], "asks": [], "recent_trades": [],
+                "reason": "所选渠道未接入该产品或暂无有效双边报价",
+            }
+        return {**info, **result, "updated_at": _utc_now().isoformat()}
+
+    def get_book_and_trades(
+        self, market: str, symbol: str, *, force: bool = False, venue: str = "", product_type: str = "",
+        advance_paper: bool = False,
+    ) -> dict[str, Any]:
         m = _norm_market(market)
         sym = _norm_symbol(symbol, m)
-        key = (m, sym)
-        now_mono = time.monotonic()
-        book: dict[str, Any] | None = None
-        with self._lock:
-            cached = self._book_cache.get(key)
-            if not force and cached and (now_mono - cached[0]) < _BOOK_CACHE_TTL_SEC:
-                book = dict(cached[1])
-        if book is None:
-            fetched = self._fetch_crypto_book_and_trades(sym) if m == "crypto" else self._fetch_tradfi_book_and_trades(sym)
+        key = (m, sym, venue, product_type)
+        with self._book_locks[hash(key) % len(self._book_locks)]:
+            now_mono = time.monotonic()
+            book: dict[str, Any] | None = None
             with self._lock:
-                self._book_cache[key] = (time.monotonic(), dict(fetched))
-            book = fetched
+                cached = self._book_cache.get(key)
+                if not force and cached and (now_mono - cached[0]) < _BOOK_CACHE_TTL_SEC:
+                    book = dict(cached[1])
+            if book is None:
+                if venue or product_type:
+                    fetched = self._read_book(m, sym, venue, product_type)
+                else:
+                    fetched = self._fetch_crypto_book_and_trades(sym) if m == "crypto" else self._fetch_tradfi_book_and_trades(sym)
+                    source = fetched.get("feed_source", "")
+                    fetched.update(venue=source.split("_")[0] if source != "offline_reference" else "unavailable",
+                                   product_type="equity" if m == "tradfi" else "spot",
+                                   size_unit="shares" if m == "tradfi" else "base", base_currency=_base_asset(sym, m))
+                with self._lock:
+                    if len(self._book_cache) > 192:
+                        self._book_cache.clear()
+                    self._book_cache[key] = (time.monotonic(), dict(fetched))
+                book = fetched
 
-        # 每次盘口刷新自动驱动对应模拟盘限价单撮合检查
+        # 只有原渠道、原产品的新鲜报价可以驱动对应的模拟账户。
+        if not advance_paper or not _paper_source(book) or not _fresh_ms(book.get("quote_time_ms") or book.get("received_ms") or 0):
+            return book
+
+        # 仅显式模拟刷新可推进撮合，查询、预览和实盘操作不改变模拟仓位。
         quote = self._quote_from_book(book)
         if m == "crypto":
             self._crypto_paper.sync_quote(sym, quote)
         else:
             with self._lock:
-                self._tradfi_paper.sync({sym: quote})
+                if self._usable_book(book, sym, quote):
+                    self._tradfi_paper.sync({sym: quote})
         return book
 
+    @staticmethod
+    def _usable_book(book: dict, symbol: str, quote: Quote) -> bool:
+        return (book.get("feed_source") == "schwab_l1_live"
+                and book.get("market") == "tradfi" and book.get("venue") == "schwab"
+                and book.get("product_type") == "equity" and book.get("healthy") is True
+                and book.get("quote_executable") is True and book.get("realtime") is True
+                and book.get("market_session") not in {"closed", "maintenance", "offline"}
+                and is_extended_23h_session(_utc_now())
+                and book.get("symbol") == quote.symbol == symbol
+                and 0 < quote.bid <= quote.ask and math.isfinite(quote.ask)
+                and _fresh_ms(quote.timestamp.timestamp() * 1000))
+
     def _quote_from_book(self, book: dict[str, Any]) -> Quote:
+        try:
+            stamp = datetime.fromtimestamp(int(book.get("quote_time_ms") or 0) / 1000, timezone.utc)
+        except (ValueError, TypeError, OverflowError, OSError):
+            stamp = datetime.fromtimestamp(0, timezone.utc)
         return Quote(
             symbol=str(book["symbol"]),
             bid=float(book.get("bid", 0.0)),
             ask=float(book.get("ask", 0.0)),
-            last=float(book.get("last_price", book.get("mid_price", 0.0))),
-            timestamp=_utc_now(),
+            last=float(book.get("last_price") or book.get("mid_price", 0.0)),
+            timestamp=stamp,
         )
 
     # ---------- 账户与安全门禁 ----------
@@ -1383,6 +1627,39 @@ class TradingTerminalService:
                 "fills": fills_list,
             }
 
+    def _execution_vault(self):
+        if self._security_vault is not None:
+            return self._security_vault
+        path = default_vault_path(self._secrets_path) if self._secrets_path is not None else default_vault_path()
+        return get_vault_for_path(path)
+
+    def _manual_account(self, market: str) -> PaperBroker | _CryptoPaperLedger:
+        return self._tradfi_paper if market == "tradfi" else self._crypto_paper
+
+    def _manual_grant(self, market: str, session_key: bytes) -> object | None:
+        with self._lock:
+            grant = self._manual_sessions.get(market)
+            return grant[1] if grant and grant[0] == session_key else None
+
+    def set_manual_live(self, *, market, enabled, session_key, session_check, live_confirmed, confirm_venue):
+        venue = {"crypto": "binance", "tradfi": "schwab"}.get(market)
+        if not venue or type(enabled) is not bool or not session_key or not callable(session_check) or session_check() is not True:
+            return 403, {"ok": False, "error": "手工实盘需要有效的登录会话和明确渠道"}
+        if enabled:
+            if live_confirmed is not True or confirm_venue != venue:
+                return 403, {"ok": False, "error": "请确认手工实盘渠道"}
+            safety = self.check_live_safety(market=market, session_key=session_key)
+            if safety["gate_code"] not in {"OK", "MANUAL_LIVE_DISABLED"}:
+                return 403, {"ok": False, "error": "；".join(safety["reasons"]), "live_safety": safety}
+        with self._lock:
+            if session_check() is not True:
+                return 403, {"ok": False, "error": "登录会话已失效"}
+            if enabled:
+                self._manual_sessions[market] = (session_key, object())
+            elif self._manual_grant(market, session_key):
+                self._manual_sessions.pop(market)
+        return 200, {"ok": True, "live_safety": self.check_live_safety(market=market, session_key=session_key)}
+
     def check_live_safety(
         self,
         *,
@@ -1391,38 +1668,41 @@ class TradingTerminalService:
         live_confirmed: bool = False,
         confirm_symbol: str = "",
         symbol: str = "",
+        before_evidence: Callable[[], bool] | None = None,
+        session_key: bytes = b"local",
     ) -> dict[str, Any]:
-        """4 重实盘安全门禁检查（用于 UI 状态展示与下单前硬阻断）。"""
-        cfg = load_runtime_config(self._runtime_config_path) if self._runtime_config_path else load_runtime_config()
-        kill_active = self._kill_switch_path.exists()
-
-        vault = self._security_vault
-        if vault is None:
-            vpath = default_vault_path(self._secrets_path) if self._secrets_path is not None else default_vault_path()
-            vault = get_vault_for_path(vpath)
-        v_st = vault.status() if vault is not None else {}
-        if "unsealed" in v_st:
-            vault_unsealed = bool(v_st.get("unsealed", False))
-        else:
-            vault_unsealed = bool(v_st.get("enrolled", False)) and (not bool(v_st.get("sealed", True)))
+        """展示、派单和券商提交前均重新核验。"""
+        from quant_system.dashboard.routes_trading_settings import _check_left_track_freeze_guard
 
         norm_mkt = _norm_market(market)
-        primary_cap_key = "futures_live_capital_cap_usd" if norm_mkt == "crypto" else "live_tradfi_capital_cap_usd"
-        if isinstance(cfg, dict):
-            raw_cap = cfg.get("live_max_order_usd") or cfg.get("max_single_order_usd") or cfg.get(primary_cap_key) or cfg.get("live_capital_usd")
-        else:
-            raw_cap = (
-                getattr(cfg, "live_max_order_usd", None)
-                or getattr(cfg, "max_single_order_usd", None)
-                or getattr(cfg, primary_cap_key, None)
-                or getattr(cfg, "live_capital_usd", None)
-            )
         try:
-            max_order_usd = float(raw_cap) if raw_cap is not None else 250.0
-        except (TypeError, ValueError):
-            max_order_usd = 250.0
-        if max_order_usd <= 0:
-            max_order_usd = 250.0
+            cfg = load_runtime_config(self._runtime_config_path, strict_live=True)
+        except (OSError, TypeError, ValueError, OverflowError, RecursionError):
+            cfg = None
+
+        # 读完配置才复核登录。会话检查也可能等待，金库和验收要在它之后核对。
+        session_ok = before_evidence is None or before_evidence() is True
+        vault = self._execution_vault()
+        v_st = vault.status() if vault is not None else {}
+        vault_unsealed = (v_st.get("enrolled") is True and v_st.get("sealed") is False and not v_st.get("emergency_locked")
+                          and v_st.get("unsealed", True) is True)
+
+        freeze_ok, freeze_reason = _check_left_track_freeze_guard(
+            {"execution_mode": "live"}, config_path=self._runtime_config_path,
+        )
+        # 金库读取可能等文件锁，等候中撤回的模拟验收不得继续使用。
+        venue = "schwab" if norm_mkt == "tradfi" else "binance"
+        report = verified_paper_report(venue, MANUAL_STRATEGY, terminal_dir=self._runtime_dir)
+        kill_active = self._kill_switch_path.exists()
+        primary_cap_key = "futures_live_capital_cap_usd" if norm_mkt == "crypto" else "live_tradfi_capital_cap_usd"
+        keys = ("live_max_order_usd", "max_single_order_usd", primary_cap_key, "live_capital_usd")
+        caps = [cfg.get(k) if isinstance(cfg, dict) else getattr(cfg, k, None) for k in keys]
+        max_order_usd = min((float(v) if type(v) in (float, int) and math.isfinite(v) else 0.0
+                             for v in caps if v is not None), default=0.0)
+        if not math.isfinite(max_order_usd) or max_order_usd <= 0:
+            max_order_usd = 0.0
+        if norm_mkt == "tradfi":
+            max_order_usd = min(max_order_usd, 100.0)
 
         reasons: list[str] = []
         reasons_en: list[str] = []
@@ -1431,23 +1711,48 @@ class TradingTerminalService:
             gate_code = "KILL_SWITCH_ACTIVE"
             reasons.append("紧急停止开关 (KILL SWITCH) 已激活，禁止一切实盘委托")
             reasons_en.append("KILL SWITCH is active. All live orders are blocked.")
+        if not freeze_ok:
+            if gate_code == "OK":
+                gate_code = "PAPER_FREEZE_ACTIVE"
+            reasons.append(freeze_reason)
+        if cfg is None:
+            if gate_code == "OK":
+                gate_code = "LIVE_CHANNEL_UNAVAILABLE" if norm_mkt == "crypto" else "LIVE_CONFIG_INVALID"
+            reasons.append("实盘通道配置缺失或损坏")
         if not vault_unsealed:
             if gate_code == "OK":
                 gate_code = "VAULT_SEALED"
             reasons.append("安全金库 (PrismVault) 尚未解封，请先前往「设置 → 安全金库」解封凭据")
             reasons_en.append("PrismVault is sealed. Please unseal credentials in Settings -> Security Vault.")
-        if notional_usd > 0 and notional_usd > max_order_usd + 1e-6:
+        if not math.isfinite(notional_usd) or notional_usd > max_order_usd or (symbol and notional_usd <= 0):
             if gate_code == "OK":
                 gate_code = "MAX_ORDER_CAP_EXCEEDED"
             reasons.append(f"单笔金额 ${notional_usd:,.2f} 超出风控硬上限 ${max_order_usd:,.2f}")
             reasons_en.append(f"Order size ${notional_usd:,.2f} exceeds hard cap ${max_order_usd:,.2f}.")
-        if symbol and (not live_confirmed or confirm_symbol.strip().upper() != symbol.strip().upper()):
+        if symbol and (live_confirmed is not True or confirm_symbol.strip().upper() != symbol.strip().upper()):
             if gate_code == "OK":
                 gate_code = "LIVE_CONFIRMATION_REQUIRED"
             reasons.append("实盘委托必须完成弹窗二次确认并核对标的代码")
             reasons_en.append("Live order requires 2-step confirmation with exact ticker match.")
 
+        if not session_ok:
+            gate_code = "LIVE_REQUEST_EXPIRED"
+            reasons.append("会话或交易条件已变化，请重新确认")
+        if report is None or report["paper_id"] != self._manual_account(norm_mkt).paper_scope().get("paper_id"):
+            if gate_code == "OK":
+                gate_code = "PAPER_VALIDATION_REQUIRED"
+            reasons.append("请先完成该手动终端的嘉信模拟验收" if norm_mkt == "tradfi" else "请先完成币安现货手工模拟验收")
+        if norm_mkt == "crypto" and not _spot_tunnel():
+            if gate_code == "OK":
+                gate_code = "TUN_REQUIRED"
+            reasons.append("币安现货实盘需要已就绪的虚拟网卡隧道")
+        manual_enabled = self._manual_grant(norm_mkt, session_key) is not None
+        if not manual_enabled:
+            if gate_code == "OK":
+                gate_code = "MANUAL_LIVE_DISABLED"
+            reasons.append("当前登录会话未开启此渠道的手工实盘")
         return {
+            "manual_enabled": manual_enabled,
             "can_trade_live": len(reasons) == 0,
             "gate_code": gate_code,
             "kill_switch_active": kill_active,
@@ -1461,6 +1766,70 @@ class TradingTerminalService:
 
     # ---------- 对外统一快照与指令 ----------
 
+    def _read_klines(self, market: str, symbol: str, interval: str, limit: int, venue: str, product: str) -> dict[str, Any]:
+        feed = None
+        candles = []
+        source = "unavailable"
+        try:
+            if venue != "moomoo" and supported(market, venue, product, symbol):
+                if market == "crypto":
+                    feed = PublicCryptoFeed(self._http_get, venue, product, symbol)
+                    candles = feed.candles(interval, limit)
+                    source = f"{venue}_{product}_klines"
+                else:
+                    data = fetch_market_klines(
+                        market=market, symbol=symbol, interval=interval, limit=limit, venue=venue,
+                        source_override=venue, fallback_override=False, api_key_override="", include_overlays=False,
+                        runtime_config_path=self._runtime_config_path,
+                        equity_client_override=self._ibkr_quotes_client() if venue == "ibkr" else None,
+                    )
+                    source = f"{venue}_broker_live"
+                    if (data.get("ok") and data.get("source") == source and data.get("venue") == venue
+                            and data.get("symbol") == symbol and data.get("interval") == interval):
+                        candles = data["candles"][-limit:]
+                        prior, now = 0, time.time()
+                        for bar in candles:
+                            stamp = int(bar["t"])
+                            op, high, low, close = (positive(bar[k]) for k in ("o", "h", "l", "c"))
+                            if (not prior < stamp <= now or low > min(op, close) or high < max(op, close)
+                                    or not 0 <= float(bar["v"]) < math.inf):
+                                raise ValueError("美股行情柱无效")
+                            prior = stamp
+            last = positive(candles[-1]["c"]) if candles else None
+        except Exception:
+            candles, last = [], None
+        if not candles:
+            source = "unavailable"
+        return {
+            "ok": bool(candles), "market": market, "venue": venue, "product_type": product,
+            "feed_source": source, "source": source, "symbol": symbol, "interval": interval,
+            **({"history_retry_at": time.time() + 3600} if feed and feed.history_exhausted else {}),
+            "candles": candles, "count": len(candles), "last_price": last, "overlays": {},
+            "size_unit": "shares" if market == "tradfi" else ("contracts" if venue == "okx" else "base"),
+            "error": "" if candles else "所选渠道暂无该产品的有效行情柱",
+        }
+
+    def _chart_page(self, market, symbol, interval, venue, product, before):
+        from quant_system.trading_terminal.chart_history import equity_page
+
+        if (not 1640995200 < before <= int(time.time()) + 1 or not supported(market, venue, product, symbol)
+                or interval not in {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}):
+            raise ValueError("历史分页参数无效")
+        if market == "crypto":
+            feed = PublicCryptoFeed(self._http_get, venue, product, symbol)
+            rows = feed.history_page(interval, before)
+            source = f"{venue}_{product}_klines"
+        elif venue == "schwab" and interval != "1d":
+            from quant_system.broker.schwab_client import SchwabClient
+            cfg = load_runtime_config(self._runtime_config_path) if self._runtime_config_path else load_runtime_config()
+            mode = str(getattr(cfg, "us_session_mode", "23h"))
+            rows = equity_page(SchwabClient(), symbol, interval, before, mode)
+            source = "schwab_broker_live"
+        else:
+            raise ValueError("此渠道未提供分页历史")
+        return dict(ok=bool(rows), market=market, venue=venue, product_type=product, symbol=symbol,
+                    interval=interval, feed_source=source, before=before, candles=rows)
+
     def get_klines(
         self,
         *,
@@ -1469,39 +1838,120 @@ class TradingTerminalService:
         interval: str = "1m",
         limit: int = 800,
         force: bool = False,
+        venue: str = "",
+        product_type: str = "",
+        before: int | None = None,
     ) -> dict[str, Any]:
         """独立高速 K 线接口（带 8 秒内存缓存，切周期时无需重拉盘口/逐笔/账户）。"""
         m = _norm_market(market)
+        if m == "crypto" and not venue and not product_type:
+            venue, product_type = "binance", "spot"
         sym = _norm_symbol(symbol, m)
         clean_iv = str(interval or "1m").strip().lower()
+        if before is not None:
+            return self._chart_page(m, sym, clean_iv, venue, product_type, before)
         if clean_iv not in {"1m", "5m", "15m", "30m", "1h", "4h", "1d"}:
             clean_iv = "1m"
-        clean_limit = max(60, min(int(limit), 1000))
-        cache_key = (m, sym, clean_iv, clean_limit)
+        clean_limit = max(1 if venue or product_type else 60, min(int(limit), 4096 if clean_iv == "1d" else 1000))
+        session = ""
+        if m == "tradfi":
+            cfg = load_runtime_config(self._runtime_config_path) if self._runtime_config_path else load_runtime_config()
+            session = str(getattr(cfg, "us_session_mode", "23h"))
+        def with_history(data):
+            if m == "tradfi" and data.get("feed_source") == "schwab_broker_live" and data.get("ok"):
+                from quant_system.trading_terminal.chart_history import chart_supplement
+                extra = chart_supplement(self._runtime_dir / "robinhood_24_5", sym, clean_iv, session, data["candles"])
+                if extra:
+                    return {**data, "robinhood_24_5": extra, "supplement_session": session}
+            return data
+
+        cache_key = (m, sym, clean_iv, clean_limit, venue, product_type, session)
         now = time.monotonic()
-        if not force:
+        # 自动行情由下层按实际配置缓存，避免上层命中旧的回退渠道。
+        selected = bool(venue or product_type)
+        if selected:
             with self._lock:
                 hit = self._kline_cache.get(cache_key)
-                if hit is not None and (now - hit[0]) < 8.0:
+                if not force and hit is not None and (now - hit[0]) < 8.0:
                     return dict(hit[1])
-        try:
-            payload = fetch_market_klines(
-                market=m,
-                symbol=sym,
-                interval=clean_iv,
-                limit=clean_limit,
-                runtime_config_path=self._runtime_config_path,
-                secrets_path=self._secrets_path,
-                bypass_cache=force,
-            )
-        except Exception as err:  # noqa: BLE001
-            payload = {"ok": False, "error": sanitize_text(str(err)), "candles": []}
-        if payload.get("ok") and payload.get("candles"):
-            with self._lock:
-                if len(self._kline_cache) > 96:
-                    self._kline_cache.clear()
-                self._kline_cache[cache_key] = (time.monotonic(), dict(payload))
+                pending = self._kline_pending.get(cache_key)
+                if pending is None:
+                    owner = self._kline_pending[cache_key] = concurrent.futures.Future()
+            if pending is not None:
+                return dict(pending.result())
+            try:
+                payload = None
+                full_daily = m == "crypto" and clean_iv == "1d" and clean_limit > 1000
+                previous = hit[1]["candles"] if hit else []
+                complete = full_daily and previous and (
+                    hit[1].get("history_retry_at", 0) > time.time() or len(previous) == clean_limit
+                    or previous[0]["t"] <= datetime(2022, 1, 1, tzinfo=timezone.utc).timestamp()
+                )
+                if (not force and hit and m == "crypto" and now - hit[0] <= (6 * 3600 if complete else 90)
+                        and (complete or venue == "binance" and clean_limit >= 60 and len(previous) == clean_limit)):
+                    tail = self._read_klines(m, sym, clean_iv, 4, venue, product_type)
+                    keep = clean_limit
+                    if complete and tail.get("ok"):
+                        keep = min(keep, len(previous) + sum(b["t"] > previous[-1]["t"] for b in tail["candles"]))
+                    payload = _merge_tail(hit[1], tail, clean_iv, keep)
+                if payload is None:
+                    payload = with_history(self._read_klines(m, sym, clean_iv, clean_limit, venue, product_type))
+                # 较早页失败时，只保留同源且时间重合的旧前缀。最新价始终来自本轮。
+                if full_daily and previous and payload.get("ok") and hit[1]["feed_source"] == payload["feed_source"]:
+                    fresh = payload["candles"]
+                    if previous[0]["t"] < fresh[0]["t"] <= previous[-1]["t"] <= fresh[-1]["t"]:
+                        prefix = [bar for bar in previous if bar["t"] < fresh[0]["t"]]
+                        if prefix[-1]["t"] + 86400 == fresh[0]["t"]:
+                            payload["candles"] = (prefix + fresh)[-clean_limit:]
+                            payload["count"] = len(payload["candles"])
+                with self._lock:
+                    if payload.get("ok") and payload.get("candles"):
+                        if len(self._kline_cache) >= 128 and cache_key not in self._kline_cache:
+                            self._kline_cache.pop(min(self._kline_cache, key=lambda k: self._kline_cache[k][0]))
+                        self._kline_cache[cache_key] = (time.monotonic(), dict(payload))
+                owner.set_result(payload)
+            except BaseException as exc:
+                owner.set_exception(exc)
+                raise
+            finally:
+                with self._lock:
+                    self._kline_pending.pop(cache_key, None)
+        else:
+            try:
+                payload = fetch_market_klines(
+                    market=m,
+                    symbol=sym,
+                    interval=clean_iv,
+                    limit=clean_limit,
+                    runtime_config_path=self._runtime_config_path,
+                    secrets_path=self._secrets_path,
+                    bypass_cache=force,
+                    include_overlays=False,
+                )
+            except Exception as err:  # noqa: BLE001
+                payload = {"ok": False, "error": sanitize_text(str(err)), "candles": []}
+            source = str(payload.get("source") or "unavailable")
+            payload = {**payload, "feed_source": source, "venue": source.split("_", 1)[0], "product_type": "equity"}
+            payload = with_history(payload)
         return payload
+
+    def account_for_book(self, book: dict[str, Any], mode: str, *, selected: bool, session_key: bytes = b"local") -> dict[str, Any]:
+        market, symbol = book["market"], book["symbol"]
+        matched = not selected or _paper_source(book)
+        account = None
+        if mode == "paper" and matched:
+            price = float(book.get("mid_price", 0.0))
+            account = self._crypto_paper.snapshot(symbol, price) if market == "crypto" else self._tradfi_paper_snapshot(symbol, price)
+        usable = self._usable_book if market == "tradfi" else _usable_spot
+        eligible = matched and usable(book, symbol, self._quote_from_book(book))
+        safety = self.check_live_safety(market=market, session_key=session_key) if eligible else {
+            "manual_enabled": self._manual_grant(market, session_key) is not None and (
+                (book.get("venue"), book.get("product_type")) in {("schwab", "equity"), ("binance", "spot")}),
+            "can_trade_live": False, "gate_code": "LIVE_CHANNEL_UNAVAILABLE", "market": market,
+            "reasons": ["缺少与手动终端交易账户匹配的实时行情"],
+        }
+        return {"account": account, "account_source": "paper" if account is not None else "unavailable",
+                "live_safety": safety}
 
     def get_snapshot(
         self,
@@ -1509,8 +1959,12 @@ class TradingTerminalService:
         market: str = "crypto",
         symbol: str = "BTCUSDT",
         interval: str = "1m",
-        mode: str = "paper",
+        mode: str = "",
         limit: int = 800,
+        venue: str = "",
+        product_type: str = "",
+        quotes_only: bool = False,
+        session_key: bytes = b"local",
     ) -> dict[str, Any]:
         m = _norm_market(market)
         sym = _norm_symbol(symbol, m)
@@ -1521,20 +1975,18 @@ class TradingTerminalService:
 
         # 并行拉取实时盘口与 K 线，避免串行等待叠加延迟
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            f_book = pool.submit(self.get_book_and_trades, m, sym)
+            selection = {"venue": venue, "product_type": product_type} if venue or product_type else {}
+            f_book = pool.submit(self.get_book_and_trades, m, sym, advance_paper=not quotes_only and mode == "paper", **selection)
             f_klines = pool.submit(
                 self.get_klines,
                 market=m,
                 symbol=sym,
                 interval=clean_iv,
                 limit=limit,
+                **selection,
             )
             book = f_book.result()
             klines_payload = f_klines.result()
-        mark_px = float(book.get("mid_price", 0.0))
-
-        account = self._crypto_paper.snapshot(sym, mark_px) if m == "crypto" else self._tradfi_paper_snapshot(sym, mark_px)
-        safety = self.check_live_safety(market=m)
 
         return {
             "ok": True,
@@ -1542,14 +1994,14 @@ class TradingTerminalService:
             "symbol": sym,
             "display_symbol": _display_pair(sym, m),
             "base_asset": _base_asset(sym, m),
-            "quote_currency": "USDT" if m == "crypto" else "USD",
+            "quote_currency": sym[len(_base_asset(sym, m)):] if m == "crypto" else "USD",
             "mode": clean_mode,
             "interval": clean_iv,
+            "venue": book.get("venue"), "product_type": book.get("product_type"), "feed_source": book.get("feed_source"),
             "symbols": list(CRYPTO_TERMINAL_SYMBOLS if m == "crypto" else TRADFI_TERMINAL_SYMBOLS),
             "book": book,
             "klines": klines_payload,
-            "account": account,
-            "live_safety": safety,
+            **({} if quotes_only else self.account_for_book(book, clean_mode, selected=bool(selection), session_key=session_key)),
             "updated_at": _utc_now().isoformat(),
         }
 
@@ -1593,6 +2045,32 @@ class TradingTerminalService:
             unsupported.append("bracket_sl_tp")
         return unsupported
 
+    @staticmethod
+    def _spot_filters(symbol: str) -> dict:
+        from quant_system.venues.binance_client import BinanceSpotClient
+
+        return BinanceSpotClient(manual_spot=True).get_symbol_filters(symbol)
+
+    def _spot_terms(self, symbol, amount, size_mode, limit_price):
+        if not _spot_tunnel() or not re.fullmatch(r"[A-Z0-9]{1,20}USDT", symbol):
+            raise ValueError
+        rules = self._spot_filters(symbol)
+        price, value = Decimal(str(limit_price)), Decimal(str(amount))
+        step, tick = Decimal(rules["step_size"]), Decimal(rules["tick_size"])
+        if (not all(x.is_finite() and x > 0 for x in (step, tick, price, value))
+                or price % tick or Decimal(str(float(value))) != value):
+            raise ValueError
+        quantity = value if size_mode == "asset" else (value // (price * step)) * step
+        cost = quantity * price
+        if (quantity % step or quantity <= 0 or round(quantity, 8) != quantity
+                or not Decimal(rules["min_price"]) <= price <= Decimal(rules["max_price"])
+                or not Decimal(rules["min_qty"]) <= quantity <= Decimal(rules["max_qty"])
+                or cost < Decimal(rules["min_notional"])
+                or (rules["max_notional"] is not None and cost > Decimal(rules["max_notional"]))
+                or Decimal(str(float(quantity))) != quantity or Decimal(str(float(price))) != price):
+            raise ValueError
+        return float(quantity), float(cost)
+
     def preview_order(
         self,
         *,
@@ -1600,7 +2078,7 @@ class TradingTerminalService:
         symbol: str,
         side: str,
         order_type: str = "LIMIT",
-        size_mode: str = "usd",
+        size_mode: str | object = _DEFAULT_PREVIEW_UNIT,
         amount: float = 0.0,
         limit_price: float | None = None,
         stop_price: float | None = None,
@@ -1620,7 +2098,15 @@ class TradingTerminalService:
         norm_type = str(order_type or "LIMIT").strip().upper()
         if norm_type not in {"LIMIT", "MARKET", "POST_ONLY", "STOP_LIMIT", "TWAP", "VWAP"}:
             return 400, {"ok": False, "code": "INVALID_ORDER_TYPE", "error": f"无效的订单类型: {order_type}"}
+        if size_mode is _DEFAULT_PREVIEW_UNIT:
+            size_mode = "asset" if clean_mode == "live" else "usd"
+        if clean_mode == "live" and (not isinstance(size_mode, str) or not size_mode.strip()):
+            return 400, {"ok": False, "error": "实盘须明确委托单位"}
         norm_size_mode = str(size_mode or "usd").strip().lower()
+        if clean_mode == "live" and norm_size_mode not in {
+            "usd", "asset", "usdt", "notional", "nav_pct", "pct_nav", "risk_r", "risk_pct"
+        }:
+            return 400, {"ok": False, "error": "实盘委托单位无效"}
         norm_tif = str(tif or "GTC").strip().upper()
         if norm_tif not in {"GTC", "IOC", "FOK", "DAY"}:
             norm_tif = "GTC"
@@ -1654,7 +2140,9 @@ class TradingTerminalService:
                 "error": "实盘模式禁止按模拟盘净值估算仓位占比/1R风险，请直接使用固定数量(asset)或名义金额(usd)。",
             }
 
-        book = self.get_book_and_trades(m, sym, force=False)
+        book = (self.get_book_and_trades(m, sym, venue="schwab", product_type="equity")
+                if m == "tradfi" else self.get_book_and_trades(m, sym, venue="binance", product_type="spot")
+                if clean_mode == "live" else self.get_book_and_trades(m, sym, force=False))
         quote = self._quote_from_book(book)
         ref_px = parsed_limit if (parsed_limit is not None and norm_type in {"LIMIT", "POST_ONLY", "STOP_LIMIT"}) else (quote.ask if norm_side == "BUY" else quote.bid)
         if not math.isfinite(ref_px) or ref_px <= 0:
@@ -1662,7 +2150,9 @@ class TradingTerminalService:
         if not math.isfinite(ref_px) or ref_px <= 0:
             return 400, {"ok": False, "code": "INVALID_REFERENCE_PRICE", "error": "无法获取有效市场参考价"}
 
-        acct = self._crypto_paper.snapshot(sym, float(book.get("mid_price", ref_px))) if m == "crypto" else self._tradfi_paper_snapshot(sym, float(book.get("mid_price", ref_px)))
+        acct = {} if clean_mode == "live" and m == "crypto" else (
+            self._crypto_paper.snapshot(sym, float(book.get("mid_price", ref_px))) if m == "crypto"
+            else self._tradfi_paper_snapshot(sym, float(book.get("mid_price", ref_px))))
         equity = max(1.0, float(acct.get("equity", 10000.0) or 10000.0))
 
         if norm_size_mode in {"usd", "usdt", "notional"}:
@@ -1682,7 +2172,24 @@ class TradingTerminalService:
             qty = raw_amt
             notional_usd = qty * ref_px
 
-        qty = round(qty, 6 if m == "crypto" else 4)
+        if clean_mode == "live" and m == "tradfi":
+            try:
+                qty, ref_px = equity_limit_terms(norm_side, qty, ref_px)
+            except BrokerError:
+                return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单数量或价格无效"}
+            if qty <= 0 or ref_px <= 0:
+                return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "换算后的委托数量过小"}
+            notional_usd = qty * ref_px
+        elif clean_mode == "live":
+            if (norm_type != "LIMIT" or parsed_limit is None or norm_size_mode not in {"usd", "asset", "usdt", "notional"}
+                    or symbol != sym or not _usable_spot(book, sym, quote)):
+                return 400, {"ok": False, "error": "仅支持有实时盘口的币安现货限价委托"}
+            try:
+                qty, notional_usd = self._spot_terms(sym, amount, norm_size_mode, limit_price)
+            except (BrokerError, ValueError, TypeError, KeyError, DecimalException, OSError):
+                return 400, {"ok": False, "error": "币安现货隧道、交易规则、价量精度或金额不符"}
+        else:
+            qty = round(qty, 6 if m == "crypto" else 4)
         spread_bps = float(book.get("spread_bps") or 0.0)
         if spread_bps <= 0 and quote.mid > 0 and quote.ask > quote.bid:
             spread_bps = ((quote.ask - quote.bid) / quote.mid) * 10000.0
@@ -1702,15 +2209,15 @@ class TradingTerminalService:
         fee_bps = (2.0 if is_maker else 5.0) if m == "crypto" else 0.3
         est_fee_usd = round(notional_usd * fee_bps / 10000.0, 4)
         eff_px = ref_px * (1.0 + (impact_bps / 10000.0) * (1.0 if norm_side == "BUY" else -1.0))
-        conc_pct = round((notional_usd / equity) * 100.0, 2)
+        conc_pct = round((notional_usd / equity) * 100.0, 2) if acct else None
 
         warnings: list[str] = []
         fat_finger = False
         if unsupported:
             warnings.append(f"当前交易引擎尚未实装以下执行特性，提交将被 Fail-Closed 拦截: {', '.join(unsupported)}")
-        if conc_pct >= 35.0:
+        if conc_pct is not None and conc_pct >= 35.0:
             warnings.append(f"单笔集中度偏高 ({conc_pct:.1f}% NAV)")
-        if conc_pct >= 65.0:
+        if conc_pct is not None and conc_pct >= 65.0:
             fat_finger = True
             warnings.append("触发 Fat-Finger 集中度警戒 (>65% NAV)")
         if spread_bps >= 25.0:
@@ -1719,7 +2226,11 @@ class TradingTerminalService:
         return 200, {
             "ok": True,
             "mode": clean_mode,
-            "executable": len(unsupported) == 0,
+            "executable": not unsupported and (
+                self._usable_book(book, sym, quote) if m == "tradfi"
+                else _usable_spot(book, sym, quote) if clean_mode == "live" else _paper_source(book)
+                and _fresh_ms(book.get("quote_time_ms") or book.get("received_ms") or 0)
+            ),
             "unsupported_features": unsupported,
             "market": m,
             "symbol": sym,
@@ -1730,7 +2241,7 @@ class TradingTerminalService:
             "reduce_only": bool(reduce_only),
             "size_mode": norm_size_mode,
             "qty": qty,
-            "ref_price": round(ref_px, 6),
+            "ref_price": ref_px if clean_mode == "live" else round(ref_px, 6),
             "effective_price": round(eff_px, 6),
             "notional_usd": round(notional_usd, 2),
             "spread_bps": round(spread_bps, 2),
@@ -1761,12 +2272,18 @@ class TradingTerminalService:
         live_confirmed: bool = False,
         confirm_symbol: str = "",
         fast_order: bool = False,
+        client_intent_id: str | None = None,
+        session_check: Callable[[], bool] | None = None,
+        session_current: Callable[[], bool] | None = None,
+        session_key: bytes = b"local",
     ) -> tuple[int, dict[str, Any]]:
         m = _norm_market(market)
         sym = _norm_symbol(symbol, m)
         clean_mode = "live" if str(mode or "paper").strip().lower() == "live" else "paper"
         norm_side = str(side or "BUY").strip().upper()
         raw_type = str(order_type or "LIMIT").strip().upper()
+        if clean_mode == "live" and (not isinstance(size_mode, str) or not size_mode.strip()):
+            return 400, {"ok": False, "error": "实盘须明确委托单位"}
         norm_size_mode = str(size_mode or "asset").strip().lower()
         norm_tif = str(tif or "GTC").strip().upper()
         if norm_tif not in {"GTC", "IOC", "FOK", "DAY"}:
@@ -1820,15 +2337,50 @@ class TradingTerminalService:
         if err:
             return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": err}
 
-        if clean_mode == "live" and norm_size_mode in {"nav_pct", "pct_nav", "risk_r", "risk_pct"}:
+        if clean_mode == "live" and fast_order:
+            return 403, {"ok": False, "code": "LIVE_CONFIRMATION_REQUIRED", "error": "实盘委托必须逐笔确认"}
+        if clean_mode == "live" and norm_size_mode not in {"asset", "usd", "usdt", "notional"}:
             return 400, {
                 "ok": False,
                 "code": "LIVE_EQUITY_SIZING_UNSUPPORTED",
                 "error": "实盘模式禁止按模拟盘净值估算仓位占比/1R风险，请使用固定数量(asset)或名义金额(usd)。",
             }
+        if clean_mode == "live" and norm_type == "LIMIT" and parsed_limit_price is None:
+            return 400, {"ok": False, "code": "INVALID_LIMIT_PRICE", "error": "实盘限价委托须明确价格"}
 
-        book = self.get_book_and_trades(m, sym, force=True)
+        if clean_mode == "live":
+            from quant_system.engine.runner import _execution_stamp, _live_entry_allowed, _vault_current
+            from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH
+
+            if self._kill_switch_path.exists():
+                safety = self.check_live_safety(market=m, session_key=session_key)
+                return 403, {"ok": False, "code": "KILL_SWITCH_ACTIVE", "live_safety": safety, "error": "紧急停止开关已激活"}
+            if not callable(session_check) or session_check() is not True:
+                return 403, {"ok": False, "code": "LIVE_SESSION_REQUIRED", "error": "手动实盘需要当前请求的有效登录会话"}
+            grant = self._manual_grant(m, session_key)
+            tunnel = 0
+            if m == "crypto":
+                if (raw_type != "LIMIT" or symbol != sym or not isinstance(client_intent_id, str)
+                        or not re.fullmatch(r"[A-Za-z0-9_-]{1,36}", client_intent_id)):
+                    return 400, {"ok": False, "error": "币安现货实盘需要明确交易对、限价和唯一委托编号"}
+                tunnel = _spot_tunnel()
+                if not tunnel or not grant:
+                    return 403, {"ok": False, "error": "币安手工实盘未开启或隧道不可用"}
+            config_path = Path(self._runtime_config_path or DEFAULT_RUNTIME_CONFIG_PATH)
+            config_stamp = _execution_stamp(config_path)
+            try:
+                original_config = config_path.read_bytes()
+            except OSError:
+                return 403, {"ok": False, "code": "LIVE_CONFIG_INVALID", "error": "实盘配置不可读取"}
+
+        venue, product = ("schwab", "equity") if m == "tradfi" else ("binance", "spot")
+        book = self.get_book_and_trades(m, sym, force=True, venue=venue, product_type=product)
         quote = self._quote_from_book(book)
+        if not _paper_source(book) or quote.symbol != sym or (
+            not self._usable_book(book, sym, quote) if m == "tradfi"
+            else not _usable_spot(book, sym, quote)
+        ):
+            return 409, {"ok": False, "code": "QUOTE_SOURCE_UNTRUSTED", "error": "缺少当时可用的券商双边报价"}
         ref_px = parsed_limit_price if (norm_type == "LIMIT" and parsed_limit_price is not None) else (quote.ask if norm_side == "BUY" else quote.bid)
         if not math.isfinite(ref_px) or ref_px <= 0:
             ref_px = quote.mid
@@ -1857,16 +2409,34 @@ class TradingTerminalService:
             qty = raw_amt
             notional_usd = qty * ref_px
 
-        qty = round(qty, 6 if m == "crypto" else 4)
-        if not math.isfinite(qty) or qty <= 0:
+        if clean_mode == "live" and m == "tradfi":
+            # 原有价格档位的额度检查仍需保留，不因买价向下规整而放宽上限。
+            notional_usd = max(notional_usd, qty * round(ref_px, 4 if ref_px < 1 else 2))
+            try:
+                qty, ref_px = equity_limit_terms(norm_side, qty, ref_px)
+            except BrokerError:
+                return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "下单数量或价格无效"}
+        elif clean_mode == "live":
+            try:
+                qty, cost = self._spot_terms(sym, amount, norm_size_mode, limit_price)
+                notional_usd = max(cost, raw_amt) if norm_size_mode != "asset" else cost
+            except (BrokerError, ValueError, TypeError, KeyError, DecimalException, OSError):
+                return 400, {"ok": False, "error": "币安现货隧道、交易规则、价量精度或金额不符"}
+        else:
+            qty = round(qty, 6 if m == "crypto" else 4)
+        if not math.isfinite(qty) or qty <= 0 or ref_px <= 0:
             return 400, {"ok": False, "code": "INVALID_QUANTITY", "error": "换算后的委托数量过小"}
 
         if clean_mode == "live":
+            if client_intent_id is not None and (
+                not isinstance(client_intent_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", client_intent_id)
+            ):
+                return 400, {"ok": False, "error": "委托编号无效"}
             # 行情来源硬门禁：实盘委托绝不能以离线参考价/降级兜底/第三方代理报价定价。
             # （feed_source 为 offline_reference / *_fallback / yahoo_l1_proxy 时均不可用于实盘定价）
             feed_src = str(book.get("feed_source") or "").strip().lower()
             untrusted_feed = (
-                (not feed_src) or ("offline" in feed_src) or ("fallback" in feed_src) or ("proxy" in feed_src) or (m == "tradfi" and not feed_src.startswith(("schwab", "ibkr")))
+                (not feed_src) or ("offline" in feed_src) or ("fallback" in feed_src) or ("proxy" in feed_src) or (m == "tradfi" and feed_src not in {"schwab", "schwab_l1_live"})
             )
             if untrusted_feed:
                 return 409, {
@@ -1874,13 +2444,15 @@ class TradingTerminalService:
                     "code": "QUOTE_SOURCE_UNTRUSTED",
                     "error": (f"实盘下单已拒绝：当前行情来自离线参考/降级兜底/第三方代理源（feed_source={feed_src or 'unknown'}），实盘定价必须使用券商实时行情。"),
                 }
-            safety = self.check_live_safety(
+            request = dict(
                 market=m,
-                notional_usd=notional_usd,
+                session_key=session_key,
+                notional_usd=max(notional_usd, qty * ref_px) if m == "tradfi" else notional_usd,
                 live_confirmed=live_confirmed,
                 confirm_symbol=confirm_symbol,
                 symbol=sym,
             )
+            safety = self.check_live_safety(**request)
             if not safety["can_trade_live"]:
                 return 403, {
                     "ok": False,
@@ -1888,16 +2460,69 @@ class TradingTerminalService:
                     "error": "；".join(safety["reasons"]),
                     "live_safety": safety,
                 }
-            # 实盘安全桥接：仅在全部 4 道门禁通过后才路由至真实券商
+            # 所有门禁通过后才路由至真实券商。
+            account = self._manual_account(m)
+            scope = account.paper_scope()
+            vault = self._execution_vault()
+
+            def channel_current() -> bool:
+                if m == "crypto" and _spot_tunnel() != tunnel:
+                    return False
+                return (account is self._manual_account(m) and account.paper_scope() == scope
+                        and grant is not None and self._manual_grant(m, session_key) is grant
+                        and (self._usable_book(book, sym, quote) if m == "tradfi" else _usable_spot(book, sym, quote)))
+
+            def request_current() -> bool:
+                # 会话核验也可能等待锁。等它完成后再比对原配置及冻结、急停和报价。
+                try:
+                    return (session_check is not None and session_check() is True
+                            and config_path.read_bytes() == original_config
+                            and _live_entry_allowed(self._kill_switch_path, config_path)
+                            and channel_current())
+                except OSError:
+                    return False
+
+            def authorized() -> bool:
+                # 进入会话检查和读取验收记录均可能等待，等待前后的授权必须一致。
+                if not request_current():
+                    return False
+                current = self.check_live_safety(**request, before_evidence=request_current)
+                try:
+                    if config_path.read_bytes() != original_config:
+                        return False
+                except OSError:
+                    return False
+                return (current["can_trade_live"] and current["max_order_usd"] == safety["max_order_usd"]
+                        and channel_current()
+                        and (session_current is None or session_current() is True))
+
+            def final_check() -> bool:
+                if session_current is None and session_check() is not True:
+                    return False
+                return (config_stamp is not None and channel_current()
+                        and _live_entry_allowed(self._kill_switch_path, config_path)
+                        and config_stamp == _execution_stamp(config_path) and _vault_current(vault)
+                        and (session_current is None or session_current() is True))
+
+            if not request_current():
+                return 403, {"ok": False, "code": "LIVE_REQUEST_EXPIRED", "error": "会话或实盘条件已变化，请重新确认"}
+
             try:
                 live_res = self._dispatch_live_order(
                     market=m,
+                    gross_cap_usd=safety["max_order_usd"],
+                    pre_submit_check=authorized,
+                    final_check=final_check,
+                    client_intent_id=client_intent_id,
                     symbol=sym,
                     side=norm_side,
                     order_type=norm_type,
                     qty=qty,
                     limit_price=ref_px,
                 )
+                if live_res.get("status") == "RECONCILED":
+                    return 409, {"ok": False, "code": "ORDER_RECONCILED", "order_id": live_res["order_id"],
+                                 "error": "原委托已核对，本次没有重发。如需新下单，请重新确认。"}
                 try:
                     TamperEvidentAuditChain().append(
                         "TERMINAL_LIVE_ORDER",
@@ -1917,6 +2542,8 @@ class TradingTerminalService:
                     pass
                 return 200, {"ok": True, "mode": "live", "result": live_res, "book": book}
             except Exception as err:  # noqa: BLE001
+                if m == "crypto":
+                    return 502, {"ok": False, "error": "币安实盘未确认成功，请先核对交易所订单，切勿重复提交"}
                 return 502, {"ok": False, "error": sanitize_text(f"实盘下单通道拒绝: {err}")}
 
         # 模拟盘执行
@@ -1930,6 +2557,9 @@ class TradingTerminalService:
                     limit_price=ref_px,
                     quote=quote,
                 )
+                scope = self._crypto_paper.paper_scope()
+                if scope:
+                    Journal(self._runtime_dir / "spot_logs").record("loop", {"mode": "paper", **scope})
                 acct = self._crypto_paper.snapshot(sym, float(book.get("mid_price", ref_px)))
             else:
                 with self._lock:
@@ -1940,6 +2570,9 @@ class TradingTerminalService:
                     )
                     oid = self._tradfi_paper.submit_limit(sym, norm_side, qty, exec_limit)
                     self._tradfi_paper.sync({sym: quote})
+                    scope = self._tradfi_paper.paper_scope()
+                    if scope:
+                        Journal(self._runtime_dir / "logs").record("loop", {"mode": "paper", **scope})
                     still_open = any(o.order_id == oid for o in self._tradfi_paper.open_orders())
                     res = {
                         "status": "OPEN" if still_open else "FILLED",
@@ -1966,30 +2599,44 @@ class TradingTerminalService:
         self,
         *,
         market: str,
+        gross_cap_usd: float,
+        pre_submit_check: Callable[[], bool],
+        final_check: Callable[[], bool],
+        client_intent_id: str | None,
         symbol: str,
         side: str,
         order_type: str,
         qty: float,
         limit_price: float,
     ) -> dict[str, Any]:
-        if market == "tradfi":
-            from quant_system.broker.live_broker import LiveBroker
-            from quant_system.broker.schwab_client import SchwabClient
+        from quant_system.broker.live_broker import LiveBroker
+        from quant_system.broker.schwab_client import SchwabClient
 
-            ledger_path = self._live_ledger_path
-            if self._live_broker_factory is not None:
-                broker = self._live_broker_factory(ledger_path)
-            else:
-                broker = LiveBroker(SchwabClient(), ledger_path=ledger_path)
-            exec_price = round(limit_price, 4) if limit_price < 1.0 else round(limit_price, 2)
-            oid = broker.submit_limit(symbol, side, qty, exec_price)
-            return {
-                "order_id": oid,
-                "venue": "schwab",
-                "status": "SUBMITTED",
-                "ledger_path": str(ledger_path),
-            }
-        raise RuntimeError("加密现货实盘终端通道尚未绑定独立实盘密钥，请使用模拟盘或前往加密合约面板执行")
+        venue = "schwab" if market == "tradfi" else "binance"
+        ledger = self._live_ledger_path if market == "tradfi" else self._runtime_dir / "spot_live_ledger.json"
+        if self._live_broker_factory is not None:
+            broker = self._live_broker_factory(ledger)
+        elif market == "tradfi":
+            broker = LiveBroker(SchwabClient(), ledger_path=ledger)
+        else:
+            from quant_system.venues.binance_client import DEFAULT_BINANCE_BASE_URL
+            from quant_system.venues.factory import create_venue_client
+
+            client = create_venue_client("binance", cfg=load_runtime_config(self._runtime_config_path, strict_live=True),
+                                         secrets_path=self._secrets_path, base_url=DEFAULT_BINANCE_BASE_URL,
+                                         manual_spot=True, cost_basis_path=self._runtime_dir / "spot_cost_basis.json")
+            broker = LiveBroker(client, ledger_path=ledger)
+        if not isinstance(broker, LiveBroker) or not broker.supports_live_venue(venue):
+            raise BrokerError("rejected", "当前实盘客户端与交易渠道或查撤能力不符")
+        if client_intent_id:
+            prior = broker.settled_order_id(client_intent_id, symbol, side)
+            if prior:
+                return {"order_id": prior, "status": "RECONCILED"}
+        oid = broker.submit_limit(symbol, side, qty, limit_price, require_no_same_side=True,
+                                  client_intent_id=client_intent_id, gross_cap_usd=gross_cap_usd,
+                                  final_check=final_check,
+                                  pre_submit_check=lambda: broker.supports_live_venue(venue) and pre_submit_check())
+        return {"order_id": oid, "venue": venue, "status": "SUBMITTED"}
 
     def cancel_order(self, *, market: str, symbol: str, order_id: str, mode: str = "paper") -> tuple[int, dict[str, Any]]:
         m = _norm_market(market)
@@ -2058,11 +2705,7 @@ class TradingTerminalService:
             with self._lock:
                 if self._tradfi_ledger_path.is_file():
                     self._tradfi_ledger_path.unlink(missing_ok=True)
-                self._tradfi_paper = PaperBroker(
-                    self._tradfi_ledger_path,
-                    initial_capital=_DEFAULT_INITIAL_CASH,
-                    fee_bps=_TRADFI_FEE_BPS,
-                )
+                self._equity_account = None
             acct = self._tradfi_paper_snapshot(sym, mark_px)
         return 200, {"ok": True, "market": m, "account": acct}
 

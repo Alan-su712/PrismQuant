@@ -11,6 +11,7 @@ from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
+    confirmed_fill,
     TransportFn,
     VenueCapabilities,
     decode_transport_result,
@@ -30,7 +31,7 @@ def _normalize_alpaca_status(raw: Any) -> str:
     s = str(raw or "").strip().lower()
     if s in {"filled"}:
         return "FILLED"
-    if s in {"canceled", "cancelled", "expired", "replaced", "done_for_day"}:
+    if s in {"canceled", "cancelled", "expired"}:
         return "CANCELED"
     if s in {"rejected", "suspended"}:
         return "REJECTED"
@@ -289,21 +290,21 @@ class AlpacaClient:
                 positions[sym] = Position(symbol=sym, quantity=qty, avg_price=avg_cost, market_value=qty * mkt_px)
         return acct_id, cash, positions
 
-    def open_orders(self, account_id: str | None = None, *, now: datetime | None = None) -> list[OpenOrder]:
+    def open_orders(self, account_id: str | None = None, *, now: datetime | None = None, include_terminal: bool = False) -> list[OpenOrder]:
         del account_id
         now_dt = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
-        raw = self._request("GET", "/v2/orders", params={"status": "open", "limit": 200})
+        raw = self._request("GET", "/v2/orders", params={"status": "all" if include_terminal else "open", "limit": 200})
         out: list[OpenOrder] = []
-        if not isinstance(raw, list):
-            return out
+        if not isinstance(raw, list) or (include_terminal and len(raw) >= 200):
+            raise BrokerError("blocked", "券商订单列表无效或可能被截断")
         for item in raw:
             if not isinstance(item, dict):
-                continue
+                raise BrokerError("blocked", "无法核实券商订单行")
             oid = str(item.get("id") or "").strip()
             sym = str(item.get("symbol") or "").strip().upper()
-            side = str(item.get("side") or "buy").strip().upper()
+            side = str(item.get("side") or "").strip().upper()
             qty = to_float(item.get("qty"), 0.0)
-            filled = to_float(item.get("filled_qty"), 0.0)
+            filled = to_float(item.get("filled_qty"), -1.0)
             lmt = to_float(item.get("limit_price"), 0.0)
             ts = ms_to_utc(item.get("created_at") or item.get("submitted_at"), fallback=now_dt)
             out.append(
@@ -346,7 +347,7 @@ class AlpacaClient:
             body["extended_hours"] = True
         res = self._request("POST", "/v2/orders", body=body)
         if not isinstance(res, dict) or not res.get("id"):
-            raise BrokerError("rejected", f"Alpaca 下单未返回订单编号: {res}")
+            raise BrokerError("other", "Alpaca 下单未返回订单编号，须查单确认")
         return str(res["id"])
 
     def get_order_by_client_id(self, client_order_id: str) -> dict[str, Any] | None:
@@ -367,7 +368,7 @@ class AlpacaClient:
             "symbol": str(res.get("symbol") or "").strip().upper(),
             "side": str(res.get("side") or "").strip().upper(),
             "status": _normalize_alpaca_status(res.get("status")),
-            "filled_quantity": to_float(res.get("filled_qty"), 0.0),
+            "filled_quantity": confirmed_fill(res.get("filled_qty")),
         }
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
@@ -383,7 +384,7 @@ class AlpacaClient:
         res = self._request("GET", f"/v2/orders/{urllib.parse.quote(order_id, safe='')}")
         if not isinstance(res, dict):
             return "UNKNOWN", 0.0
-        return _normalize_alpaca_status(res.get("status")), to_float(res.get("filled_qty"), 0.0)
+        return _normalize_alpaca_status(res.get("status")), confirmed_fill(res.get("filled_qty"))
 
     def test_connection(self) -> dict[str, Any]:
         is_paper = "paper-api" in self.base_url.lower()

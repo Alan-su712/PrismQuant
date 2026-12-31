@@ -238,9 +238,15 @@ def test_dispatcher_llm_mining_uses_get_snapshot_and_skips_idle_autopilot_trials
 
     def _fake_propose(**kwargs) -> dict:
         called["count"] += 1
-        return {"ok": True, "mode": "rules", "blueprints": [], "rejected": 0}
+        return {"ok": True, "mode": "rules", "blueprints": [
+            {"id": "repeat_test", "formula": "ts_mean(ret1, 5)"}
+        ], "rejected": 0}
 
     monkeypatch.setattr(llm_analyst, "propose_llm_factor_blueprints", _fake_propose)
+    from quant_system.research_os import ai_central_dispatcher as dispatcher
+    monkeypatch.setattr(dispatcher, "run_llm_diagnose_service", lambda *a, **k: {
+        "report": {"next_experiment_directive": {"id": "new_directive"}}
+    })
 
     # 准备小型本地真实 DuckDB 避免进入 synthetic_data 分支
     db_path = tmp_path / "disp.duckdb"
@@ -270,12 +276,23 @@ def test_dispatcher_llm_mining_uses_get_snapshot_and_skips_idle_autopilot_trials
             """,
             rows,
         )
+        # 为首轮合成行情补齐逐版收包时间，后续只改现价表的修订仍然未经验证。
+        con.execute("""INSERT INTO rich_bar_versions
+            SELECT *, (ts+3601)*1000000000, ts+3601, NULL FROM rich_bars""")
 
+    import json
+    state_dir = tmp_path / "ros"
+    state_dir.mkdir()
+    (state_dir / "ai_evolution_ledger.json").write_text(json.dumps({
+        "generation": 0, "cumulative_trials": 0,
+        "pending_llm_experiment": {"id": "unscoped"},
+        "pending_llm_experiments": {"other": {"id": "other_market", "source_scope": "other", "observed_until": 1}},
+    }), encoding="utf-8")
     disp = ResearchCentralDispatcher(
         base_dir=tmp_path / "ros",
         warehouse_path=db_path,
     )
-    disp.update_config({"market_mode": "crypto", "interval": "1h", "auto_sync_if_stale": False, "use_llm_audit": True})
+    disp.update_config({"market_mode": "crypto", "interval": "1h", "auto_sync_if_stale": False, "use_llm": True})
 
     r1 = disp.run_cycle_sync(market="crypto", interval="1h", use_llm=True, trigger="scheduled_autopilot")
     assert r1["ok"] is True
@@ -284,11 +301,209 @@ def test_dispatcher_llm_mining_uses_get_snapshot_and_skips_idle_autopilot_trials
     assert called["count"] == 1
     trials_1 = int(r1["evolution"]["cumulative_trials"])
     assert trials_1 > 0
+    queue = disp._evolution["pending_llm_experiments"]
+    assert {x["id"] for x in queue.values()} == {"other_market", "new_directive"}
+    assert not r1["evolution"]["llm_directive_tested_this_round"]
 
     # 同一数据快照再次触发 scheduled_autopilot 空转：cumulative_trials 不应无限累加
+    disp = ResearchCentralDispatcher(base_dir=state_dir, warehouse_path=db_path)
     r2 = disp.run_cycle_sync(market="crypto", interval="1h", use_llm=True, trigger="scheduled_autopilot")
     assert r2["ok"] is True
     assert int(r2["evolution"]["cumulative_trials"]) == trials_1
+    assert r2["evolution"]["generation"] == r1["evolution"]["generation"]
+    assert called["count"] == 1
+    assert r2["idle"] and not r2["evolution"]["promoted"]
+    # 旧索引只有市场与周期，必须有对应报告证明真实或合成来源才可复用。
+    ledger_path = state_dir / "ai_evolution_ledger.json"
+    data = json.loads(ledger_path.read_text(encoding="utf-8"))
+    data["last_data_snapshot_ids"] = {"crypto:1h": r1["data_snapshot_id"]}
+    # 同步还原为旧版三计数旁证，旧版没有撤销摘要和版本标识。
+    data.pop("trial_floor_version")
+    data.pop("invalidated_run_ids")
+    disp.trial_floor_path.write_text(json.dumps({
+        k: data[k] for k in ("generation", "cumulative_trials", "effective_trials")
+    }), encoding="utf-8")
+    ledger_path.write_text(json.dumps(data), encoding="utf-8")
+    disp = ResearchCentralDispatcher(base_dir=state_dir, warehouse_path=db_path)
+    migrated = disp.run_cycle_sync(market="crypto", interval="1h", use_llm=True, trigger="scheduled_autopilot")
+    assert migrated["idle"] and called["count"] == 1
+
+    # 行数与首尾时间不变，历史成交量修订后再次评估必须计入多重试验。
+    disp._evolution["champions"]["crypto:1h"] = {"recipe": {"id": "legacy"}, "oos_sharpe": -9.0}
+    monkeypatch.setattr(disp, "audit_legacy_champions", lambda **kw: {})
+    with warehouse_connection(db_path) as con:
+        con.execute("UPDATE rich_bars SET v = 2 * v WHERE ts = ?", [base_ts + 90 * 3600])
+    r3 = disp.run_cycle_sync(market="crypto", interval="1h", use_llm=True, trigger="scheduled_autopilot")
+    assert r3["ok"] is True
+    assert int(r3["evolution"]["cumulative_trials"]) > trials_1
+    assert called["count"] == 2
+    assert "INCUMBENT_NOT_REPLAYED" in r3["evolution"]["scientific_gate_reasons"]
+    assert not r3["evolution"]["promoted"]
+    assert not r3["evolution"]["llm_directive_tested_this_round"]
+    assert disp._evolution["pending_llm_experiments"] == queue
+
+    # 审稿失败不能丢掉已耗试验预算，也不能提前展示或留下新一代结果。
+    with warehouse_connection(db_path) as con:
+        con.execute("UPDATE rich_bars SET v = 2 * v WHERE ts = ?", [base_ts + 91 * 3600])
+    seen = []
+    def abort_review(*args, **kwargs):
+        seen.append(disp.get_status()["evolution"]["generation"])
+        raise RuntimeError("模拟审稿中断")
+    monkeypatch.setattr(dispatcher, "run_llm_diagnose_service", abort_review)
+    with pytest.raises(RuntimeError, match="模拟审稿中断"):
+        disp.run_cycle_sync(market="crypto", interval="1h", use_llm=True, trigger="scheduled_autopilot")
+    stored = json.loads(ledger_path.read_text(encoding="utf-8"))
+    assert seen == [r3["evolution"]["generation"]]
+    assert stored["generation"] == disp._evolution["generation"] == seen[0]
+    assert stored["cumulative_trials"] > r3["evolution"]["cumulative_trials"]
+    assert disp.run_cycle_sync(market="crypto", interval="1h", use_llm=True, trigger="scheduled_autopilot")["idle"]
+    assert called["count"] == 3
+
+
+@pytest.mark.parametrize("raw", ["{", "{}", "[]", '{"cumulative_trials":-1}', '{"generation":true}'])
+def test_dispatcher_never_resets_broken_trial_history(tmp_path, raw):
+    from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
+
+    ledger = tmp_path / "ai_evolution_ledger.json"
+    ledger.write_text(raw, encoding="utf-8")
+    with pytest.raises(ValueError):
+        ResearchCentralDispatcher(base_dir=tmp_path)
+    assert ledger.read_text(encoding="utf-8") == raw
+
+
+def test_dispatcher_does_not_overwrite_newer_experiment_count(tmp_path):
+    from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
+
+    disp = ResearchCentralDispatcher(base_dir=tmp_path)
+    newer = '{"generation":2,"cumulative_trials":42}'
+    disp.evolution_path.write_text(newer, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="账本已变化"):
+        disp._save_evolution()
+    assert disp.evolution_path.read_text(encoding="utf-8") == newer
+
+
+def test_uncommitted_result_cannot_look_idle_or_promoted(tmp_path, monkeypatch):
+    from quant_system.research_os import ai_central_dispatcher as dispatcher
+
+    disp = dispatcher.ResearchCentralDispatcher(base_dir=tmp_path)
+    def fail(*args, **kwargs):
+        raise OSError("模拟写入失败")
+    monkeypatch.setattr(dispatcher, "atomic_write_json", fail)
+    disp._evolution["champions"]["test"] = {"generation": 9}
+    disp._evolution["last_data_snapshot_ids"]["scope"] = "test"
+    with pytest.raises(OSError):
+        disp._save_evolution()
+    assert not disp._evolution["champions"] and not disp._evolution["last_data_snapshot_ids"]
+    with pytest.raises(RuntimeError, match="账本"):
+        disp.run_cycle_sync(trigger="scheduled_autopilot", use_llm=False)
+
+
+def test_scheduled_markets_rotate_even_if_generation_cannot_advance(tmp_path, monkeypatch):
+    from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
+
+    disp = ResearchCentralDispatcher(base_dir=tmp_path)
+    domains = []
+    def stop(**kw):
+        domains.append((kw["db_market"], kw["interval"]))
+        raise ValueError("模拟数据不可用")
+    monkeypatch.setattr(disp, "_run_stage1_warehouse", stop)
+    for _ in range(3):
+        with pytest.raises(ValueError, match="模拟数据不可用"):
+            disp.run_cycle_sync(market="both", trigger="scheduled_autopilot", use_llm=False)
+    assert domains == [("tradfi", "1d"), ("crypto", "1h"), ("tradfi", "1d")]
+    assert disp._evolution["generation"] == 0
+
+
+def test_failed_scheduled_cycle_still_waits_until_next_interval(tmp_path, monkeypatch):
+    from quant_system.research_os.ai_central_dispatcher import ResearchCentralDispatcher
+
+    disp = ResearchCentralDispatcher(base_dir=tmp_path)
+    monkeypatch.setattr(disp, "start_daemon", lambda: None)
+    disp.update_config({"auto_enabled": True, "cycle_minutes": 30})
+    disp._next_auto_ts = 0
+    attempts, waits = [], []
+    def fail(**kw):
+        attempts.append(kw["trigger"])
+        raise RuntimeError("模拟计算失败")
+    def tick(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            disp.stop_daemon()
+    monkeypatch.setattr(disp, "run_cycle_sync", fail)
+    monkeypatch.setattr(disp._stop_evt, "wait", tick)
+    disp._daemon_loop()
+    assert attempts == ["scheduled_autopilot"]
+    assert disp._next_auto_ts > 0
+
+
+def test_scheduler_rejects_reverse_replay_and_stale_writers(tmp_path):
+    from quant_system.research_os.asymmetric_scheduler import AsymmetricFactorScheduler
+    from quant_system.research_os.data_warehouse import generate_correlated_universe_benchmark
+
+    path = tmp_path / "generation.json"
+    first = AsymmetricFactorScheduler(path)
+    stale = AsymmetricFactorScheduler(path)
+    bars = generate_correlated_universe_benchmark(["SPY"], interval="1d", count=156)["SPY"]
+    args = dict(market="tradfi", interval="1d", training_only=True, allow_incubation=False)
+    first.run_asymmetric_cycle(bars, **args)
+    frozen = path.read_bytes()
+    for caller in (first, AsymmetricFactorScheduler(path), stale):
+        with pytest.raises((RuntimeError, ValueError)):
+            caller.run_asymmetric_cycle(bars[:-12], **args, force_step=True)
+        assert path.read_bytes() == frozen
+
+
+def test_scheduler_identical_input_is_read_only_after_restart(tmp_path):
+    from quant_system.research_os.asymmetric_scheduler import AsymmetricFactorScheduler
+    from quant_system.research_os.data_warehouse import generate_correlated_universe_benchmark
+
+    path = tmp_path / "generation.json"
+    bars = generate_correlated_universe_benchmark(["SPY"], interval="1d", count=156)["SPY"]
+    args = dict(market="tradfi", interval="1d", training_only=True)
+    one = AsymmetricFactorScheduler(path).run_asymmetric_cycle(bars, **args)
+    frozen = path.read_bytes()
+    two = AsymmetricFactorScheduler(path).run_asymmetric_cycle(bars, **args)
+    assert two["round_trials_evaluated"] == 0 and two["cumulative_trials"] == one["cumulative_trials"]
+    assert two["elite_factors"] == one["elite_factors"] and path.read_bytes() == frozen
+    with pytest.raises(ValueError):
+        AsymmetricFactorScheduler(path).run_asymmetric_cycle(bars, **{**args, "market": "crypto"})
+    assert path.read_bytes() == frozen
+
+
+def test_scheduler_corrupt_ledger_is_not_a_fresh_start(tmp_path):
+    from quant_system.research_os.asymmetric_scheduler import AsymmetricFactorScheduler
+
+    path = tmp_path / "generation.json"
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(ValueError):
+        AsymmetricFactorScheduler(path)
+    assert path.read_text(encoding="utf-8") == "{"
+
+
+def test_external_anchor_revision_changes_input_snapshot(tmp_path, monkeypatch):
+    from quant_system.research_os import ai_central_dispatcher as module
+
+    disp = module.ResearchCentralDispatcher(base_dir=tmp_path, warehouse_path=tmp_path / "test.duckdb")
+    anchor = [{"t": 1, "c": 101.0}]
+    meta = {}
+    monkeypatch.setattr(module, "get_warehouse_status", lambda **kw: {})
+    monkeypatch.setattr(module, "resolve_universe_panel", lambda **kw: ({"AAPL": [{"t": 1, "c": 1}]}, {}))
+    monkeypatch.setattr(module, "resolve_research_candles", lambda **kw: (anchor, meta))
+    monkeypatch.setattr(module, "audit_panel_data_integrity", lambda *args, **kw: {})
+
+    def snapshot():
+        return disp._run_stage1_warehouse(
+            market_mode="tradfi", primary_market="tradfi", db_market="tradfi", anchor_sym="SPY",
+            interval="1d", limit=100, force_sync=False, auto_sync=False, stage_warnings=[],
+        )
+
+    prior = snapshot()["data_snapshot_id"]
+    assert snapshot()["data_snapshot_id"] == prior
+    anchor[0]["c"] = 102.0
+    assert snapshot()["data_snapshot_id"] != prior
+    assert not snapshot()["synthetic_data"]
+    meta["is_synthetic_fallback"] = True
+    assert snapshot()["synthetic_data"]
 
 
 def test_routes_preserve_explicit_zero_params(monkeypatch: pytest.MonkeyPatch) -> None:

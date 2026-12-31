@@ -27,6 +27,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from quant_system.research_os.availability import day_start, resolve_availability
+from quant_system.research_os.cross_sectional import _can_trade_bar
 from quant_system.research_os.gp_rebalancer import (
     compute_gp_trading_rate,
     derive_kappa_from_fee_bps,
@@ -144,7 +146,7 @@ def _align_institutional_panel(
 
     铁律：
     - 过滤非法/停牌/零价 K 线（`c <= 0` 或非有限值不参与交易）；
-    - 按全池所有有效 K 线的并集时间戳升序排序；
+    - 按所有记录的时间戳升序对齐，全池缺价也保留该时点；
     - 未上市前 `close_ff` 严格保持 `NaN`（绝不做 `bfill`、绝不交易）；
     - 已上市后的偶发缺口对 `close_ff`（与 `oi_usd`）做严格因果前向填充；`volume` 与 `funding_rate` 缺口保持 `0.0`。
     """
@@ -167,16 +169,17 @@ def _align_institutional_panel(
                 continue
             try:
                 t_int = int(float(raw_t))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
+            all_ts_set.add(t_int)
             raw_c = bar.get("c") if "c" in bar else bar.get("close")
             c_val = _safe_float(raw_c, math.nan)
             if not math.isfinite(c_val) or c_val <= 0.0:
+                s_map.pop(t_int, None)
                 continue
             s_map[t_int] = bar
         if s_map:
             sym_maps[str(raw_sym)] = s_map
-            all_ts_set.update(s_map.keys())
 
     symbols = sorted(sym_maps.keys())
     if len(symbols) < 2:
@@ -199,6 +202,7 @@ def _align_institutional_panel(
     close_raw = np.full((t_len, n_syms), np.nan, dtype=np.float64)
     close_ff = np.full((t_len, n_syms), np.nan, dtype=np.float64)
     observed_mask = np.zeros((t_len, n_syms), dtype=bool)
+    oi_observed_mask = np.zeros_like(observed_mask)
     listed_mask = np.zeros((t_len, n_syms), dtype=bool)
     volume = np.zeros((t_len, n_syms), dtype=np.float64)
     funding_rate = np.zeros((t_len, n_syms), dtype=np.float64)
@@ -207,6 +211,9 @@ def _align_institutional_panel(
     for j, sym in enumerate(symbols):
         s_map = sym_maps[sym]
         for t_int, bar in s_map.items():
+            # 保留时间轴，停牌和显式无量按缺口处理，复牌时再结算跨缺口价差。
+            if not _can_trade_bar(bar):
+                continue
             i = ts_to_idx[t_int]
             raw_c = bar.get("c") if "c" in bar else bar.get("close")
             c_val = float(raw_c)
@@ -228,6 +235,8 @@ def _align_institutional_panel(
                     raw_oi_usd = raw_oi * c_val
             oi_usd[i, j] = max(0.0, raw_oi_usd)
 
+        # 填充值不构成持仓量观测，不能提高覆盖率或用作拥挤度差分端点。
+        oi_observed_mask[:, j] = np.isfinite(oi_usd[:, j]) & (oi_usd[:, j] > 0.0)
         # 上市后偶发缺口严格因果前向填充；未上市前保持 NaN / False
         last_c = math.nan
         last_oi = 0.0
@@ -270,6 +279,7 @@ def _align_institutional_panel(
         "close_raw": close_raw,
         "close_ff": close_ff,
         "observed_mask": observed_mask,
+        "oi_observed_mask": oi_observed_mask,
         "listed_mask": listed_mask,
         "bar_age": bar_age,
         "volume": volume,
@@ -616,29 +626,29 @@ def _parse_macro_pit_points(
     """解析宏观 PIT 观测序列为按 `available_ts` 升序排列的 `(available_ts, value)` 列表（防同日盘中前视）。"""
     if not records or isinstance(records, (str, bytes)):
         return []
-    by_ts: dict[int, float] = {}
+    vintages = {}
     for rec in records:
         if not isinstance(rec, Mapping):
             continue
         val = _safe_float(rec.get("value"), math.nan)
         if not math.isfinite(val):
             continue
-        avail_ts: int | None = None
-        if rec.get("available_ts") is not None:
-            avail_ts = _parse_bar_timestamp_utc(rec.get("available_ts"))
-        elif rec.get("available_date") is not None:
-            avail_ts = _parse_bar_timestamp_utc(rec.get("available_date"))
-        elif rec.get("obs_date") is not None:
-            # 仅提供 obs_date 时严格追加 T+1 天（+86400s）至次日 UTC 00:00，杜绝美东收盘前视
-            obs_ts = _parse_bar_timestamp_utc(rec.get("obs_date"))
-            if obs_ts is not None:
-                avail_ts = int(obs_ts) + 86400
-        if avail_ts is None:
+        times = resolve_availability(rec, rec.get("obs_date"))
+        if times is None:
             continue
-        by_ts[int(avail_ts)] = float(val)
-    if not by_ts:
-        return []
-    return sorted(by_ts.items(), key=lambda kv: kv[0])
+        observed = day_start(str(rec["obs_date"]).strip()) if rec.get("obs_date") else times[0]
+        key = (times[0], observed)
+        if key in vintages and vintages[key] != val:
+            raise ValueError("同一时刻存在冲突的宏观修订值")
+        vintages[key] = float(val)
+    # 仅允许最新观测的修订刷新当前水平，旧观测的迟到修订不改变当前值。
+    by_ts: dict[int, float] = {}
+    latest = -1
+    for (available, observed), value in sorted(vintages.items()):
+        if observed >= latest:
+            by_ts[available] = value
+            latest = observed
+    return list(by_ts.items())
 
 
 def _forward_align_macro_pit_series(
@@ -748,10 +758,10 @@ def _prepare_preset_signals(
     oi_usd: np.ndarray = aligned["oi_usd"]
     t_len, n_cols = close_ff.shape
 
-    listed_total = int(np.sum(listed_mask))
-    oi_valid_total = int(np.sum(listed_mask & np.isfinite(oi_usd) & (oi_usd > 0.0)))
-    oi_coverage_ratio = (float(oi_valid_total) / float(listed_total)) if listed_total > 0 else 0.0
-    oi_coverage_pct = round(oi_coverage_ratio * 100.0, 2)
+    oi_observed = aligned["oi_observed_mask"]
+    listed_count = np.cumsum(np.sum(listed_mask, axis=1))
+    oi_coverage = np.cumsum(np.sum(oi_observed, axis=1)) / np.maximum(listed_count, 1)
+    oi_coverage_pct = round(float(oi_coverage[-1]) * 100.0, 2)
 
     if strategy_preset == "aqr_man_hrp_vol_trend":
         horizons = (20, 60, 120, 252) if _is_daily_or_slower(interval) else (24, 72, 168, 336)
@@ -910,15 +920,18 @@ def _prepare_preset_signals(
             primary_score[t] = zc
 
     meta_features = _compute_meta_regime_features(ret_1, listed_mask, primary_score)
-    oi_crowding_enabled = bool(use_oi_crowding and oi_coverage_ratio >= _OI_CROWDING_MIN_COVERAGE)
-    if oi_crowding_enabled:
+    fit_features = meta_features
+    oi_crowding_enabled = bool(use_oi_crowding and oi_coverage[-1] >= _OI_CROWDING_MIN_COVERAGE)
+    if use_oi_crowding:
         oi_crowding_z = _compute_causal_oi_crowding_feature(
             oi_usd,
-            listed_mask,
+            oi_observed,
             primary_score,
             window_bars=_OI_CROWDING_WINDOW_BARS,
         )
-        meta_features = np.column_stack([meta_features, oi_crowding_z]).astype(np.float64)
+        # 拟合始终保留同一列，只按当时可见的累计覆盖率启用，期末口径仅供报告。
+        oi_crowding_z[oi_coverage < _OI_CROWDING_MIN_COVERAGE] = 0.0
+        fit_features = np.column_stack([meta_features, oi_crowding_z])
 
     return {
         "mode": "meta_carry_trend",
@@ -926,7 +939,8 @@ def _prepare_preset_signals(
         "primary_score": primary_score,
         "ortho_corr_before": None,
         "ortho_corr_after": None,
-        "meta_features": meta_features,
+        "meta_features": fit_features if oi_crowding_enabled else meta_features,
+        "fit_features": fit_features,
         "allweather_ctx": None,
         "oi_coverage_pct": oi_coverage_pct,
         "oi_crowding_enabled": oi_crowding_enabled,
@@ -1206,6 +1220,8 @@ def _simulate_portfolio_ledger(
 
         # 2) 在时刻 t 收盘执行策略决策与调仓（严格仅使用 <= t 信息，用于赚取 t -> t+1 收益）
         is_rebal = (t % rebal == 0)
+        tradable_t = listed_mask[t] & observed_mask[t]
+        halted_t = listed_mask[t] & (~observed_mask[t])
         if is_rebal:
             w_aim = _compute_aim_weights_at_bar(
                 t,
@@ -1226,35 +1242,52 @@ def _simulate_portfolio_ledger(
 
             # GP-2013 闭式平滑降换手：x_t = (1 - alpha) * w_drifted + alpha * w_aim
             # 停牌/缺口资产不交易（保持漂移权重不变），未上市资产严格为 0.0
-            tradable_t = listed_mask[t] & observed_mask[t]
-            halted_t = listed_mask[t] & (~observed_mask[t])
-
             w_new = np.zeros(n_cols, dtype=np.float64)
             w_new[halted_t] = w_drifted[halted_t]
             w_new[tradable_t] = (1.0 - alpha) * w_drifted[tradable_t] + alpha * w_aim[tradable_t]
+        else:
+            w_new = w_drifted.copy()
+            w_new[~listed_mask[t]] = 0.0
 
-            if long_only:
-                w_new = np.maximum(0.0, w_new)
+        if long_only:
+            w_new = np.maximum(0.0, w_new)
 
-            # 硬封顶总敞口 <= max_gross（仅压缩可交易部分，不改动停牌权重）
+        # 纯多头在非调仓日也受敞口上限约束，任何时候都只能压缩可交易部分。
+        if is_rebal or long_only:
             halted_gross = float(np.sum(np.abs(w_new[halted_t])))
             trad_gross = float(np.sum(np.abs(w_new[tradable_t])))
             avail_gross = max(0.0, max_gross - halted_gross)
             if trad_gross > avail_gross and trad_gross > 1e-12:
                 w_new[tradable_t] *= avail_gross / trad_gross
-        else:
-            # 非调仓日保持漂移权重（纯多头策略自然非负且和 <= 1.0，加浮点护栏防 1e-16 溢出），不产生多余换手
-            w_new = w_drifted.copy()
-            w_new[~listed_mask[t]] = 0.0
-            if long_only:
-                w_new = np.maximum(0.0, w_new)
-                s_lo = float(np.sum(w_new))
-                if s_lo > max_gross:
-                    w_new *= max_gross / s_lo
 
         # 3) 按漂移后实际权重变化扣费
         turnover_t = float(np.sum(np.abs(w_new - w_drifted)))
         fee_cost_t = turnover_t * fee_rate
+        if fee_cost_t > 0.0 and np.any(w_drifted[halted_t]):
+            # 以上期净值为单位，冻结仓市值固定。可交易仓的成交额决定费用，费用又影响剩余预算。
+            frozen = w_drifted[halted_t] * gross_end
+            frozen_gross = float(np.sum(np.abs(frozen)))
+            before = w_drifted[tradable_t] * gross_end
+            target = w_new[tradable_t]
+            target_gross = float(np.sum(np.abs(target)))
+            lo, hi = 0.0, gross_end
+            # 二分求扣费后的净值，交易部分优先满足总敞口上限。
+            for _ in range(54):
+                net = (lo + hi) * 0.5
+                budget = max(0.0, max_gross * net - frozen_gross)
+                scale = min(net, budget / target_gross) if target_gross else 0.0
+                turnover_t = float(np.sum(np.abs(target * scale - before)))
+                fee_cost_t = turnover_t * fee_rate
+                after = gross_end - fee_cost_t
+                if not target_gross or after == net:
+                    break
+                if after > net:
+                    lo = net
+                else:
+                    hi = net
+            if after > 0.0:
+                w_new[halted_t] = frozen / after
+                w_new[tradable_t] = target * (scale / after)
         net_ret_t = gross_ret_t + funding_pnl_t - fee_cost_t
 
         next_nav = nav * (1.0 + net_ret_t)
@@ -1558,7 +1591,7 @@ def run_institutional_portfolio_backtest(
     mode = str(sig_bundle["mode"])
     long_only = bool(sig_bundle["long_only"])
     primary_score: np.ndarray = sig_bundle["primary_score"]
-    meta_features: np.ndarray | None = sig_bundle["meta_features"]
+    meta_features: np.ndarray | None = sig_bundle.get("fit_features", sig_bundle["meta_features"])
     allweather_ctx: Mapping[str, Any] | None = sig_bundle.get("allweather_ctx")
     oi_coverage_pct = float(sig_bundle.get("oi_coverage_pct", 0.0))
     oi_crowding_enabled = bool(sig_bundle.get("oi_crowding_enabled", False))
@@ -2798,13 +2831,14 @@ def _normalize_live_bars_map(
             t_sec = _parse_bar_timestamp_utc(raw_t)
             if t_sec is None:
                 continue
-            raw_c = _extract_live_bar_field(bar, ("c", "close"))
-            c_val = _safe_float(raw_c, math.nan)
-            if not math.isfinite(c_val) or c_val <= 0.0:
-                continue
-            raw_v = _extract_live_bar_field(bar, ("v", "volume"))
-            v_val = max(0.0, _safe_float(raw_v, 0.0))
-            row: dict[str, Any] = {"t": int(t_sec), "c": float(c_val), "v": float(v_val)}
+            # 保留成交限制和原始量价别名，兼容未提供成交量的旧行情。
+            row: dict[str, Any] = {"t": int(t_sec)}
+            for key in ("c", "close", "v", "volume", "halted", "suspended", "tradable"):
+                if isinstance(bar, Mapping):
+                    if key in bar:
+                        row[key] = bar[key]
+                elif hasattr(bar, key):
+                    row[key] = getattr(bar, key)
 
             raw_fr = _extract_live_bar_field(bar, ("funding_rate", "fr", "fundingRate"))
             if raw_fr is not None:
@@ -2848,7 +2882,12 @@ def compute_live_allweather_hrp_target_weights(
       原目标总敞口不变且硬封顶 `<= 1.0`（低敞口防御权重绝不强行拉回 1.0）。
     """
     panel = _normalize_live_bars_map(bars_map)
-    if len(panel) < 2:
+    if len(panel) < 2 or len(panel) != len(bars_map):
+        return {}
+    latest = [max(rows, key=lambda row: row["t"]) for rows in panel.values()]
+    if len({row["t"] for row in latest}) != 1 or any(
+        ("c" not in row and "close" not in row) or not _can_trade_bar(row) for row in latest
+    ):
         return {}
 
     eff_vol = max(0.02, _safe_float(vol_target_ann, 0.10))
@@ -3042,7 +3081,7 @@ def compute_live_crypto_meta_carry_weights(
         mode = str(sig_bundle["mode"])
         long_only = bool(sig_bundle["long_only"])
         primary_score: np.ndarray = sig_bundle["primary_score"]
-        meta_features: np.ndarray | None = sig_bundle["meta_features"]
+        meta_features: np.ndarray | None = sig_bundle["fit_features"]
         oi_coverage_pct = float(sig_bundle.get("oi_coverage_pct", 0.0))
         oi_crowding_enabled = bool(sig_bundle.get("oi_crowding_enabled", False))
 
@@ -3109,6 +3148,18 @@ def compute_live_crypto_meta_carry_weights(
             )
 
         w_last = np.asarray(ledger["weights_hist"][-1], dtype=np.float64)
+        tradable = {s for j, s in enumerate(symbols) if aligned["observed_mask"][-1, j]}
+        blocked = sorted({str(s).strip() for s in bars_map} - tradable)
+        if blocked:
+            # 调度器会把缺少目标的持仓当作清仓指令，故暂停整轮，只保留研究账本的冻结估值。
+            result = _empty_live_crypto_meta_carry_result(
+                "末根行情缺失或不可交易，暂停本轮调仓",
+                bars_used=t_len, symbols_evaluated=len(symbols), as_of_ts=as_of_ts,
+                oi_coverage_pct=oi_coverage_pct, oi_crowding_enabled=oi_crowding_enabled,
+            )
+            result["blocked_symbols"] = blocked
+            result["frozen_weights"] = {s: float(w_last[j]) for j, s in enumerate(symbols) if s not in tradable and w_last[j] != 0.0}
+            return result
         target_weights: dict[str, float] = {}
         long_weights: dict[str, float] = {}
         short_weights: dict[str, float] = {}

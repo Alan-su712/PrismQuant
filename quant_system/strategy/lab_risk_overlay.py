@@ -14,13 +14,21 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
 from quant_system.paths import RUNTIME
+from quant_system.research_os.availability import day_start, iso_day, timestamp_ceiling
+
+
+def _daily_cutoff(panel: dict) -> datetime:
+    """按最晚一根共同收盘日线确定资料截止日，不用机器当前日期回看过去。"""
+    last = min(timestamp_ceiling(rows[-1]["t"]) for rows in panel.values())
+    day = datetime.fromtimestamp(last, timezone.utc).date()
+    return datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc)
 
 
 def _extract_returns_matrix(
@@ -171,27 +179,22 @@ def evaluate_manifold_crisis_valve(
         telem = raw.get("telemetry") if isinstance(raw.get("telemetry"), dict) else {}
         as_of = str(telem.get("as_of_date") or raw.get("last_processed_date") or "").strip()
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        if as_of:
-            dt_as: datetime | None = None
-            raw_iso = as_of[:-1] + "+00:00" if as_of.endswith("Z") else as_of
-            for candidate in (raw_iso, as_of[:10]):
-                try:
-                    parsed = datetime.fromisoformat(candidate)
-                    dt_as = (
-                        parsed.astimezone(timezone.utc)
-                        if parsed.tzinfo is not None
-                        else parsed.replace(tzinfo=timezone.utc)
-                    )
-                    break
-                except ValueError:
-                    continue
-            if dt_as is None:
-                return {**default_out, "as_of_date": as_of, "stale": True}
-            age_days = (ref_now - dt_as).total_seconds() / 86400.0
-            if age_days < 0.0:
+        if not as_of:
+            return default_out
+        stop = ref_now.timestamp()
+        for label in (as_of, raw.get("last_processed_date")):
+            if label is None:
+                continue
+            day = iso_day(label)
+            stamp = day_start(day) if day else timestamp_ceiling(label)
+            if (day and stamp + 86400 > stop) or (not day and stamp >= stop):
                 return {**default_out, "as_of_date": as_of, "future_snapshot": True}
-            if age_days > float(max_age_days):
+            if stop - stamp > max_age_days * 86400:
                 return {**default_out, "as_of_date": as_of, "stale": True}
+        for row in (raw, telem):
+            for key in ("available_ts", "received_ts", "captured_utc", "updated_utc"):
+                if key in row and timestamp_ceiling(row[key]) >= stop:
+                    return {**default_out, "as_of_date": as_of, "future_snapshot": True}
 
         hawkes_eta = float(telem.get("hawkes_eta") or 0.0)
         wass_frag = float(telem.get("wasserstein_fragility") or 0.0)
@@ -238,6 +241,7 @@ def evaluate_tradfi_gex_and_8k_valve(
     symbols: Sequence[str],
     *,
     options_snapshots_dir: Path | None = None,
+    as_of_date: str | None = None,
 ) -> dict[str, Any]:
     """Valve 3（美股专属）：OPRA 真实做市商负 Gamma 防御 + SEC 8-K 重大公告个股避险折扣。"""
     default_out: dict[str, Any] = {
@@ -253,11 +257,13 @@ def evaluate_tradfi_gex_and_8k_valve(
     try:
         from quant_system.research_os.tradfi_alt_factors import compute_tradfi_alt_overlay
 
-        ordered = (["SPY"] if "SPY" not in clean_syms else []) + clean_syms
+        ordered = ["SPY", *(s for s in clean_syms if s != "SPY")]
         ov = compute_tradfi_alt_overlay(
             ordered,
             options_snapshots_dir=options_snapshots_dir,
             max_gex_symbols=min(10, len(ordered)),
+            verified_only=True,
+            as_of_date=as_of_date,
         )
         if not ov.get("ok"):
             return default_out
@@ -301,11 +307,15 @@ def apply_tradfi_lab_risk_overlay(
 ) -> tuple[dict[str, float], dict[str, Any]]:
     """合成美股三大纯数学风控阀（RMT × 可选收盘遥测 × OPRA GEX/8-K），并将减仓敞口转入 SHY 防御。"""
     if not raw_weights:
-        return {"SHY": 1.0}, {"combined_multiplier": 0.0}
+        return {}, {"combined_multiplier": 0.0}
 
     rmt = evaluate_rmt_regime_valve(panel)
-    manifold = evaluate_manifold_crisis_valve(genome_path=genome_path, now=now)
-    gex_8k = evaluate_tradfi_gex_and_8k_valve(list(raw_weights.keys()), options_snapshots_dir=options_snapshots_dir)
+    cutoff = now.astimezone(timezone.utc) if now else _daily_cutoff(panel)
+    manifold = evaluate_manifold_crisis_valve(genome_path=genome_path, now=cutoff)
+    gex_8k = evaluate_tradfi_gex_and_8k_valve(
+        list(raw_weights), options_snapshots_dir=options_snapshots_dir,
+        as_of_date=(cutoff.date() - timedelta(days=1)).isoformat(),
+    )
 
     # 1) 个股级 SEC 8-K 重大公告折扣
     sym_penalties = gex_8k.get("symbol_penalties") or {}
@@ -350,7 +360,7 @@ def apply_tradfi_lab_risk_overlay(
         "manifold": manifold,
         "gex_8k": gex_8k,
     }
-    return (out_weights if out_weights else {"SHY": 1.0}), diag
+    return out_weights, diag
 
 
 def evaluate_chronos_cascade_guard(

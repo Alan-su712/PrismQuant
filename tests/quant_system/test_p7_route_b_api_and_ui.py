@@ -125,8 +125,8 @@ def test_autopilot_registers_execution_alpha_shadow_bench_job(tmp_path: Path) ->
     orch = _make_orchestrator(tmp_path)
     st = orch.get_status()
     assert st["ok"] is True
-    assert st["job_count"] == 26
-    assert st["enabled_count"] == 26
+    assert st["job_count"] == 27
+    assert st["enabled_count"] == 27
     by_id = {j["id"]: j for j in st["jobs"]}
     assert "execution_alpha_shadow_bench" in by_id
 

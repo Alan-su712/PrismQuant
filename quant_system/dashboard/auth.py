@@ -165,6 +165,16 @@ class DashboardAuthManager:
             state = self._load_raw()
             return bool(state["enabled"] and state["password_hash"])
 
+    def session_current(self, token: str | None) -> bool:
+        """提交前只查原登录是否仍在，不等待锁、不延长登录时间。"""
+        if not token or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            entry = self._sessions.get(token)
+            return bool(entry and entry["exp"] > time.time())
+        finally:
+            self._lock.release()
+
     def is_authenticated(self, token: str | None) -> bool:
         with self._lock:
             if self.is_tamper_locked():
@@ -287,7 +297,7 @@ class DashboardAuthManager:
                 "message": "管理员账户与登录保护已更新" if state["enabled"] else "已关闭本地登录锁屏保护（恢复本机免登）",
             }, new_tok
 
-    def login(self, *, username: str, password: str) -> tuple[int, dict[str, Any], str | None]:
+    def login(self, *, username: str, password: str, vault=None, totp_code: str = "") -> tuple[int, dict[str, Any], str | None]:
         with self._lock:
             now = time.time()
             if now < self._lockout_until:
@@ -299,6 +309,8 @@ class DashboardAuthManager:
                     "lockout_remaining_sec": rem,
                 }, None
 
+            if self.is_tamper_locked():
+                return 403, {"ok": False, "code": "AUTH_LOCKED"}, None
             state = self._load_raw()
             if not (state["enabled"] and state["password_hash"]):
                 return 200, {
@@ -310,7 +322,19 @@ class DashboardAuthManager:
 
             u_ok = hmac.compare_digest(str(username or "").strip().lower(), state["username"].lower())
             p_ok = _verify_password(str(password or ""), state["password_salt"], state["password_hash"])
+            error = None
             if not (u_ok and p_ok):
+                error = ("INVALID_CREDENTIALS", "管理员账号或密码不正确")
+            elif vault is not None:
+                try:
+                    if vault.is_enrolled():
+                        if not re.fullmatch(r"[0-9]{6}", totp_code):
+                            error = ("MFA_REQUIRED", "请输入六位动态码")
+                        elif vault.verify_totp_for_login(totp_code) is not True:
+                            error = ("MFA_INVALID", "动态码无效或已使用")
+                except Exception:
+                    error = ("MFA_INVALID", "动态码无效或已使用")
+            if error:
                 self._failed_attempts += 1
                 if self._failed_attempts >= MAX_FAILED_ATTEMPTS:
                     self._lockout_until = now + LOCKOUT_SECONDS
@@ -323,8 +347,8 @@ class DashboardAuthManager:
                     }, None
                 return 401, {
                     "ok": False,
-                    "code": "INVALID_CREDENTIALS",
-                    "error": "管理员账号或密码不正确",
+                    "code": error[0],
+                    "error": error[1],
                     "remaining_attempts": max(0, MAX_FAILED_ATTEMPTS - self._failed_attempts),
                 }, None
 

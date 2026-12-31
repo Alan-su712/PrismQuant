@@ -83,9 +83,9 @@ class SchwabVenue:
         self._account_hash = acct_hash
         return acct_hash, cash, positions
 
-    def open_orders(self, account_id: str | None = None, *, now: datetime | None = None) -> list[OpenOrder]:
+    def open_orders(self, account_id: str | None = None, *, now: datetime | None = None, include_terminal: bool = False) -> list[OpenOrder]:
         acct = self._resolve_account_hash(account_id)
-        return self._client.open_orders(acct, now=now)
+        return self._client.open_orders(acct, now=now, include_terminal=include_terminal)
 
     def place_limit(self, *args: Any, **kwargs: Any) -> str:
         session_phase = kwargs.pop("session_phase", None)

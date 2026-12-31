@@ -439,8 +439,8 @@ def test_ibkr_client_portal_full_workflow_and_reply_confirmation() -> None:
             }
         if "/iserver/marketdata/snapshot" in url:
             return [
-                {"conid": 756733, "31": "C598.25", "84": "598.20", "86": "598.30", "_updated": bar_ms},
-                {"conid": 265598, "31": "235.10", "84": "235.05", "86": "235.15", "_updated": bar_ms},
+                {"conid": 756733, "31": "C598.25", "84": "598.20", "86": "598.30", "_updated": bar_ms, "6509": "R"},
+                {"conid": 265598, "31": "235.10", "84": "235.05", "86": "235.15", "_updated": bar_ms, "6509": "R"},
             ]
         if "/iserver/marketdata/history" in url:
             return {"data": [{"t": bar_ms, "o": 595.0, "h": 600.0, "l": 594.0, "c": 598.25, "v": 120000}]}
@@ -472,7 +472,7 @@ def test_ibkr_client_portal_full_workflow_and_reply_confirmation() -> None:
         if method == "DELETE" and "/iserver/account/U998877/order/ib-2002" in url:
             return {"msg": "cancelled"}
         if "/iserver/account/order/status/ib-2002" in url:
-            return {"order_status": "Filled", "cum_fill": 2.0}
+            return {"order_id": "ib-2002", "ticker": "AAPL", "order_status": "Filled", "cum_fill": 2.0}
         raise AssertionError(f"Unexpected IBKR request: {method} {url}")
 
     ibkr = IBKRClient(transport=_ibkr_transport, clock=lambda: now_t)
@@ -555,7 +555,7 @@ def test_binance_spot_client_keyless_data_signed_trading_and_no_futures() -> Non
             assert qs["timeInForce"] == ["GTC"]
             return {"orderId": 990011, "status": "NEW"}
         if parsed.path == "/api/v3/order" and method == "GET":
-            return {"orderId": 990011, "status": "FILLED", "executedQty": "0.02"}
+            return {"orderId": 990011, "symbol": "BTCUSDT", "status": "FILLED", "executedQty": "0.02"}
         if parsed.path == "/api/v3/order" and method == "DELETE":
             return {"orderId": 990011, "status": "CANCELED"}
         raise AssertionError(f"Unexpected Binance call: {method} {url}")
@@ -655,11 +655,15 @@ def test_bybit_spot_v5_is_leverage_zero_locked_and_signed() -> None:
             }
         if parsed.path == "/v5/order/realtime":
             if "orderId" in qs:
-                return {"retCode": 0, "retMsg": "OK", "result": {"list": [{"orderStatus": "Filled", "cumExecQty": "0.5"}]}}
+                return {"retCode": 0, "retMsg": "OK", "result": {"list": [
+                    {"orderId": "byb-ord-99", "symbol": "ETHUSDT", "orderStatus": "Filled", "cumExecQty": "0.5"}
+                ]}}
             return {
                 "retCode": 0,
                 "retMsg": "OK",
                 "result": {
+                    "category": "spot",
+                    "nextPageCursor": "",
                     "list": [
                         {
                             "orderId": "byb-1",
@@ -776,7 +780,7 @@ def test_okx_spot_cash_only_symbol_mapping_and_factory(tmp_path: Path) -> None:
             return {"code": "0", "data": [{"ordId": "okx-202", "sCode": "0", "sMsg": ""}]}
         if parsed.path == "/api/v5/trade/order" and method == "GET":
             assert qs["instId"] == ["BTC-USDT"]
-            return {"code": "0", "data": [{"ordId": "okx-202", "state": "filled", "accFillSz": "0.01"}]}
+            return {"code": "0", "data": [{"ordId": "okx-202", "instId": "BTC-USDT", "state": "filled", "accFillSz": "0.01"}]}
         if parsed.path == "/api/v5/trade/cancel-order" and method == "POST":
             cancel_json = json.loads(body_str)
             assert cancel_json["instId"] == "BTC-USDT"

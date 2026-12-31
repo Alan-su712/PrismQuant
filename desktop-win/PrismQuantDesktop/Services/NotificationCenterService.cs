@@ -15,7 +15,12 @@ public static class NotificationCenterService
         string Title,
         string Message,
         DateTime CreatedAt,
-        bool Read);
+        bool Read)
+    {
+        [System.Text.Json.Serialization.JsonIgnore]
+        internal long? Session { get; init; }
+        internal bool Current => Session == null || Session == DesktopCacheService.SessionVersion;
+    }
 
     private sealed class StoreDto
     {
@@ -53,7 +58,7 @@ public static class NotificationCenterService
 
     public static int UnreadCount
     {
-        get { EnsureLoaded(); lock (_sync) return _items.Count(x => !x.Read); }
+        get { EnsureLoaded(); lock (_sync) return _items.Count(x => x.Current && !x.Read); }
     }
 
     public static List<NotifItem> GetSnapshot(string category = "all")
@@ -62,8 +67,8 @@ public static class NotificationCenterService
         lock (_sync)
         {
             if (string.IsNullOrWhiteSpace(category) || category == "all")
-                return [.. _items];
-            return _items.Where(x => string.Equals(x.Category, category, StringComparison.OrdinalIgnoreCase)).ToList();
+                return _items.Where(x => x.Current).ToList();
+            return _items.Where(x => x.Current && string.Equals(x.Category, category, StringComparison.OrdinalIgnoreCase)).ToList();
         }
     }
 
@@ -73,7 +78,7 @@ public static class NotificationCenterService
         string category = "system",
         string level = "info",
         string? dedupKey = null,
-        int dedupSeconds = 20)
+        int dedupSeconds = 20, bool sessionOnly = false)
     {
         EnsureLoaded();
         string normCat = category is "trade" or "risk" or "system" ? category : "system";
@@ -88,7 +93,7 @@ public static class NotificationCenterService
             var now = DateTime.Now;
             if (dedupSeconds > 0 && _dedup.TryGetValue(key, out var lastTs) && (now - lastTs).TotalSeconds < dedupSeconds)
                 return false;
-            _dedup[key] = now;
+            if (dedupSeconds > 0) _dedup[key] = now;
             if (_dedup.Count > 400)
             {
                 var cutoff = now.AddMinutes(-10);
@@ -103,12 +108,13 @@ public static class NotificationCenterService
                 title.Trim(),
                 message.Trim(),
                 now,
-                Read: false);
+                Read: false) { Session = sessionOnly ? DesktopCacheService.SessionVersion : null };
 
             _items.Insert(0, created);
-            if (_items.Count > MaxItems)
-                _items.RemoveRange(MaxItems, _items.Count - MaxItems);
-            SaveLocked();
+            _items.RemoveAll(i => !i.Current);
+            if (_items.Count(i => (i.Session != null) == sessionOnly) > MaxItems)
+                _items.RemoveAt(_items.FindLastIndex(i => (i.Session != null) == sessionOnly));
+            if (!sessionOnly) SaveLocked();
         }
 
         OnPushed?.Invoke(created);
@@ -165,7 +171,7 @@ public static class NotificationCenterService
 
     private static void SaveLocked()
     {
-        var dto = new StoreDto { Dnd = _dnd, Items = _items.Take(MaxItems).ToList() };
+        var dto = new StoreDto { Dnd = _dnd, Items = _items.Where(i => i.Session == null).Take(MaxItems).ToList() };
         DesktopPaths.WriteJsonAtomic(ConfigFileName, dto, indented: false);
     }
 }

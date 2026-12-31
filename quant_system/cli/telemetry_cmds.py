@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import quant_system.engine.paper_validation as _paper_val
@@ -33,8 +34,103 @@ except Exception:  # noqa: BLE001
     _HAS_RICH = False
 
 
+def _perp_paper(cfg, stopped: bool) -> dict[str, Any]:
+    """只读合约模拟账本。缺少归属证明时不展示配置本金。"""
+    from quant_system.paths import crypto_alpha_state_path
+
+    result = {"venue": cfg.venue, "available": False}
+    if cfg.execution_mode != "paper" or not _rt_cfg.is_crypto_venue(cfg.venue):
+        return result
+    state = _read_json_safe(crypto_alpha_state_path(cfg.venue))
+
+    def number(v):
+        return type(v) in (float, int) and math.isfinite(v)
+
+    if (state.get("venue") != cfg.venue or state.get("execution_mode") != "paper"
+            or not number(state.get("equity_usd"))):
+        return result
+    positions = state.get("positions")
+    trades = state.get("closed_trades")
+    if not isinstance(positions, (dict, list)) or not isinstance(trades, list):
+        return result
+    carry = state.get("strategy_mode") == "meta_carry_4h"
+    verified = [r["pnl_usd"] for r in trades if isinstance(r, dict) and number(r.get("pnl_usd"))
+                and (not carry or r.get("funding_complete") is True)]
+    meta = state.get("meta_carry_meta") or {}
+    summary = state.get("meta_carry_summary") or {}
+    if carry and isinstance(summary, dict) and summary.get("paper_policy") == "meta_carry_4h_v4":
+        result["paper_policy"] = summary["paper_policy"]
+        result["auto_leverage_cap"] = summary.get("auto_leverage_cap")
+        result["sizing_mode"] = summary.get("sizing_mode")
+    health = "unknown"
+    if stopped or state.get("kill_switch") is True:
+        health = "stopped"
+    elif carry and isinstance(meta, dict) and isinstance(summary, dict):
+        try:
+            scan = _paper_val.evidence_time(meta.get("updated_utc"))
+            written = _paper_val.evidence_time(state.get("updated_utc"))
+            now = datetime.now(timezone.utc)
+            if meta.get("interval") != "4h" or not scan <= written <= now:
+                health = "invalid_time"
+            elif summary.get("ok") is False or summary.get("error") or meta.get("error"):
+                health = "failed"
+            elif summary.get("ok") is True:
+                health = "stale" if (now - scan).total_seconds() > 300 else "ok"
+                result["calculated_utc"] = scan.isoformat()
+        except (TypeError, ValueError, OverflowError):
+            health = "invalid_time"
+    count = summary.get("symbols_evaluated") if isinstance(summary, dict) else None
+    empty = (health == "ok" and not positions and type(count) is int and count > 0
+             and all(type(summary.get(k)) is int and summary[k] == 0 for k in ("target_count", "pending_count")))
+    last = trades[-1] if trades and isinstance(trades[-1], dict) else {}
+    amount, partial = last.get("exit_notional_usd"), last.get("partial_exit_notional_usd", 0)
+    if number(amount) and number(partial) and amount > partial >= 0:
+        result["last_exit"] = {k: last.get(k) for k in ("symbol", "side", "closed_utc", "exit_price")}
+        result["last_exit"]["amount_usd"] = round(amount - partial, 4)
+    cash = state.get("available_balance_usd")
+    return dict(result, available=True, health=health, equity_usd=state["equity_usd"],
+                available_balance_usd=cash if number(cash) else None, updated_utc=state.get("updated_utc"),
+                positions=len(positions), closed=len(trades), verified=len(verified),
+                win_rate_pct=round(100 * sum(v > 0 for v in verified) / len(verified), 1) if verified else None,
+                empty_reason="no_target" if empty else None, evaluated=count if empty else None)
+
+
 class TelemetryCommandsMixin:
     """只读状态快照、TUI 实时监控、盘口账本、V4.5/V5 实验室、风控雷达与衍生品/预测市场遥测指令。"""
+
+    def _perp_lines(self, snap):
+        if not snap["available"]:
+            return [self._t("No matching paper ledger", "暂无匹配的合约模拟账本")]
+        state = {"ok": "最近计算", "failed": "计算失败", "stale": "计算滞后", "invalid_time": "时间待核",
+                 "stopped": "已紧急停止", "unknown": "计算待核"}[snap["health"]]
+        rate = snap["win_rate_pct"]
+        rate_text = f"{rate:.1f}%" if rate is not None else "—"
+        cash = snap["available_balance_usd"]
+        balance = f"${cash:,.2f}" if cash is not None else "—"
+        equity = f"${snap['equity_usd']:,.2f}"
+        lines = [
+            f"{snap['venue'].upper()} " + self._t(
+                f"Perpetual paper  Equity {equity}  Available {balance}  Positions {snap['positions']}",
+                f"永续模拟  净值 {equity}  可用 {balance}  持仓 {snap['positions']}"),
+            self._t(snap["health"], state) + " " + snap.get("calculated_utc", ""),
+            self._t("Ledger update", "账本更新") + " " + (snap["updated_utc"] or "—"),
+            self._t(f"Closed {snap['closed']}  Verified {snap['verified']}  Win rate {rate_text}",
+                    f"已平 {snap['closed']} 笔  已核 {snap['verified']} 笔  胜率 {rate_text}"),
+        ]
+        if snap.get("paper_policy"):
+            cap = snap["auto_leverage_cap"]
+            mode = self._t(f"Auto ≤{cap}×", f"自适应 ≤{cap}×") if cap else self._t("Fixed", "固定倍数")
+            sizing = (self._t("Risk sizing", "按风险定仓") if snap["sizing_mode"] == "risk_budget"
+                      else self._t("Target weights", "按目标权重定仓"))
+            lines.append(self._t("4h paper v4", "四小时模拟第四版") + f"  {mode}  {sizing}")
+        if snap["empty_reason"]:
+            lines.append(self._t(f"None of {snap['evaluated']} qualified for entry",
+                                 f"本轮检查 {snap['evaluated']} 个标的，均未达到开仓门槛"))
+        if last := snap.get("last_exit"):
+            side = {"LONG": "平多", "SHORT": "平空"}.get(last["side"], "平仓")
+            lines.append(self._t(f"Last exit {last['side']}", f"最近{side}") +
+                         f"  {last['symbol']}  ${last['amount_usd']:,.2f}  {last['closed_utc'] or '—'}")
+        return lines
 
     def _collect_status_data(self) -> dict[str, Any]:
         cfg = _rt_cfg.load_runtime_config(self.config_path)
@@ -42,7 +138,7 @@ class TelemetryCommandsMixin:
         st = _read_json_safe(st_p)
         lg = _read_json_safe(lg_p)
         gen = _read_json_safe(gen_p)
-        prog = _paper_val.paper_progress(logs_dir=ld_p, ledger_path=lg_p)
+        prog = _paper_val.paper_progress(logs_dir=ld_p, ledger_path=lg_p, venue=cfg.venue, strategy_mode=cfg.strategy_mode)
         kill_on = _runner.is_kill_switch_active(self.kill_switch_path)
         procs = {
             name: {"pid": p.pid, "alive": p.poll() is None}
@@ -59,6 +155,7 @@ class TelemetryCommandsMixin:
             "paper_progress": prog,
             "kill_switch": kill_on,
             "managed_processes": procs,
+            "perp_paper": _perp_paper(cfg, kill_on) if cfg.market_track == "crypto_spot" else None,
         }
 
     def _cmd_status(self, _args: list[str], as_json: bool) -> int:
@@ -86,7 +183,7 @@ class TelemetryCommandsMixin:
                 f"Venue / Track  : {cfg['venue'].upper()} ({track_lbl}) · strategy={cfg['strategy_mode']}",
                 f"渠道 / 轨道 : {cfg['venue'].upper()} ({track_lbl}) · 策略={cfg['strategy_mode']}",
             ),
-            self._t(
+            self._t("No spot ledger", "现货暂无账本") if data["perp_paper"] and not st and not lg else self._t(
                 f"Account Equity : Equity=${float(eq):,.2f} · Cash=${float(cash):,.2f} · Positions={pos_cnt} · Orders={ord_cnt}",
                 f"账户权益    : Equity=${float(eq):,.2f} · Cash=${float(cash):,.2f} · 持仓={pos_cnt} · 挂单={ord_cnt}",
             ),
@@ -103,6 +200,8 @@ class TelemetryCommandsMixin:
                 f"开发者覆盖  : strategy_overrides={len(cfg.get('strategy_overrides') or {})} 项 · risk_overrides={len(cfg.get('risk_overrides') or {})} 项",
             ),
         ]
+        if data["perp_paper"] is not None:
+            lines.extend(self._perp_lines(data["perp_paper"]))
         if data["managed_processes"]:
             ps_str = ", ".join(f"{k}(PID {v['pid']} {'UP' if v['alive'] else 'EXIT'})" for k, v in data["managed_processes"].items())
             lines.append(self._t(f"Managed Procs  : {ps_str}", f"托管进程    : {ps_str}"))
@@ -196,6 +295,40 @@ class TelemetryCommandsMixin:
         )
         return 0 if all(c["level"] != "fail" for c in checks) else 1
 
+    def _signal_rows(self, status: dict, config: dict):
+        """只展示这次快照中有证据的风险灯。交易用的默认放行值不能当成评估结果。"""
+        signals = status.get("signals") or {}
+        report = status.get("llm")
+        lights = {}
+        # 部分批次可能混入上次的灯，旧快照没有每只股票单独的时间。
+        if (isinstance(report, dict) and report.get("fresh") is True and not report.get("last_error")
+                and config.get("llm_enabled") is True and isinstance(report.get("lights"), dict)):
+            try:
+                start = datetime.fromisoformat(report["last_refresh_at"])
+                end = datetime.fromisoformat(status["updated_at"])
+                now = datetime.now(timezone.utc)
+                minutes = config["llm_max_age_minutes"]
+                if (type(minutes) is int and start <= end <= now
+                        and (now - start).total_seconds() <= 60 * minutes):
+                    lights = report["lights"]
+            except (KeyError, ValueError, TypeError):
+                pass
+        labels = {"red": self._t("Red", "红灯"), "yellow": self._t("Yellow", "黄灯"), "green": self._t("Green", "绿灯")}
+        rows = []
+        for sym, info in signals.items():
+            if sym.startswith("_") or not isinstance(info, dict):
+                continue
+            score = info.get("score")
+            if type(score) not in (int, float) or not math.isfinite(score):
+                score = None
+            item = lights.get(sym)
+            light = str(item.get("light", "")).lower() if isinstance(item, dict) else ""
+            if light == "green" and "llm_light" in info and info["llm_light"] != "green":
+                light = ""
+            rows.append((sym, info, score, labels.get(light, "—"), light if light in labels else ""))
+        pause = signals.get("_swing")
+        return rows, str(pause.get("reason") or "") if isinstance(pause, dict) else ""
+
     def _cmd_watch(self, args: list[str], _as_json: bool) -> int:
         interval = 2.0
         if args:
@@ -275,21 +408,20 @@ class TelemetryCommandsMixin:
                     empty_row.append("$0.00")
                 pos_tbl.add_row(*empty_row)
 
-            # 3) Top signals & AI lights strip
-            sigs = st.get("signals") or {}
-            sig_items = [
-                (sym, info) for sym, info in sigs.items() if isinstance(info, dict)
-            ]
-            sig_items.sort(key=lambda kv: float(kv[1].get("score", -999.0) or -999.0), reverse=True)
-            sig_chips: list[str] = []
-            for sym, info in sig_items[:6]:
-                sc = info.get("score")
-                sc_txt = f"{float(sc):.1f}" if isinstance(sc, (int, float)) else "-"
-                light = str(info.get("llm_light") or "green").lower()
-                l_col = {"green": "green", "yellow": "yellow", "red": "red"}.get(light, "dim")
-                sig_chips.append(f"[bold]{sym}[/] {sc_txt} [{l_col}]●[/]")
-            sig_line = (
-                f"[dim]{self._t('Top Signals', '头部信号')}:[/] " + ("  ".join(sig_chips) if sig_chips else self._t("waiting for market scan", "等待行情扫描"))
+            # 风险灯取自状态快照。暂停原因单列，缺分排在真实零分后面。
+            sig_items, pause = self._signal_rows(st, cfg)
+            sig_items.sort(key=lambda row: row[2] if row[2] is not None else -math.inf, reverse=True)
+            from rich.columns import Columns
+            from rich.markup import escape
+            sig_chips = []
+            for sym, _, score, label, color in sig_items[:6]:
+                value = f"{score:.1f}" if score is not None else "—"
+                dot = f"[{color}]●[/]" if color else ""
+                sig_chips.append(f"[bold]{escape(sym)}[/] {value} {label}{dot}")
+            sig_line = _RichGroup(
+                self._t("Snapshot scores & lights", "快照评分与风险灯"),
+                Columns(sig_chips) if sig_chips else self._t("Waiting for scan", "等待行情扫描"),
+                *([escape(pause)] if pause else []),
             )
 
             # 4) Latest events tail
@@ -306,6 +438,10 @@ class TelemetryCommandsMixin:
                 f"Sync {ts} · Refresh {interval:.1f}s · Press Ctrl+C to return",
                 f"同步 {ts} · 每 {interval:.1f}s 刷新 · 按 Ctrl+C 返回命令台",
             )
+            if d["perp_paper"] is not None:
+                title += self._t(" · Spot", " · 现货")
+                spot = kpi_tbl if st or lg else self._t("No spot ledger", "现货暂无账本")
+                kpi_tbl = _RichGroup(spot, *self._perp_lines(d["perp_paper"]))
             body = _RichGroup(kpi_tbl, _RichRule(style="#1e293b"), pos_tbl, sig_line, _RichRule(style="#1e293b"), "\n".join(ev_lines))
             return _RichPanel(body, title=title, subtitle=subtitle, border_style="#334155", padding=(0, 1))
 
@@ -439,16 +575,20 @@ class TelemetryCommandsMixin:
         if as_json:
             self.out(json.dumps(sigs, ensure_ascii=False, indent=2))
             return 0
+        items, pause = self._signal_rows(d["status"], d["config"])
+        if pause:
+            if self.console is not None:
+                self.console.print(pause, markup=False)
+            else:
+                self.out(pause)
         rows: list[list[str]] = []
-        for sym, info in sorted(sigs.items()):
-            if not isinstance(info, dict):
-                continue
+        for sym, info, score, light, _ in sorted(items):
             rows.append([
                 sym,
                 str(info.get("regime") or "-"),
                 str(info.get("action") or info.get("signal") or "-"),
-                f"{float(info.get('score', 0.0)):.2f}" if isinstance(info.get("score"), (int, float)) else "-",
-                str(info.get("llm_light") or "-"),
+                f"{score:.2f}" if score is not None else "—",
+                light,
                 str(info.get("reason") or "")[:44],
             ])
         self.out_table(
@@ -672,6 +812,13 @@ class TelemetryCommandsMixin:
 
         cfg = _rt_cfg.load_runtime_config(self.config_path)
         active_venue = cfg.venue if is_crypto_venue(cfg.venue) else "binance"
+        if sub == "status":
+            snap = _perp_paper(cfg, _runner.is_kill_switch_active(self.kill_switch_path))
+            if as_json:
+                self.out(json.dumps(snap, ensure_ascii=False, indent=2))
+            else:
+                self.out_panel(self._t("Perpetual paper", "合约模拟盘 · 只读"), self._perp_lines(snap))
+            return 0
         if sub == "scan":
             from quant_system.crypto_derivs.omni_scanner import scan_crypto_omni_matrix
 
@@ -714,7 +861,12 @@ class TelemetryCommandsMixin:
             res = run_alpha_x_cycle(
                 venue_id=active_venue,
                 capital_usd=cfg.crypto_paper_capital_usd,
-                leverage_override=cfg.futures_leverage,
+                leverage_override=(
+                    None if active_venue == "binance" and cfg.execution_mode == "paper"
+                    and cfg.crypto_exec_mode == "usdm_futures" and not cfg.dry_run_orders
+                    and cfg.crypto_strategy_mode == "meta_carry_4h" and cfg.crypto_leverage_mode == "auto"
+                    else cfg.futures_leverage
+                ),
                 risk_profile=cfg.crypto_risk_profile,
                 runtime_config_path=self.config_path,
                 secrets_path=self.secrets_path,
@@ -726,11 +878,19 @@ class TelemetryCommandsMixin:
             attr = res.get("attribution") or {}
             cta_meta = st.get("cta_meta") if isinstance(st.get("cta_meta"), dict) else {}
             ver = str(cta_meta.get("frozen_strategy_version") or CTA_FROZEN_VERSION)
+            summary = st.get("meta_carry_summary") or {}
+            limit = self._t("LevCap<=30x (CTA<=3x)", "杠杆硬顶<=30x（CTA<=3x）")
+            if st.get("strategy_mode") == "meta_carry_4h" and summary.get("paper_policy"):
+                ver = summary["paper_policy"]
+                cap = summary.get("auto_leverage_cap")
+                limit = self._t(f"Auto ≤{cap}×", f"自适应 ≤{cap}×") if cap else self._t(
+                    f"Fixed {cfg.futures_leverage}×", f"固定 {cfg.futures_leverage}×"
+                )
             fund_net = float(st.get("total_funding_pnl_usd") or 0.0)
             self.out(
                 self._t(
-                    f"[{active_venue.upper()}] Alpha-X ({ver}) Equity: ${float(st.get('equity_usd') or 0):,.2f} | Open: {len(st.get('positions') or {})} | Closed: {attr.get('closed_trades_count', 0)} | WinRate: {attr.get('win_rate_pct', 0)}% | Funding: ${fund_net:+.2f} | LevCap<=30x (CTA<=3x)",
-                    f"[{active_venue.upper()}] Alpha-X ({ver}) 净值：${float(st.get('equity_usd') or 0):,.2f} ｜ 持仓：{len(st.get('positions') or {})} ｜ 闭环：{attr.get('closed_trades_count', 0)} ｜ 胜率：{attr.get('win_rate_pct', 0)}% ｜ 累计资金费：${fund_net:+.2f} ｜ 杠杆硬顶<=30x（CTA<=3x）",
+                    f"[{active_venue.upper()}] Alpha-X ({ver}) Equity: ${float(st.get('equity_usd') or 0):,.2f} | Open: {len(st.get('positions') or {})} | Closed: {attr.get('closed_trades_count', 0)} | WinRate: {attr.get('win_rate_pct', 0)}% | Funding: ${fund_net:+.2f} | {limit}",
+                    f"[{active_venue.upper()}] Alpha-X ({ver}) 净值：${float(st.get('equity_usd') or 0):,.2f} ｜ 持仓：{len(st.get('positions') or {})} ｜ 闭环：{attr.get('closed_trades_count', 0)} ｜ 胜率：{attr.get('win_rate_pct', 0)}% ｜ 累计资金费：${fund_net:+.2f} ｜ {limit}",
                 ),
                 style="cyan",
             )
@@ -748,18 +908,33 @@ class TelemetryCommandsMixin:
                 if idx + 1 < len(args) and args[idx + 1].isdigit():
                     days = max(1, min(90, int(args[idx + 1])))
             rep = {} if refresh else load_alpha_x_paper_drift()
-            if not rep or not rep.get("ok"):
+            if (not rep or not rep.get("ok") or rep.get("venue") != active_venue
+                    or rep.get("lookback_days") != days or not rep.get("audit_status")
+                    or cfg.crypto_strategy_mode == "meta_carry_4h"):
                 rep = audit_alpha_x_paper_drift(venue=active_venue, lookback_days=days, persist=False)
             if as_json:
                 self.out(json.dumps(rep, ensure_ascii=False, indent=2, default=str))
                 return 0
+            def amount(key, fmt=".4f", unit="$", suffix=""):
+                value = rep.get(key)
+                return f"{unit}{value:{fmt}}{suffix}" if type(value) in (int, float) else "—"
+
+            def costs(kind):
+                paid = amount(f"actual_{kind}_usd")
+                expected = amount(f"expected_{kind}_usd")
+                delta = amount(f"{kind}_drift_pct", "+.2f", "", "%")
+                return f"{paid} / {expected} ({delta})"
+
+            status = str(rep.get("audit_status") or "证据不足")
+            slippage = amount("slippage_multiplier", ".3f", "", "x")
+            mismatch = amount("signal_mismatch_ratio", ".1%", "")
             rows = [
                 [self._t("Frozen Strategy", "冻结策略版本"), str(rep.get("frozen_strategy_version") or "alpha_x_cta_v3_frozen_202612")],
                 [self._t("Closed Trades (Win / Total)", "闭环笔数（窗口 / 总计）"), f"{int(rep.get('window_closed_trades') or 0)} / {int(rep.get('total_closed_trades') or 0)}"],
-                [self._t("Fee Actual / Expected", "手续费（实测 / 理论）"), f"${float(rep.get('actual_fee_usd') or 0):.4f} / ${float(rep.get('expected_fee_usd') or 0):.4f} ({float(rep.get('fee_drift_pct') or 0):+.2f}%)"],
-                [self._t("Funding Actual / Expected", "资金费（实测 / 理论）"), f"${float(rep.get('actual_funding_usd') or 0):.4f} / ${float(rep.get('expected_funding_usd') or 0):.4f} ({float(rep.get('funding_drift_pct') or 0):+.2f}%)"],
-                [self._t("Slippage Mult / Mismatch", "滑点倍率 / 信号错位率"), f"{float(rep.get('slippage_multiplier') or 0):.3f}x · {float(rep.get('signal_mismatch_ratio') or 0) * 100:.1f}%"],
-                [self._t("Drift Verdict / EDFS P0", "漂移判定 / EDFS P0"), ("DRIFT DETECTED" if rep.get("drift_detected") else "ALIGNED") + (f" ({', '.join(rep.get('drift_reasons') or [])})" if rep.get("drift_reasons") else "")],
+                [self._t("Fee Actual / Expected", "手续费（实测 / 理论）"), costs("fee")],
+                [self._t("Funding Actual / Expected", "资金费（实测 / 理论）"), costs("funding")],
+                [self._t("Slippage Mult / Mismatch", "滑点倍率 / 信号错位率"), f"{slippage} · {mismatch}"],
+                [self._t("Drift Verdict / EDFS P0", "漂移判定 / EDFS P0"), status + (f" ({', '.join(rep.get('drift_reasons') or [])})" if rep.get("drift_reasons") else "")],
             ]
             self.out_table(
                 self._t(f"Alpha-X Paper-vs-Backtest Drift Audit ({active_venue.upper()})", f"Alpha-X 模拟盘 vs 回测漂移审计 ({active_venue.upper()})"),
@@ -873,7 +1048,7 @@ class TelemetryCommandsMixin:
                 style="cyan",
             )
             return 0
-        self.out(self._t("Usage: perp scan [crypto_major|tradfi_perps|binance_alpha] | perp alpha-x | perp drift [--refresh] | perp carry | perp pit | perp paper | perp audit", "用法：perp scan | perp alpha-x | perp drift [--refresh] | perp carry | perp pit | perp paper | perp audit"), style="yellow")
+        self.out(self._t("Usage: perp status | perp scan [crypto_major|tradfi_perps|binance_alpha] | perp alpha-x | perp drift [--refresh] | perp carry | perp pit | perp paper | perp audit", "用法：perp status | perp scan | perp alpha-x | perp drift [--refresh] | perp carry | perp pit | perp paper | perp audit"), style="yellow")
         return 1
 
     def _cmd_predict(self, args: list[str], as_json: bool) -> int:

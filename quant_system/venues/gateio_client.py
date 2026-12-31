@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import time
 import urllib.parse
 from datetime import datetime, timezone
@@ -14,6 +15,8 @@ from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
+    confirmed_fill,
+    SpotPosition,
     TransportFn,
     VenueCapabilities,
     decode_transport_result,
@@ -23,6 +26,11 @@ from quant_system.venues.base import (
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
+    spot_limit_terms,
+    spot_available,
+    verified_spot_order,
+    verified_spot_submission,
+    verify_order_terms,
     unpack_place_limit_args,
 )
 
@@ -181,60 +189,80 @@ class GateIOSpotClient:
 
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
         rows = self._signed_request("GET", "/api/v4/spot/accounts")
+        if not isinstance(rows, list):
+            raise BrokerError("blocked", "Gate.io 现货账户余额明细无效")
         cash = 0.0
         positions: dict[str, Position] = {}
-        if isinstance(rows, list):
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                coin = str(row.get("currency") or "").strip().upper()
-                tot = to_float(row.get("available"), 0.0) + to_float(row.get("locked"), 0.0)
-                if coin in {"USDT", "USDC", "USD"}:
-                    cash += tot
-                elif tot > 1e-10 and coin:
-                    sym = f"{coin}USDT"
-                    positions[sym] = Position(symbol=sym, quantity=tot, avg_price=0.0, market_value=0.0)
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("currency"), str):
+                raise BrokerError("blocked", "Gate.io 现货资产明细无效")
+            coin = row["currency"].strip().upper()
+            if not coin or coin in seen:
+                raise BrokerError("blocked", "Gate.io 资产币种缺失或重复")
+            seen.add(coin)
+            available = to_float(row.get("available"), -1.0)
+            locked = to_float(row.get("locked"), -1.0)
+            total = available + locked
+            if available < 0 or locked < 0 or not math.isfinite(total):
+                raise BrokerError("blocked", "Gate.io 可用或冻结数量无效")
+            available = spot_available(row["available"])
+            if coin == "USDT":
+                cash = available
+            elif total > 0:
+                sym = f"{coin}USDT"
+                positions[sym] = SpotPosition(symbol=sym, quantity=total, available_quantity=available, avg_price=0.0, market_value=0.0)
         return str(account_id or "gateio_spot"), cash, positions
 
     def open_orders(self, account_id: str | None = None, *, now: datetime | None = None) -> list[OpenOrder]:
         del account_id
         now_dt = ensure_utc(now) if now is not None else ensure_utc(self._clock())
-        groups = self._signed_request("GET", "/api/v4/spot/open_orders")
+        limit = 100
+        groups = self._signed_request("GET", "/api/v4/spot/open_orders", params={"page": 1, "limit": limit})
         out: list[OpenOrder] = []
-        if isinstance(groups, list):
-            for grp in groups:
-                for row in (grp.get("orders") or []) if isinstance(grp, dict) else []:
-                    if not isinstance(row, dict):
-                        continue
-                    out.append(
-                        OpenOrder(
-                            order_id=str(row.get("id") or ""),
-                            symbol=from_venue_symbol(str(row.get("currency_pair") or ""), "gateio"),
-                            side=str(row.get("side") or "buy").upper(),
-                            quantity=to_float(row.get("amount"), 0.0),
-                            filled_quantity=to_float(row.get("filled_amount"), 0.0),
-                            limit_price=to_float(row.get("price"), 0.0),
-                            status=_normalize_gateio_status(row.get("status")),
-                            created_at=ms_to_utc(row.get("create_time_ms") or row.get("create_time"), fallback=now_dt),
-                        )
+        if not isinstance(groups, list):
+            raise BrokerError("blocked", "Gate.io 现货挂单分组异常")
+        for grp in groups:
+            rows = grp.get("orders") if isinstance(grp, dict) else None
+            # total 是当前交易对当页的行数。满页仍可能有下一页。
+            if (not isinstance(rows, list) or len(rows) >= limit or str(grp.get("total")) != str(len(rows))
+                    or not isinstance(grp.get("currency_pair"), str) or not grp["currency_pair"].strip()):
+                raise BrokerError("blocked", "Gate.io 现货挂单快照不完整")
+            for row in rows:
+                if (not isinstance(row, dict) or not str(row.get("id") or "").strip() or not str(row.get("currency_pair") or "").strip()
+                        or row.get("currency_pair") != grp["currency_pair"]
+                        or str(row.get("side")).upper() not in {"BUY", "SELL"} or to_float(row.get("amount")) <= 0):
+                    raise BrokerError("blocked", "Gate.io 现货挂单记录异常")
+                out.append(
+                    OpenOrder(
+                        order_id=str(row["id"]),
+                        symbol=from_venue_symbol(str(row["currency_pair"]), "gateio"),
+                        side=str(row["side"]).upper(),
+                        quantity=to_float(row["amount"]),
+                        filled_quantity=to_float(row.get("filled_amount"), 0.0),
+                        limit_price=to_float(row.get("price"), 0.0),
+                        status=_normalize_gateio_status(row.get("status")),
+                        created_at=ms_to_utc(row.get("create_time_ms") or row.get("create_time"), fallback=now_dt),
                     )
+                )
         return out
 
     supports_native_client_order_id = True
 
-    def place_limit(self, *args: Any, **kwargs: Any) -> str:
+    def place_limit(self, *args: Any, report_submission: Any = None, **kwargs: Any) -> str:
         client_order_id = kwargs.pop("client_order_id", None) or kwargs.pop("text", None)
         _acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         clean_side = str(side or "").strip().lower()
         if clean_side not in {"buy", "sell"}:
             raise BrokerError("rejected", f"Gate.io 不支持的下单方向: {side}")
+        size, price = spot_limit_terms(self, sym, clean_side, qty, limit_price, report_submission)
         body: dict[str, Any] = {
             "currency_pair": to_venue_symbol(sym, "gateio"),
             "type": "limit",
             "account": "spot",
             "side": clean_side,
-            "amount": f"{qty:.6f}".rstrip("0").rstrip("."),
-            "price": f"{limit_price:.6f}".rstrip("0").rstrip("."),
+            "amount": size,
+            "price": price,
             "time_in_force": "gtc",
         }
         if client_order_id is not None and str(client_order_id).strip():
@@ -242,10 +270,11 @@ class GateIOSpotClient:
             if raw_cid:
                 body["text"] = raw_cid[:28] if raw_cid.startswith("t-") else f"t-{raw_cid[:26]}"
         res = self._signed_request("POST", "/api/v4/spot/orders", body=body)
-        oid = str(res.get("id") or "") if isinstance(res, dict) else ""
-        if not oid:
-            raise BrokerError("rejected", f"Gate.io 下单未返回 id: {res}")
-        return oid
+        return verified_spot_submission(
+            res, body["currency_pair"], clean_side, float(size), body.get("text"), quantity_key="amount",
+            client_key="text", symbol_key="currency_pair", id_key="id", fill_key="filled_amount",
+            report=report_submission, price=float(price),
+        )
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
         _acct, order_id, sym = unpack_order_ref_args(*args, **kwargs)
@@ -284,18 +313,22 @@ class GateIOSpotClient:
             raise
         if not isinstance(res, dict) or not str(res.get("id") or "").strip():
             return None
+        res = verified_spot_order(
+            res, to_venue_symbol(symbol or "", self.venue_id), id_key="id",
+            symbol_key="currency_pair", client_ref=("text", text_id),
+        )
         return {
             "order_id": str(res.get("id") or "").strip(),
-            "client_order_id": str(res.get("text") or text_id),
-            "symbol": from_venue_symbol(str(res.get("currency_pair") or symbol or ""), "gateio"),
+            "client_order_id": client_order_id,
+            "symbol": from_venue_symbol(res["currency_pair"], "gateio"),
             "side": str(res.get("side") or "").strip().upper(),
             "quantity": to_float(res.get("amount"), 0.0),
-            "filled_quantity": to_float(res.get("filled_amount"), 0.0),
+            "filled_quantity": confirmed_fill(res.get("filled_amount"), res.get("status")),
             "limit_price": to_float(res.get("price"), 0.0),
             "status": _normalize_gateio_status(res.get("status")),
         }
 
-    def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
+    def get_order_status(self, *args: Any, expected_order: dict | None = None, **kwargs: Any) -> tuple[str, float]:
         _acct, order_id, sym = unpack_order_ref_args(*args, **kwargs)
         if not order_id or not sym:
             return "UNKNOWN", 0.0
@@ -306,7 +339,10 @@ class GateIOSpotClient:
         )
         if not isinstance(res, dict):
             return "UNKNOWN", 0.0
-        return _normalize_gateio_status(res.get("status")), to_float(res.get("filled_amount"), 0.0)
+        verified_spot_order(res, to_venue_symbol(sym, self.venue_id), order_id, id_key="id", symbol_key="currency_pair")
+        verify_order_terms(res, expected_order, "amount", "text")
+        status = _normalize_gateio_status(res.get("status"))
+        return status, confirmed_fill(res.get("filled_amount"), status)
 
     def test_connection(self) -> dict[str, Any]:
         t0 = time.monotonic()

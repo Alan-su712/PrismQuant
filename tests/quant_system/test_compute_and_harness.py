@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -63,6 +64,20 @@ def test_hardware_budget_governor_cpu_cap_and_ollama_vram_guard() -> None:
     # 3) 大任务且仅需 256 MB -> 3001 - 256 = 2745 >= 2048 MB 且 <= 30% 总显存 -> 批准上 GPU
     b_ok, r_ok = gov.select_backend(n_elements=500_000, est_vram_mb=256.0, snapshot=snap_ollama)
     assert b_ok == "cuda" and r_ok == "gpu_budget_approved"
+
+
+def test_compute_never_raises_process_thread_caps(monkeypatch):
+    monkeypatch.setattr(os, "cpu_count", lambda: 20)
+    caps = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "2", "MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "2"}
+    for name, value in caps.items():
+        monkeypatch.setenv(name, value)
+    gov = HardwareBudgetGovernor(compute_backend="numpy", max_cpu_ratio=0.5)
+    pairwise_sq_distances(np.eye(4), governor=gov)
+    assert {name: os.environ[name] for name in caps} == caps
+    monkeypatch.delenv("OMP_NUM_THREADS")
+    monkeypatch.setenv("MKL_NUM_THREADS", "16")
+    gov.apply_cpu_thread_cap()
+    assert os.environ["OMP_NUM_THREADS"] == os.environ["MKL_NUM_THREADS"] == "10"
 
 
 def test_accelerated_ops_accuracy_and_benchmark() -> None:

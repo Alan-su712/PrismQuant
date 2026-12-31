@@ -1465,17 +1465,15 @@ class TestMultiSlotShadowArenaParity:
         assert top_slot["slot_id"] == "slot_1"
         assert top_slot["rank"] == 1
         assert top_slot["z_score"] >= 1.65
-        assert top_slot["eligible_for_live_candidate"] is True
+        assert top_slot["eligible_for_live_candidate"] is False
+        assert "PARITY_UNVERIFIED" in top_slot["block_reasons"]
         assert top_slot["live_execution_enabled"] is False
         assert bot_slot["eligible_for_live_candidate"] is False
         assert "NONPOSITIVE_FORWARD_RETURN" in bot_slot["block_reasons"]
 
-        # auto_promote=True 仅写入人工待审候选队列，严禁绕过人工审批自动开实盘
-        assert len(lb["promoted_candidates"]) == 1
-        cand = lb["promoted_candidates"][0]
-        assert cand["status"] == "pending_human_approval"
-        assert cand["requires_human_unlock"] is True
-        assert cand["live_execution_enabled"] is False
+        # 仅有排行榜成绩而无逐步可得性证据，自动晋级不得写入候选队列。
+        assert lb["promoted_candidates"] == []
+        assert not bridge.list_live_candidates()
 
     def test_legacy_get_status_100pct_backward_compat_and_dispatcher_arena_wiring(
         self,
@@ -1485,12 +1483,12 @@ class TestMultiSlotShadowArenaParity:
         base = tmp_path / "ros_arena_wire"
         db_path = base / "wh.duckdb"
         syms = ["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN"]
-        pnl = _make_gbm_panel(syms, n_bars=220, seed=606, include_derivatives=False)
+        pnl = _make_gbm_panel(syms, n_bars=3000, seed=606, include_derivatives=False)
         for s, bs in pnl.items():
             upsert_rich_bars("tradfi", s, "1h", bs, db_path=db_path, source="yahoo_1h_bvc")
         # 额外写入 6 个 TRADFI_BROAD_50_UNIVERSE 中不在 TRADFI_RICH_UNIVERSE 主池内的同域扩展盲测标的（真实温和趋势）
         ext_syms = ["ORCL", "CRM", "ADBE", "CSCO", "QCOM", "TXN"]
-        ext_pnl = _make_gbm_panel(ext_syms, n_bars=220, seed=612, include_derivatives=False)
+        ext_pnl = _make_gbm_panel(ext_syms, n_bars=3000, seed=612, include_derivatives=False)
         for idx_e, (s_e, bs_e) in enumerate(ext_pnl.items()):
             px_e = 100.0 + idx_e * 8.0
             drift_e = 0.0018 + idx_e * 0.0002
@@ -1539,60 +1537,16 @@ class TestMultiSlotShadowArenaParity:
         assert expected_legacy_keys.issubset(set(st.keys()))
 
         # 2) 构造一个能全过 4 大科学硬门禁的健康主推配方 + 噪声对照候选，验证 Stage 6 仅授 BACKTEST_SURVIVOR 并自动入驻影子竞技场
-        rng = np.random.default_rng(609)
-        t_full = 260
-        good_full = rng.normal(0.0022, 0.0072, size=t_full)
-        good_oos = good_full[-180:]
-        eq_good = np.cumprod(1.0 + good_full)
+        from tests.quant_system.dispatch_controls import hourly_control
         call_idx = {"n": 0}
 
-        def _fake_healthy_cta(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            idx_now = call_idx["n"]
+        def _fake_healthy_cta(panel, **kwargs: Any) -> dict[str, Any]:
+            result = hourly_control(panel, call_idx["n"])
             call_idx["n"] += 1
-            if idx_now == 0:
-                rets_use = good_full
-                oos_use = good_oos
-                eq_use = eq_good
-                is_sr, oos_sr = 2.8, 3.6
-                oos_passed = True
-            else:
-                peer_rng = np.random.default_rng(700 + idx_now)
-                rets_use = peer_rng.normal(-0.0001, 0.009, size=t_full)
-                oos_use = rets_use[-180:]
-                eq_use = np.cumprod(1.0 + rets_use)
-                is_sr, oos_sr = 0.2, -0.1
-                oos_passed = False
-            return {
-                "ok": True,
-                "bars_per_year": 252.0,
-                "total_bars": t_full,
-                "oos_bar_returns": oos_use.tolist(),
-                "curves": [
-                    {
-                        "t": 1_730_000_000 + i * 86400,
-                        "is_oos": i >= (t_full - 180),
-                        "hifi_ret": float(rets_use[i]),
-                        "hifi_eq": float(eq_use[i]),
-                        "hifi_turn": 0.03,
-                    }
-                    for i in range(t_full)
-                ],
-                "stage_b_in_sample_80": {"sharpe": is_sr, "max_drawdown_pct": 3.5, "total_return_pct": 22.0 if idx_now == 0 else 1.0},
-                "stage_b_oos_20": {
-                    "sharpe": oos_sr,
-                    "max_drawdown_pct": 2.8,
-                    "total_return_pct": float((np.prod(1.0 + oos_use) - 1.0) * 100.0),
-                    "dsr_prob": 0.94 if idx_now == 0 else 0.10,
-                    "n_obs": int(oos_use.size),
-                },
-                "stage_b_hifi_full": {"sharpe": oos_sr, "max_drawdown_pct": 3.8, "total_return_pct": 42.0 if idx_now == 0 else -2.0, "dsr_prob": 0.95 if idx_now == 0 else 0.10},
-                "oos_audit": {"passed_oos_gate": oos_passed, "verdict_cn": "pass" if oos_passed else "fail"},
-                "three_tier_bridge": {},
-                "latest_sim_allocation": [{"symbol": "SPY", "side": "LONG", "weight_pct": 30.0}],
-            }
+            return result
 
         monkeypatch.setattr(ai_central_dispatcher, "run_pure_math_cta_pipeline", _fake_healthy_cta)
-        # 此用例只测竞技场接线，短面板不足五折。先验证无法重训时必须阻断，再模拟通过。
+        # 此用例只测竞技场接线。先验证无法重训时必须阻断，再模拟通过。
         def _invalid_fold(*args, **kwargs):
             raise ValueError("训练样本不足")
 
@@ -1614,10 +1568,16 @@ class TestMultiSlotShadowArenaParity:
         })
         blocked = disp.run_cycle_sync(market="tradfi", interval="1h", use_llm=False, trigger="arena_sync_check")
         assert "NESTED_WF_UNAVAILABLE" in blocked["evolution"]["scientific_gate_reasons"]
+        assert "UNVERIFIED_BAR_AVAILABILITY" in blocked["evolution"]["scientific_gate_reasons"]
         assert not blocked["evolution"]["promoted"]
         assert not real_bridge.arena_state_path.exists()
         monkeypatch.setattr(ai_central_dispatcher, "evaluate_nested_walk_forward",
                             lambda *a: {"ok": True, "passed": True, "n_folds": 5})
+        # 仅给本用例的合成主池和盲池设置收盘后一秒的接收时间。
+        from quant_system.research_os.data_warehouse import warehouse_connection
+        with warehouse_connection(db_path) as con:
+            con.execute("""UPDATE rich_bar_versions SET available_ts=ts+3601,
+                           received_ns=(ts+3601)*1000000000 WHERE interval='1h'""")
         call_idx["n"] = 0
         disp = ResearchCentralDispatcher(base_dir=tmp_path / "second", warehouse_path=db_path,
                                          proposals_path=tmp_path / "second.json")
@@ -1637,3 +1597,24 @@ class TestMultiSlotShadowArenaParity:
         assert evo["arena_enrolled"]["ok"] is True
         assert evo["arena_enrolled"]["slot_id"] == "slot_1"
         assert real_bridge.arena_state_path.exists()
+
+
+@pytest.mark.parametrize("pin", [False, True])
+def test_halt_blocks_promotion_including_manual_pin(tmp_path, pin):
+    panel = _make_planted_orthogonal_n8_panel(n_bars=260, seed=202622)
+    panel["EQ2"][102].update(v=0., qv=0., tbv=0., tbqv=0.)
+    sched = AsymmetricFactorScheduler(ledger_path=tmp_path / "marks.json")
+    if pin:
+        assert sched.apply_manual_action("saved_ortho", "pin_elite")[0] == 200
+    out = sched.run_asymmetric_cycle(
+        panel["EQ0"], panel=panel, market="tradfi", interval="1h", forward_horizon=1,
+        saved_factors=[{"id": "ortho", "formula": "cs_zscore(s_log1p(volume))"}],
+        allow_incubation=False,
+    )
+    item = next(f for f in out["factors"] if f["id"] == "saved_ortho")
+    assert item["tier"] != "elite" and item["strategy_weight_pct"] == 0
+    assert item["autopsy"]["cause"] == "INCOMPLETE_MARKS"
+    assert item["autopsy"]["net_sharpe_is"] is None
+    assert not item["autopsy"]["bury_in_graveyard"]
+    assert not item["autopsy"]["repair_formula"]
+    assert sched.apply_manual_action("saved_ortho", "pin_elite")[0] == 409

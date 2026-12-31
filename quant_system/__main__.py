@@ -182,30 +182,25 @@ STRATEGY_CHOICES = strategy_choices()
 def check_live_gate(
     *,
     validation_path: Path | None = None,
+    venue: str = "schwab",
     settings: Settings | None = None,
     isatty_fn=None,
     read_line_fn=None,
 ) -> tuple[bool, str]:
     """实盘启动闸门：3 个月（90 天）模拟盘必须通过 + 资金上限 ≤ $100 + 交互式人工确认。"""
     from quant_system.config import settings_for_strategy
+    from quant_system.engine.paper_validation import verified_paper_report
     from quant_system.strategy.registry import STRATEGY_REGISTRY
 
     cfg = settings or settings_for_strategy(DEFAULT_STRATEGY_MODE, mode="live")
-    if cfg.capital_usd > 100.0:
-        return False, f"拒绝启动实盘：当前资金配置 ${cfg.capital_usd:.2f} 超过试水上限 $100.00"
+    if type(cfg.capital_usd) not in (int, float) or not 0 < cfg.capital_usd <= 100:
+        return False, "拒绝启动实盘：资金配置无效或超过试水上限 $100.00"
     spec = STRATEGY_REGISTRY.get(cfg.strategy_mode)
-    if spec is not None and spec.paper_only:
+    if spec is None or spec.paper_only:
         return False, f"拒绝启动实盘：策略 {cfg.strategy_mode} 尚未通过研究验收（仅供模拟盘前向观察）"
-    val_file = Path(validation_path or PAPER_VALIDATION_PATH)
-    if not val_file.is_file():
-        return False, "拒绝启动实盘：尚未运行 validate-paper，缺少模拟盘验收结论"
-    try:
-        val = json.loads(val_file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False, "拒绝启动实盘：模拟盘验收报告无法读取"
-    if not val.get("pass"):
-        reasons = "；".join(val.get("reasons") or ["未通过"])
-        return False, f"拒绝启动实盘：3 个月（90 天）模拟盘尚未通过验收（{reasons}）"
+    report = verified_paper_report(venue, cfg.strategy_mode, validation_path=validation_path)
+    if report is None:
+        return False, "拒绝启动实盘：请为当前市场、渠道和策略完成 90 日历日及 60 交易日的模拟盘验收"
     tty_check = isatty_fn or sys.stdin.isatty
     if not tty_check():
         return False, "拒绝启动实盘：非交互式终端禁止开启实盘"
@@ -213,6 +208,8 @@ def check_live_gate(
     typed = reader(f"请输入确认句「{LIVE_CONFIRM_PHRASE}」以开启实盘：").strip()
     if typed != LIVE_CONFIRM_PHRASE:
         return False, "拒绝启动实盘：确认文字不匹配"
+    if verified_paper_report(venue, cfg.strategy_mode, validation_path=validation_path) != report:
+        return False, "拒绝启动实盘：确认期间模拟盘证据失效或报告已变化"
     return True, "实盘闸门校验通过"
 
 
@@ -511,8 +508,8 @@ def main(argv: list[str] | None = None) -> int:
             import schwab.client  # noqa: F401
         except Exception:  # noqa: BLE001
             pass
-    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.41.0 Developer Quant CLI")
-    parser.add_argument("--version", action="version", version="%(prog)s 0.41.0")
+    parser = argparse.ArgumentParser(prog="pquant", description="PrismQuant v0.42.0 Developer Quant CLI")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.42.0")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_console = sub.add_parser("console", help="Launch PrismQuant Developer Quant CLI (REPL / Live TUI / Trilingual)")
@@ -568,6 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     p_up.add_argument("--capital", type=float, default=None, help="覆盖模拟盘虚拟本金")
     p_up.add_argument("--crypto", action="store_true", help="以加密合约 Alpha-X 模拟盘模式启动（单加密模式）")
     p_up.add_argument("--all-markets", action="store_true", help="同时守护看板 + 美股模拟盘 + 7×24 加密模拟盘（双市场并行）")
+    p_up.add_argument("--handover-from", type=int, help="仅接管已有双市场服务，等待指定的 Windows 监管进程退出")
     p_up.add_argument("--no-restart", action="store_true", help="看板异常退出时不自动重启（默认最多重启 6 次）")
 
     p_svc = sub.add_parser("service", help="查看/停止 pquant up 拉起的本地服务（init 进程管理）")
@@ -628,7 +626,11 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--limit", type=int, default=1500, help="样本 K 线深度（仅 --mode cta）")
     p_bt.add_argument("--fast", action="store_true", help="轻量模式：跳过 BTC/非BTC 对照基准等报告增强项（仅 --mode cta）")
     p_bt.add_argument("--no-cache", action="store_true", help="禁用回测结果缓存（仅 --mode cta，默认开启）")
-    sub.add_parser("validate-paper", help="检验是否满足 3 个月（90 日历天 / 60 交易日）模拟盘验收标准")
+    p_validate = sub.add_parser("validate-paper", help="检验是否满足 3 个月（90 日历天 / 60 交易日）模拟盘验收标准")
+    source = p_validate.add_mutually_exclusive_group()
+    source.add_argument("--strategy", choices=STRATEGY_CHOICES)
+    source.add_argument("--terminal", action="store_true", help="单独验收手动交易终端的嘉信或币安现货模拟账户")
+    p_validate.add_argument("--venue", choices=["schwab", "ibkr", "binance", "bybit", "okx"])
     sub.add_parser("connect", help="重新授权嘉信 OAuth（打开浏览器完成登录）")
     sub.add_parser("smoke", help="只读查询一次 SPY 报价检查令牌是否有效")
     sub.add_parser("health", help="上线前只读体检（嘉信、DeepSeek、新闻、交易时间）")
@@ -669,8 +671,8 @@ def main(argv: list[str] | None = None) -> int:
     p_cp.add_argument("--interval", type=int, default=30, help="扫描与盯市周期秒数（默认 30 秒）")
     p_cp.add_argument("--once", action="store_true", help="仅执行一个完整周期后退出")
 
-    p_perp = sub.add_parser("perp", help="加密衍生品 Alpha-X 工具（scan / alpha-x / drift / carry / pit / audit）")
-    p_perp.add_argument("action", choices=["scan", "alpha-x", "drift", "carry", "pit", "audit"], help="子命令：scan / alpha-x / drift / carry / pit / audit")
+    p_perp = sub.add_parser("perp", help="加密衍生品 Alpha-X 工具（status / scan / alpha-x / drift / carry / pit / audit）")
+    p_perp.add_argument("action", choices=["status", "scan", "alpha-x", "drift", "carry", "pit", "audit"], help="status 只读查看合约模拟盘，alpha-x 会执行一轮")
     p_perp.add_argument("--pool", default="", help="scan 子池（crypto_major / tradfi_perps / binance_alpha）")
     p_perp.add_argument("--symbol", default="BTCUSDT", help="audit 目标合约（默认 BTCUSDT）")
     p_perp.add_argument("--refresh", action="store_true", help="drift 强制重算而非读本地缓存")
@@ -883,7 +885,17 @@ def main(argv: list[str] | None = None) -> int:
         from quant_system.secrets_store import default_secrets_path, get_vault_for_secrets_path
 
         live_cfg = settings_for_strategy(args.strategy, mode="live")
-        ok, msg = check_live_gate(settings=live_cfg)
+        from quant_system.engine.runner import _live_admission, auto_execution_snapshot
+        from quant_system.engine.paper_validation import verified_paper_report
+
+        snapshot = auto_execution_snapshot(args.venue, args.strategy)
+        if snapshot is None:
+            print("拒绝启动实盘，当前渠道、产品、策略或额度缺少有效的自动执行授权，或已启用演练。")
+            return 2
+        venue = snapshot[0].venue
+        print(f"自动实盘渠道 {venue}，策略 {args.strategy}，资金上限 ${min(live_cfg.capital_usd, snapshot[1]):.2f}")
+        report = verified_paper_report(venue, args.strategy)
+        ok, msg = check_live_gate(settings=live_cfg, venue=venue)
         print(msg)
         if not ok:
             return 2
@@ -915,7 +927,14 @@ def main(argv: list[str] | None = None) -> int:
                 return rc
             audit.record("VAULT_UNSEALED", "INFO", {"source": "cli_live", "auth_method": auth_method})
 
-        return run("live", once=False, fake_data=False, strategy=args.strategy, venue=args.venue)
+        if auto_execution_snapshot(venue, args.strategy) != snapshot:
+            print("确认期间自动实盘授权已变化，拒绝启动。")
+            return 2
+        handle = _live_admission.set((venue, args.strategy, sec_path, report, snapshot))
+        try:
+            return run("live", once=False, fake_data=False, strategy=args.strategy, venue=venue)
+        finally:
+            _live_admission.reset(handle)
     if cmd == "dashboard":
         from quant_system.runtime_config import load_runtime_config
 
@@ -933,7 +952,14 @@ def main(argv: list[str] | None = None) -> int:
                 open_browser=args.open,
             )
     if cmd == "status":
-        print(json.dumps(build_status_payload(), ensure_ascii=False, indent=2))
+        from quant_system.cli.telemetry_cmds import _perp_paper
+        from quant_system.runtime_config import load_runtime_config
+
+        payload = build_status_payload()
+        cfg = load_runtime_config()
+        if cfg.market_track == "crypto_spot" and cfg.venue == payload.get("system", {}).get("venue"):
+            payload["perp_paper"] = _perp_paper(cfg, payload.get("kill_switch") is True)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0
     if cmd == "kill":
         from quant_system.secrets_store import default_secrets_path, get_vault_for_secrets_path
@@ -1036,7 +1062,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     if cmd == "validate-paper":
-        res = validate_paper()
+        from quant_system.engine.paper_validation import MANUAL_STRATEGY
+        from quant_system.runtime_config import load_runtime_config
+
+        if args.terminal:
+            if args.venue not in (None, "schwab", "binance"):
+                return 2
+            res = validate_paper(venue=args.venue or "schwab", strategy_mode=MANUAL_STRATEGY)
+        else:
+            cfg = load_runtime_config()
+            res = validate_paper(venue=args.venue or cfg.venue or "schwab", strategy_mode=args.strategy or cfg.strategy_mode)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0 if res.get("pass") else 1
     if cmd == "connect":
@@ -1044,9 +1079,14 @@ def main(argv: list[str] | None = None) -> int:
 
         return connect_main()
     if cmd == "up":
-        from quant_system.ops.init_supervisor import run_up
+        from quant_system.ops.init_supervisor import prepare_handover, run_up
 
         eff_port = int(args.port or 8770)
+        handover = None
+        if getattr(args, "handover_from", None) is not None:
+            if not args.all_markets or not args.no_open or args.crypto or args.strategy or args.capital is not None:
+                raise RuntimeError("交接仅支持 --no-open --all-markets 且不能更改策略或本金")
+            handover = prepare_handover(args.handover_from, eff_port)
         inst_lock = acquire_single_instance_lock("up", port=eff_port)
         if not inst_lock.acquired:
             print(f"[PrismQuant] 检测到已有活跃的 up 实例正在托管端口 {eff_port}，本次启动已优雅退出（防重复堆叠）。")
@@ -1060,6 +1100,7 @@ def main(argv: list[str] | None = None) -> int:
                 crypto=bool(getattr(args, "crypto", False)),
                 all_markets=bool(getattr(args, "all_markets", False)),
                 no_restart=bool(getattr(args, "no_restart", False)),
+                handover=handover,
             )
     if cmd == "service":
         from quant_system.ops.init_supervisor import cli_service

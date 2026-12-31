@@ -309,7 +309,8 @@ def _fetch_yahoo_chart_price(symbol: str, *, timeout: float = 2.5) -> dict[str, 
     ssl_ctx = HostSecuritySentinel.create_hardened_ssl_context(verify_cert=True)
     t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
+        from quant_system.venues.base import open_url_live
+        with open_url_live(req, timeout=timeout, ssl_context=ssl_ctx) as resp:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception:  # noqa: BLE001
         return None
@@ -321,16 +322,20 @@ def _fetch_yahoo_chart_price(symbol: str, *, timeout: float = 2.5) -> dict[str, 
         meta = result[0].get("meta") or {}
         # 优先取盘中最新价；盘外若有最新 1m K 线收盘则取最鲜价
         px = _safe_pos_float(meta.get("regularMarketPrice"))
+        price_time = meta.get("regularMarketTime")
         indicators = (result[0].get("indicators") or {}).get("quote") or []
         if indicators and isinstance(indicators[0], dict):
             closes = indicators[0].get("close") or []
-            for c in reversed(closes):
-                cv = _safe_pos_float(c)
+            timestamps = result[0].get("timestamp") or []
+            for index in range(len(closes) - 1, -1, -1):
+                cv = _safe_pos_float(closes[index])
                 if cv > 0.0:
                     px = cv
+                    price_time = timestamps[index] if index < len(timestamps) else None
                     break
         if px <= 0.0:
             px = _safe_pos_float(meta.get("previousClose"))
+            price_time = None
         if px <= 0.0:
             return None
         prev_close = _safe_pos_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
@@ -346,10 +351,18 @@ def _fetch_yahoo_chart_price(symbol: str, *, timeout: float = 2.5) -> dict[str, 
             "change_pct": round(chg_pct, 2),
             "latency_ms": lat_ms,
             "source": "public_us_live",
+            "quote_time_ms": int(_safe_pos_float(price_time) * 1000),
             "updated_ms": int(time.time() * 1000),
         }
     except Exception:  # noqa: BLE001
         return None
+
+
+def _quote_fresh(tick: dict, now_ms: int, allowed_ms: int = 30_000) -> bool:
+    """取回时间和行情本身的时间都不能越界。"""
+    received = _safe_pos_float(tick.get("updated_ms"))
+    price_at = _safe_pos_float(tick.get("quote_time_ms", received))
+    return 0 < price_at <= received <= now_ms and now_ms - price_at <= allowed_ms
 
 
 class TradFiRealtimeFeed:
@@ -418,7 +431,7 @@ class TradFiRealtimeFeed:
     def status(self) -> dict[str, Any]:
         with self._lock:
             now_ms = int(time.time() * 1000)
-            fresh = sum(1 for t in self._ticks.values() if (now_ms - int(t.get("updated_ms") or 0)) < 30_000)
+            fresh = sum(1 for t in self._ticks.values() if t.get("source") == self._source and _quote_fresh(t, now_ms))
             return {
                 "venue": self.venue_id,
                 "connected": bool(self._connected and fresh > 0),
@@ -443,7 +456,7 @@ class TradFiRealtimeFeed:
 
                 if self._schwab_client is None:
                     self._schwab_client = SchwabClient()
-                qmap = self._schwab_client.quotes(symbols)
+                qmap = self._schwab_client.quotes(symbols, display_only=True)
                 if qmap:
                     lat = round((time.monotonic() - t0) * 1000.0, 1)
                     now_ms = int(time.time() * 1000)
@@ -458,6 +471,7 @@ class TradFiRealtimeFeed:
                             prev_c = _safe_pos_float(getattr(q, "prev_close", 0.0))
                             net_c = float(getattr(q, "net_change", 0.0) or 0.0)
                             chg_p = float(getattr(q, "change_pct", 0.0) or 0.0)
+                            stamp = getattr(q, "timestamp", None)
                             out[str(sym).upper()] = {
                                 "symbol": str(sym).upper(),
                                 "price": round(px, 4),
@@ -468,6 +482,7 @@ class TradFiRealtimeFeed:
                                 "change_pct": round(chg_p, 2),
                                 "latency_ms": lat,
                                 "source": "schwab_live",
+                                "quote_time_ms": int(stamp.timestamp() * 1000) if isinstance(stamp, datetime) and stamp.tzinfo else 0,
                                 "updated_ms": now_ms,
                             }
                     if out:
@@ -506,6 +521,8 @@ class TradFiRealtimeFeed:
                                 "change_pct": round(chg_p, 2),
                                 "latency_ms": lat,
                                 "source": src_tag,
+                                "quote_time_ms": int(q.timestamp.timestamp() * 1000)
+                                if isinstance(getattr(q, "timestamp", None), datetime) and q.timestamp.tzinfo else 0,
                                 "updated_ms": now_ms,
                             }
                     if out:
@@ -556,6 +573,8 @@ class TradFiRealtimeFeed:
                     with self._lock:
                         self._poll_count += 1
                         if fetched:
+                            if self._source != src:
+                                self._ticks.clear()
                             self._ticks.update(fetched)
                             self._connected = True
                             self._source = src
@@ -573,6 +592,21 @@ class TradFiRealtimeFeed:
 
 _TRADFI_FEED_LOCK = threading.Lock()
 _TRADFI_FEEDS: dict[str, TradFiRealtimeFeed] = {}
+
+
+def peek_tradfi_tick(venue_id: str, symbol: str) -> dict[str, Any] | None:
+    """只读现有连接的单条缓存，不建连接、延长活动时间或增订标的。"""
+    with _TRADFI_FEED_LOCK:
+        feed = _TRADFI_FEEDS.get(venue_id)
+        if feed is None:
+            return None
+        with feed._lock:
+            if not feed._connected or feed._source != f"{venue_id}_live":
+                return None
+            tick = feed._ticks.get(symbol)
+            if not tick or tick.get("source") != feed._source or tick.get("symbol") != symbol:
+                return None
+            return dict(tick)
 
 
 def get_tradfi_realtime_feed(
@@ -645,6 +679,7 @@ def build_us_market_indices(tradfi_ticks: dict[str, Any] | None) -> list[dict[st
                 "is_etf_fallback": bool(idx_px <= 0.0 and etf_px > 0.0),
                 "source": str((use_tick or {}).get("source") or ""),
                 "updated_ms": int((use_tick or {}).get("updated_ms") or 0),
+                "quote_time_ms": int((use_tick or {}).get("quote_time_ms") or 0),
             }
         )
     return out
@@ -675,6 +710,7 @@ def build_us_sector_heatmap(tradfi_ticks: dict[str, Any] | None) -> list[dict[st
                 "change_pct": round(chg_pct, 2),
                 "source": str(tick.get("source") or ""),
                 "updated_ms": int(tick.get("updated_ms") or 0),
+                "quote_time_ms": int(tick.get("quote_time_ms") or 0),
             }
         )
     return out
@@ -689,9 +725,22 @@ def overlay_tradfi_realtime_mtm(
     st_out = deepcopy(status_data) if isinstance(status_data, dict) else {}
     ticks = tradfi_ticks if isinstance(tradfi_ticks, dict) else {}
 
-    # 优先使用 status.positions，其次兜底 paper_ledger.positions
+    now_ms = int(time.time() * 1000)
+    venue = st_out.get("venue")
+
+    def eligible(tick, symbol):
+        if not isinstance(tick, dict) or tick.get("symbol", symbol) != symbol:
+            return False
+        if venue and (tick.get("venue", venue) != venue or tick.get("source") != f"{venue}_live"
+                      or "quote_time_ms" not in tick):
+            return False
+        if not venue and not any(k in tick for k in ("source", "updated_ms", "quote_time_ms")):
+            return True
+        return _quote_fresh(tick, now_ms, 45_000)
+
+    # 明确的空仓不能被旧账本覆盖。
     pos_map = st_out.get("positions")
-    if not isinstance(pos_map, dict) or not pos_map:
+    if not isinstance(pos_map, dict):
         ledger_pos = (paper_ledger or {}).get("positions") if isinstance(paper_ledger, dict) else None
         if isinstance(ledger_pos, dict) and ledger_pos:
             pos_map = deepcopy(ledger_pos)
@@ -699,12 +748,16 @@ def overlay_tradfi_realtime_mtm(
         else:
             pos_map = {}
 
-    cash_val = st_out.get("cash")
-    if not isinstance(cash_val, (int, float)):
-        cash_val = (paper_ledger or {}).get("cash") if isinstance(paper_ledger, dict) else None
-    cash = float(cash_val) if isinstance(cash_val, (int, float)) else 0.0
+    def amount(value):
+        return float(value) if type(value) in (int, float) and math.isfinite(value) else None
 
+    cash = amount(st_out.get("cash"))
+    if cash is None and not st_out.get("venue") and isinstance(paper_ledger, dict):
+        cash = amount(paper_ledger.get("cash"))
     old_mv_total = 0.0
+    old_marks_known = True
+    new_marks_known = True
+    costs_known = True
     new_mv_total = 0.0
     total_cost = 0.0
     updated_positions: list[str] = []
@@ -712,19 +765,18 @@ def overlay_tradfi_realtime_mtm(
 
     for sym, pos in pos_map.items():
         if not isinstance(pos, dict):
+            old_marks_known = new_marks_known = costs_known = False
             continue
         sym_u = str(sym).strip().upper()
-        qty = float(pos.get("quantity") or 0.0)
-        avg_px = float(pos.get("avg_price") or 0.0)
-        old_mv = float(pos.get("market_value") or 0.0)
-        if old_mv <= 0.0 and qty > 0.0 and avg_px > 0.0:
-            old_mv = qty * avg_px
+        qty = amount(pos.get("quantity")) or 0.0
+        avg_px = amount(pos.get("avg_price")) or 0.0
+        old_mv = amount(pos.get("market_value")) or 0.0
+        old_marks_known &= old_mv > 0 and qty > 0
+        costs_known &= avg_px > 0 and qty > 0
         old_mv_total += old_mv
 
         tick = ticks.get(sym_u)
-        tick_upd_ms = float((tick or {}).get("updated_ms") or 0.0) if isinstance(tick, dict) else 0.0
-        tick_fresh = (tick_upd_ms <= 0.0) or ((time.time() * 1000.0 - tick_upd_ms) <= 45_000.0)
-        live_px = _safe_pos_float((tick or {}).get("price")) if (isinstance(tick, dict) and tick_fresh) else 0.0
+        live_px = _safe_pos_float(tick.get("price")) if eligible(tick, sym_u) else 0.0
         if live_px > 0.0 and qty > 0.0:
             mv = round(qty * live_px, 2)
             pos["last_price"] = round(live_px, 4)
@@ -736,8 +788,9 @@ def overlay_tradfi_realtime_mtm(
                 pos["last_price"] = round(mv / qty, 4)
 
         cost = qty * avg_px
-        diff = round(mv - cost, 2) if (cost > 0.0 and mv > 0.0) else 0.0
-        pct = round((mv / cost - 1.0) * 100.0, 2) if (cost > 0.0 and mv > 0.0) else 0.0
+        new_marks_known &= mv > 0 and qty > 0
+        diff = round(mv - cost, 2) if (cost > 0.0 and mv > 0.0) else None
+        pct = round((mv / cost - 1.0) * 100.0, 2) if (cost > 0.0 and mv > 0.0) else None
         pos["open_pnl_usd"] = diff
         pos["open_pnl_pct"] = pct
         new_mv_total += mv
@@ -760,7 +813,7 @@ def overlay_tradfi_realtime_mtm(
         for sym, sg in signals.items():
             sym_u = str(sym).strip().upper()
             tick = ticks.get(sym_u)
-            live_px = _safe_pos_float((tick or {}).get("price")) if isinstance(tick, dict) else 0.0
+            live_px = _safe_pos_float(tick.get("price")) if eligible(tick, sym_u) else 0.0
             if live_px > 0.0 and isinstance(sg, dict):
                 sg["price"] = round(live_px, 4)
                 quotes_out[sym_u] = {"price": round(live_px, 4), "change_pct": float(tick.get("change_pct") or 0.0)}
@@ -770,23 +823,29 @@ def overlay_tradfi_realtime_mtm(
             if px > 0.0:
                 quotes_out[sym_u] = {"price": round(px, 4), "change_pct": float(tick.get("change_pct") or 0.0)}
 
-    # 计算最新总净值与今日盈亏增量
-    has_cash_or_pos = isinstance(cash_val, (int, float)) or bool(pos_map)
-    old_eq = float(st_out.get("equity") or (cash + old_mv_total))
-    if updated_positions and has_cash_or_pos:
-        new_eq = round(cash + new_mv_total, 2)
-        eq_delta = new_eq - old_eq
-        st_out["equity"] = new_eq
-        if isinstance(st_out.get("daily_pnl"), (int, float)):
-            st_out["daily_pnl"] = round(float(st_out["daily_pnl"]) + eq_delta, 2)
-        elif isinstance(st_out.get("day_start_equity"), (int, float)) and float(st_out["day_start_equity"]) > 0:
-            st_out["daily_pnl"] = round(new_eq - float(st_out["day_start_equity"]), 2)
-        st_out["mtm_live_utc"] = datetime.now(timezone.utc).isoformat()
-    else:
-        new_eq = old_eq
+    # 缺现金时只加可验证的市值差额。缺少依据的金额保留为空。
+    old_eq = amount(st_out.get("equity"))
+    if old_eq is None and cash is not None and old_marks_known:
+        old_eq = cash + old_mv_total
+    new_eq = old_eq
+    if updated_positions and new_marks_known:
+        if cash is not None:
+            new_eq = round(cash + new_mv_total, 2)
+        elif old_eq is not None and old_marks_known:
+            new_eq = round(old_eq + new_mv_total - old_mv_total, 2)
+        if new_eq is not None:
+            st_out["equity"] = new_eq
+            day_pnl = amount(st_out.get("daily_pnl"))
+            start = amount(st_out.get("day_start_equity"))
+            if day_pnl is not None and old_eq is not None:
+                st_out["daily_pnl"] = round(day_pnl + new_eq - old_eq, 2)
+            elif start is not None and start > 0:
+                st_out["daily_pnl"] = round(new_eq - start, 2)
+            st_out["mtm_live_utc"] = datetime.now(timezone.utc).isoformat()
 
-    open_pnl_total = round(new_mv_total - total_cost, 2) if total_cost > 0.0 else 0.0
-    open_pnl_pct = round((open_pnl_total / total_cost) * 100.0, 2) if total_cost > 0.0 else 0.0
+    pnl = amount(st_out.get("daily_pnl"))
+    open_pnl_total = round(new_mv_total - total_cost, 2) if costs_known and new_marks_known else None
+    open_pnl_pct = round(open_pnl_total / total_cost * 100, 2) if open_pnl_total is not None and total_cost > 0 else None
 
     market_session_error = ""
     try:
@@ -806,13 +865,13 @@ def overlay_tradfi_realtime_mtm(
 
     summary = {
         "market_session": market_session,
-        "equity_usd": round(new_eq, 2),
-        "cash_usd": round(cash, 2),
-        "daily_pnl_usd": round(float(st_out.get("daily_pnl") or 0.0), 2),
+        "equity_usd": round(new_eq, 2) if new_eq is not None else None,
+        "cash_usd": round(cash, 2) if cash is not None else None,
+        "daily_pnl_usd": round(pnl, 2) if pnl is not None else None,
         "open_pnl_usd": open_pnl_total,
         "open_pnl_pct": open_pnl_pct,
-        "total_cost_usd": round(total_cost, 2),
-        "total_mv_usd": round(new_mv_total, 2),
+        "total_cost_usd": round(total_cost, 2) if costs_known and new_marks_known else None,
+        "total_mv_usd": round(new_mv_total, 2) if new_marks_known else None,
         "updated_positions": updated_positions,
         "positions": pos_mtm_out,
         "quotes": quotes_out,

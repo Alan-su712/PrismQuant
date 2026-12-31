@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from quant_system.net.channel_doctor import (
     ProbeResult,
     ProbeTarget,
@@ -13,6 +15,13 @@ from quant_system.net.channel_doctor import (
 )
 
 TARGET = ProbeTarget(name="binance_spot", host="api.binance.com", port=443, path="/api/v3/ping")
+
+
+@pytest.fixture(autouse=True)
+def strict_proxy(tmp_path, monkeypatch):
+    pin = tmp_path / "strict.pin"
+    pin.write_text("http://127.0.0.1:33212")
+    monkeypatch.setenv("PRISMQUANT_MARKET_PROXY_FILE", str(pin))
 
 
 def _doctor(monkeypatch, direct: ProbeResult, proxied: ProbeResult | None, **kwargs):
@@ -46,27 +55,32 @@ def test_verdict_proxy_geo_blocked(monkeypatch):
     assert "451" in row["advice_zh"]
 
 
-def test_verdict_direct_only_proxy_451(monkeypatch):
-    report = _doctor(monkeypatch, ProbeResult(True, 8.0, status=401), ProbeResult(False, 20.0, status=451))
-    assert report["rows"][0]["verdict"] == "direct_only_proxy_451"
+def test_proxy_451_does_not_probe_direct():
+    seen = []
 
+    def restricted(_, proxy, timeout):
+        seen.append(proxy)
+        return ProbeResult(False, 20.0, status=451)
 
-def test_verdict_ok_and_no_proxy(monkeypatch):
-    monkeypatch.setattr(
-        "quant_system.net.channel_doctor._system_proxy_info",
-        lambda: {"effective_proxy": "", "local_port_reachable": None},
-    )
     report = run_channel_doctor(
-        targets=[TARGET],
-        proxy_url="",
-        timeout=1.0,
-        include_proxy=False,
-        probe_direct_fn=lambda t, to: ProbeResult(True, 8.0, status=200),
-        probe_proxy_fn=lambda t, p, to: ProbeResult(False, 1.0, error="n/a"),
+        targets=[TARGET], proxy_url="http://127.0.0.1:7890",
+        probe_direct_fn=lambda *_: pytest.fail("禁止直连"), probe_proxy_fn=restricted,
+    )
+    assert seen == ["http://127.0.0.1:33212"]
+    row = report["rows"][0]
+    assert row["verdict"] == "proxy_geo_blocked"
+    assert not row["direct"]["ok"] and "建议直连" not in row["advice_zh"]
+
+
+def test_disabling_proxy_probe_cannot_start_direct_probe():
+    report = run_channel_doctor(
+        targets=[TARGET], proxy_url="", include_proxy=False,
+        probe_direct_fn=lambda *_: pytest.fail("禁止直连"),
+        probe_proxy_fn=lambda *_: pytest.fail("已禁用代理探测"),
     )
     row = report["rows"][0]
-    assert row["verdict"] == "ok"
-    assert row["proxy"] is None
+    assert row["verdict"] == "not_probed"
+    assert row["proxy"] is None and not row["direct"]["ok"]
     assert report["proxy_used"] == ""
 
 

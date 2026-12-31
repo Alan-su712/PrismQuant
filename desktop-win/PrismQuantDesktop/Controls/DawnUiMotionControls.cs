@@ -29,6 +29,8 @@ public sealed class SkiaAgentTimelineControl : Control
     private float _railProgress;
     private bool _completed;
     private bool _failed;
+    private float TargetProgress => _completed || _failed ? 1f :
+        Math.Clamp((_activeStep + 0.55f) / _steps.Length, 0.08f, 0.96f);
 
     public SkiaAgentTimelineControl(string[] steps)
     {
@@ -37,9 +39,8 @@ public sealed class SkiaAgentTimelineControl : Control
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _timer.Tick += (_, _) =>
         {
-            if (!UiActivityGate.Pass(this, _timer, 33)) return;
-            float target = _completed ? 1.0f : Math.Clamp((_activeStep + 0.55f) / _steps.Length, 0.08f, 0.96f);
-            _railProgress += (target - _railProgress) * 0.10f;
+            if (!MotionEngine.Enabled || !UiActivityGate.Pass(this, _timer, 33)) return;
+            _railProgress += (TargetProgress - _railProgress) * 0.10f;
             InvalidateVisual();
         };
         AttachedToVisualTree += (_, _) => _timer.Start();
@@ -58,7 +59,7 @@ public sealed class SkiaAgentTimelineControl : Control
         _failed = !ok;
         _activeStep = _steps.Length;
         _railProgress = 1.0f;
-        Height = 24; // DawnUI `agent-timeline`: 结束后折叠成一行状态圆点摘要
+        Height = UiScale.CompactControl; // DawnUI `agent-timeline`: 结束后折叠成一行状态圆点摘要
         _timer.Stop();
         InvalidateVisual();
     }
@@ -67,18 +68,19 @@ public sealed class SkiaAgentTimelineControl : Control
     {
         base.Render(context);
         if (Bounds.Width < 40 || Bounds.Height < 16) return;
+        bool animate = MotionEngine.Enabled;
         context.Custom(new DrawOp(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
             _steps.Select(LocaleService.Tr).ToArray(),
-            _activeStep, _railProgress, _completed, _failed,
-            (float)_sw.Elapsed.TotalSeconds));
+            _activeStep, animate ? _railProgress : TargetProgress, _completed, _failed,
+            animate ? (float)_sw.Elapsed.TotalSeconds : 0));
     }
 
     private sealed class DrawOp(
         Rect bounds, string[] steps, int activeStep, float railProg, bool completed, bool failed, float t) : ICustomDrawOperation
     {
-        private static readonly SKTypeface UiReg = SKTypeface.FromFamilyName("Microsoft YaHei UI") ?? SKTypeface.Default;
-        private static readonly SKTypeface UiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
+        private static SKTypeface UiReg => SkiaMarketGrid.ResolveTextFace(false);
+        private static SKTypeface UiBold => SkiaMarketGrid.ResolveTextFace(true);
 
         public Rect Bounds => bounds;
         public void Dispose() { }
@@ -189,8 +191,11 @@ public sealed class SkiaHoldToConfirmButton : Control
     private readonly SKColor _accent;
     private readonly DispatcherTimer _timer;
     private readonly Stopwatch _sw = Stopwatch.StartNew();
+    private readonly Stopwatch _press = new();
+    private IPointer? _pointer;
     private bool _holding;
     private bool _confirmed;
+    private bool _spaceDown;
     private float _level; // 0 -> 1
 
     public event Action? Confirmed;
@@ -202,23 +207,26 @@ public sealed class SkiaHoldToConfirmButton : Control
         _doneText = doneText;
         var col = Color.Parse(accentHex);
         _accent = new SKColor(col.R, col.G, col.B);
-        Height = 36;
+        Height = UiScale.Tab;
         MinWidth = 148;
         Cursor = new Cursor(StandardCursorType.Hand);
+        Focusable = true;
+        Avalonia.Automation.AutomationProperties.SetName(this, idleText);
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _timer.Tick += (_, _) =>
         {
-            if (_confirmed) { _timer.Stop(); return; }
+            if (_confirmed || !IsEffectivelyVisible || !IsEffectivelyEnabled) { Reset(); return; }
             if (_holding)
             {
-                // 约 0.9 秒匀速蓄满（附带微弱机械擒纵脉冲感）
-                _level = MathF.Min(1.0f, _level + 0.0185f);
+                _level = MathF.Min(1, (float)_press.Elapsed.TotalSeconds);
                 if (_level >= 1.0f)
                 {
                     _confirmed = true;
                     _holding = false;
                     _timer.Stop();
+                    _pointer?.Capture(null);
+                    _pointer = null;
                     InvalidateVisual();
                     Confirmed?.Invoke();
                     return;
@@ -236,27 +244,56 @@ public sealed class SkiaHoldToConfirmButton : Control
             InvalidateVisual();
         };
 
-        PointerPressed += (_, e) =>
+        void Start(IPointer? pointer)
         {
-            if (_confirmed) return;
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            if (_confirmed || _holding || !IsEffectivelyEnabled) return;
+            Focus();
+            _pointer = pointer;
+            pointer?.Capture(this);
+            _press.Restart();
+            _level = 0;
             _holding = true;
-            e.Pointer.Capture(this);
-            if (!_timer.IsEnabled) _timer.Start();
-            InvalidateVisual();
-        };
-
-        void StopHold(IPointer? ptr)
-        {
-            if (!_holding) return;
-            _holding = false;
-            ptr?.Capture(null);
-            if (!_timer.IsEnabled && _level > 0f) _timer.Start();
+            _timer.Start();
             InvalidateVisual();
         }
-        PointerReleased += (_, e) => StopHold(e.Pointer);
-        PointerCaptureLost += (_, _) => StopHold(null);
-        DetachedFromVisualTree += (_, _) => { _holding = false; _timer.Stop(); };
+        PointerPressed += (_, e) =>
+        {
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) Start(e.Pointer);
+        };
+        PointerMoved += (_, e) =>
+        {
+            if (e.Pointer == _pointer && !new Rect(Bounds.Size).Contains(e.GetPosition(this))) Reset();
+        };
+        PointerReleased += (_, e) => { if (e.Pointer == _pointer) Reset(); };
+        PointerCaptureLost += (_, _) => { if (_holding && _pointer != null) Reset(); };
+        KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Space) return;
+            e.Handled = true;
+            if (_spaceDown || e.KeyModifiers != KeyModifiers.None) return;
+            _spaceDown = true;
+            Start(null);
+        };
+        KeyUp += (_, e) =>
+        {
+            if (e.Key != Key.Space) return;
+            _spaceDown = false;
+            if (_pointer == null && _holding) Reset();
+        };
+        LostFocus += (_, _) => { _spaceDown = false; if (_holding) Reset(); };
+        DetachedFromVisualTree += (_, _) => Reset();
+    }
+
+    internal void Reset()
+    {
+        _holding = _confirmed = false;
+        _press.Reset();
+        var pointer = _pointer;
+        _pointer = null;
+        pointer?.Capture(null);
+        if (MotionEngine.Enabled && _level > 0 && IsEffectivelyEnabled && IsEffectivelyVisible && TopLevel.GetTopLevel(this) != null) _timer.Start();
+        else { _timer.Stop(); _level = 0; }
+        InvalidateVisual();
     }
 
     public override void Render(DrawingContext context)
@@ -267,13 +304,14 @@ public sealed class SkiaHoldToConfirmButton : Control
         context.Custom(new DrawOp(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
             _level, _holding, _confirmed,
-            LocaleService.Tr(txt), _accent, (float)_sw.Elapsed.TotalSeconds));
+            LocaleService.Tr(txt), _accent, MotionEngine.Enabled ? (float)_sw.Elapsed.TotalSeconds : 0,
+            ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light, IsFocused));
     }
 
     private sealed class DrawOp(
-        Rect bounds, float level, bool holding, bool confirmed, string label, SKColor accent, float t) : ICustomDrawOperation
+        Rect bounds, float level, bool holding, bool confirmed, string label, SKColor accent, float t, bool light, bool focused) : ICustomDrawOperation
     {
-        private static readonly SKTypeface UiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
+        private static SKTypeface UiBold => SkiaMarketGrid.ResolveTextFace(true);
         public Rect Bounds => bounds;
         public void Dispose() { }
         public bool Equals(ICustomDrawOperation? other) => false;
@@ -291,7 +329,7 @@ public sealed class SkiaHoldToConfirmButton : Control
             using var rr = new SKRoundRect(rect, 7f, 7f);
 
             using var bg = new SKPaint { IsAntialias = true, Color = accent.WithAlpha(0x20) };
-            using var bd = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f, Color = accent.WithAlpha(holding ? (byte)0xDD : (byte)0x88) };
+            using var bd = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.1f, Color = accent.WithAlpha(holding || focused ? (byte)0xDD : (byte)0x88) };
             c.DrawRoundRect(rr, bg);
 
             if (level > 0.005f)
@@ -332,7 +370,7 @@ public sealed class SkiaHoldToConfirmButton : Control
                 Typeface = UiBold,
                 TextSize = 12f,
                 TextAlign = SKTextAlign.Center,
-                Color = (level > 0.55f || confirmed) ? SKColors.White : new SKColor(0xF8, 0xFA, 0xFC),
+                Color = light && level <= .55f && !confirmed ? new SKColor(0x73, 0x20, 0x27) : SKColors.White,
             };
             c.DrawText(label, w * 0.5f, h * 0.5f + 4.2f, tp);
         }
@@ -385,7 +423,8 @@ public sealed class SkiaStepProgressRail : Control
     public void SetStep(int stepIndex)
     {
         _targetProgress = Math.Clamp((float)stepIndex / (_totalSteps - 1), 0f, 1f);
-        if (!_timer.IsEnabled) _timer.Start();
+        if (!MotionEngine.Enabled) { _currentProgress = _targetProgress; _timer.Stop(); }
+        else if (!_timer.IsEnabled) _timer.Start();
         InvalidateVisual();
     }
 

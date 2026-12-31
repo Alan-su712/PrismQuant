@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import math
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,7 +11,10 @@ from typing import Any
 
 from quant_system.io_utils import atomic_write_json
 from quant_system.paths import PREDICTION_SCAN_PATH
-from quant_system.prediction.polymarket_client import PolymarketClient, simulate_clob_fill
+from quant_system.prediction.fee_model import STRESS_COEFFICIENT, fee_assumption, per_share_fee
+from quant_system.prediction.polymarket_client import (
+    PolymarketClient, book_evidence, simulate_clob_fill, snapshot_book, visible_book,
+)
 from quant_system.runtime_config import load_runtime_config
 
 # re-exports restored after lint autofix
@@ -178,13 +181,53 @@ def _tidy_zh_question(text: str) -> str:
     return out.strip()
 
 
+def _event_sentence_zh(question: str) -> str:
+    """先处理整句，保留期限、方向和数量，避免逐词替换打乱语序。"""
+    text = question.rstrip("?").strip()
+    for pattern, replacement in (
+        (r"US strike on (.+) by (.+)", r"美国会在\2前打击\1吗？"),
+        (r"Will the U\.S\. invade (.+) in (\d{4})", r"\2年美国会入侵\1吗？"),
+        (r"(.+) out as leader of (.+) by (.+)", r"\1会在\3前卸任\2领导人吗？"),
+        (r"(.+) x (.+) effective ceasefire continues through (.+)", r"\1与\2的实际停火会持续至\3吗？"),
+        (r"(.+) x (.+) ceasefire continues through (.+)", r"\1与\2的停火会持续至\3吗？"),
+        (r"Will the Fed (increase|decrease) interest rates by (\d+) bps after the (.+) meeting",
+         r"美联储会在\3会议后\1\2个基点吗？"),
+        (r"Will there be no change in Fed interest rates after the (.+) meeting", r"美联储会在\1会议后维持利率不变吗？"),
+        (r"Will (.+) have the best AI model at the end of (.+)", r"到\2底，\1会拥有最强的人工智能模型吗？"),
+        (r"Will (\d+) (.+) affairs be reported by (.+)", r"截至\3，会有\1起关于\2的绯闻被报道吗？"),
+        (r"Will (.+) win on (\d{4}-\d\d-\d\d)", r"\1能在\2的比赛中获胜吗？"),
+        (r"Will (.+) vs\. (.+) end in a draw", r"\1与\2会战平吗？"),
+        (r"(.+) vs\. (.+): O/U ([\d.]+)", r"\1对阵\2，进球大小盘为\3球"),
+        (r"Will the average Ornn (\w+) rental price in (.+) be above (.+)", r"\2的 Ornn \1 平均租金会高于\3吗？"),
+        (r"Will Bitcoin (reach|dip to) (\$[\d,.]+) by (.+)", r"比特币会在\3前\1\2吗？"),
+        (r"Will Bitcoin (reach|dip to) (\$[\d,.]+) (?:in )?([A-Za-z]+(?: \d+-\d+)?)", r"比特币会在\3 \1\2吗？"),
+    ):
+        match = re.fullmatch(pattern, text, re.I)
+        if match:
+            result = match.expand(replacement)
+            months = "January February March April May June July August September October November December".split()
+            def date_zh(m):
+                month, day, last, year = m.groups()
+                return ((year + "年" if year else "") + str(months.index(month.title()) + 1) + "月"
+                        + (day + "日" if day else "") + ("至" + last + "日" if last else ""))
+            result = re.sub(r"(?<![a-z])(" + "|".join(months) + r")(?![a-z])(?: (\d{1,2})(?!\d)(?:-(\d{1,2}))?)?(?:,? (\d{4}))?",
+                          date_zh, result, flags=re.I)
+            for source, target in (("Cuba", "古巴"), ("US", "美国"), ("Israel", "以色列"), ("Iran", "伊朗"),
+                                   ("Miguel Díaz-Canel", "米格尔·迪亚斯-卡内尔"), ("Jensen Huang", "黄仁勋"),
+                                   ("Google", "谷歌"), ("Liverpool FC", "利物浦"), ("Hull City AFC", "赫尔城"),
+                                   ("Manchester City FC", "曼城"), ("Newcastle United FC", "纽卡斯尔联"),
+                                   ("increase", "加息"), ("decrease", "降息"), ("reach", "触及"), ("dip to", "跌至")):
+                result = re.sub(r"(?<![a-z])" + re.escape(source) + r"(?![a-z])", target, result, flags=re.I)
+            return result
+    return ""
+
+
 def translate_market_question_zh(market: dict[str, Any]) -> tuple[str, str]:
     """$0 离线智能翻译 Polymarket 英文预测问题为通俗中文标题与结算说明（LLM 模式下会由大模型进一步精译）。"""
     q = str(market.get("question") or market.get("event_title") or "").strip()
     days = float(market.get("days_to_expiry") or 30.0)
     end_d = str(market.get("end_date") or "")[:10]
     m_yes = float(market.get("market_prob_yes") or 0.5)
-    cat = str(market.get("category") or "")
 
     def _sub_terms(text: str) -> str:
         out = text
@@ -242,7 +285,9 @@ def translate_market_question_zh(market: dict[str, Any]) -> tuple[str, str]:
     )
     m_will = re.match(r"^Will\s+(.+?)\s+(be|become|stay|remain|cut|raise|approve|launch|announce|sign|pass|happen|occur|release|strike|invade|resign|leave)\s+(.+?)\??$", q_body, flags=re.IGNORECASE)
 
-    if m_win:
+    if sentence := _event_sentence_zh(q_body):
+        zh_q = prefix_tags + sentence
+    elif m_win:
         subj, target = _sub_terms(m_win.group(1)), _sub_terms(m_win.group(2))
         zh_q = f"{prefix_tags}【竞猜胜者】{subj} 能否赢得「{target}」？"
     elif m_hit:
@@ -328,9 +373,7 @@ def translate_market_question_zh(market: dict[str, Any]) -> tuple[str, str]:
         time_txt += " · 远期长锁仓盘"
     elif days <= 14:
         time_txt += " · 近期高波动事件"
-    summary_zh = f"{time_txt} · 买 YES=事件成立({m_yes*100:.1f}¢/份)，买 NO=事件不成立({(1-m_yes)*100:.1f}¢/份)"
-    if cat:
-        summary_zh = f"[{cat}] {summary_zh}"
+    summary_zh = f"{time_txt} · 买「是」表示事件成立（{m_yes*100:.1f}¢/份），买「否」表示事件不成立（{(1-m_yes)*100:.1f}¢/份）"
     return zh_q, summary_zh
 
 
@@ -345,12 +388,13 @@ def refresh_scan_rows_zh(scan_doc: dict[str, Any] | None) -> dict[str, Any] | No
         if not isinstance(r, dict):
             continue
         cur_zh = str(r.get("question_zh") or "")
-        # 若尚未有中文译文，或译文中仍包含连续 2+ 个英文单词（旧版半翻译缓存），立即用新引擎重译
-        if (not cur_zh) or re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", cur_zh):
+        old_summary = str(r.get("summary_zh") or "")
+        legacy = "买 YES=" in old_summary
+        if not cur_zh or legacy or re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", cur_zh):
             new_zh, new_sum = translate_market_question_zh(r)
-            if new_zh:
+            if new_zh and (not cur_zh or cur_zh.startswith("【") or re.search(r"[A-Za-z]{3,}\s+[A-Za-z]{2,}", cur_zh)):
                 r["question_zh"] = new_zh
-            if new_sum and (not r.get("summary_zh") or re.search(r"[A-Za-z]{4,}\s+[A-Za-z]{4,}", str(r.get("summary_zh") or ""))):
+            if new_sum and (not old_summary or legacy or re.search(r"[A-Za-z]{4,}\s+[A-Za-z]{4,}", old_summary)):
                 r["summary_zh"] = new_sum
     return scan_doc
 
@@ -540,23 +584,16 @@ def audit_market_clause_with_llm(
     return result
 
 
-POLYMARKET_TAKER_FEE_COEFF: float = 0.0625
+POLYMARKET_TAKER_FEE_COEFF: float = STRESS_COEFFICIENT
 
 
 def compute_polymarket_taker_fee_rate(prob: float) -> float:
-    """Polymarket 权威动态 Taker 费率公式：0.0625 * p * (1 - p)（50c 峰值 1.5625%，p 钳制至 [0.0, 1.0]）。"""
-    try:
-        raw = float(prob)
-    except (TypeError, ValueError):
-        return 0.0
-    if not math.isfinite(raw):
-        return 0.0
-    p = max(0.0, min(1.0, raw))
-    return round(POLYMARKET_TAKER_FEE_COEFF * p * (1.0 - p), 6)
+    """兼容旧调用，返回每份合约的模拟压力费用，单位美元。"""
+    return per_share_fee(prob)
 
 
 def polymarket_dynamic_taker_fee_prob(price_prob: float) -> float:
-    """兼容别名：统一委托权威 Polymarket 动态 Taker 费率公式 compute_polymarket_taker_fee_rate。"""
+    """兼容别名，返回每份合约的模拟成本。"""
     return compute_polymarket_taker_fee_rate(price_prob)
 
 
@@ -713,7 +750,9 @@ def evaluate_three_judge_jury(
         "j2_consensus_fee_edge": j2_ok,
         "j3_momentum_window": j3_ok,
         "j4_cross_breadth": j4_ok,
-        "dynamic_fee_pct": round(polymarket_dynamic_taker_fee_prob(ent_p) * 100.0, 2),
+        **fee_assumption(True),
+        "fee_per_share_usd": per_share_fee(ent_p),
+        "dynamic_fee_pct": round(per_share_fee(ent_p) / ent_p * 100, 4) if ent_p > 0 else None,
     }
 
 
@@ -743,40 +782,14 @@ def evaluate_prediction_market(
     # 先解析 Polymarket CLOB L2 真实盘口：一旦 CLOB L2 可用，立刻以实时盘口替代可能滞后 30s 的 Gamma 快照！
     tok_yes = str(market.get("clob_token_yes") or "").strip()
     tok_no = str(market.get("clob_token_no") or "").strip()
-    bk_yes = (clob_books or {}).get(tok_yes) if tok_yes else None
-    bk_no = (clob_books or {}).get(tok_no) if tok_no else None
+    cutoff = now or datetime.now(timezone.utc)
+    condition = str(market.get("condition_id") or "")
+    bk_yes = visible_book((clob_books or {}).get(tok_yes), tok_yes, condition, cutoff)
+    bk_no = visible_book((clob_books or {}).get(tok_no), tok_no, condition, cutoff)
     probe_stake = max(10.0, min(50.0, float(bankroll_usd) * 0.03))
 
-    def _valid_clob_book(bk: dict[str, Any] | None) -> bool:
-        if not isinstance(bk, dict):
-            return False
-        bids = bk.get("bids") or []
-        asks = bk.get("asks") or []
-        if not bids and not asks:
-            return False
-
-        def _top_px(levels: list[Any], *, is_bid: bool) -> float:
-            vals: list[float] = []
-            for lv in levels:
-                raw = lv.get("price") if isinstance(lv, dict) else (lv[0] if isinstance(lv, (list, tuple)) and lv else None)
-                try:
-                    fv = float(raw)
-                except (TypeError, ValueError):
-                    continue
-                if math.isfinite(fv) and 0.0 < fv < 1.0:
-                    vals.append(fv)
-            return (max(vals) if is_bid else min(vals)) if vals else 0.0
-
-        bb = _top_px(bids, is_bid=True) if bids else float(bk.get("best_bid") or 0.0)
-        ba = _top_px(asks, is_bid=False) if asks else float(bk.get("best_ask") or 0.0)
-        if bb > 0.0 and ba > 0.0 and bb >= ba:
-            return False  # 拒绝锁盘与交叉盘口
-        return bool(bids or asks)
-
-    if not _valid_clob_book(bk_yes):
-        bk_yes = None
-    if not _valid_clob_book(bk_no):
-        bk_no = None
+    bk_yes = snapshot_book(bk_yes)
+    bk_no = snapshot_book(bk_no)
 
     book_source = "GAMMA_FALLBACK"
     ask_yes_clob = float(market.get("best_ask_yes") or min(0.99, m_yes + spread * 0.5))
@@ -837,22 +850,19 @@ def evaluate_prediction_market(
             vwap_no = min(0.99, ask_no_clob)
             depth_no_usd = 0.0
             depth_ok_no = False
-        if bk_yes is None:
-            if bid_no_clob > 0.0 and ask_no_clob < 1.0:
-                m_no = round((bid_no_clob + ask_no_clob) / 2.0, 4)
+        if bid_no_clob > 0.0 and ask_no_clob < 1.0:
+            m_no = round((bid_no_clob + ask_no_clob) / 2.0, 4)
+            if bk_yes is None:
                 spread = max(0.002, round(ask_no_clob - bid_no_clob, 4))
-            elif ask_no_clob < 1.0:
-                m_no = round(ask_no_clob, 4)
+        elif ask_no_clob < 1.0:
+            m_no = round(ask_no_clob, 4)
+        elif bid_no_clob > 0.0:
+            m_no = round(bid_no_clob, 4)
+        if bk_yes is None:
             m_yes = round(max(0.01, min(0.99, 1.0 - m_no)), 4)
-            ask_yes_clob = max(0.01, min(0.99, round(1.0 - bid_no_clob, 4))) if bid_no_clob > 0.0 else 0.99
-            bid_yes_clob = max(0.0, min(0.99, round(1.0 - ask_no_clob, 4)))
-            vwap_yes = ask_yes_clob
-            depth_ok_yes = bool(0.06 <= vwap_yes <= 0.94)
+            depth_ok_yes = False
     elif bk_yes is not None:
-        ask_no_clob = max(0.01, min(0.99, round(1.0 - bid_yes_clob, 4))) if bid_yes_clob > 0.0 else 0.99
-        bid_no_clob = max(0.0, min(0.99, round(1.0 - ask_yes_clob, 4)))
-        vwap_no = ask_no_clob
-        depth_ok_no = bool(0.06 <= vwap_no <= 0.94)
+        depth_ok_no = False
 
     fallback_q_zh, fallback_sum_zh = translate_market_question_zh({**market, "market_prob_yes": m_yes})
 
@@ -865,7 +875,7 @@ def evaluate_prediction_market(
         short_priced = price_crypto_short_market(
             market,
             context_map=short_context_map,
-            now=now,
+            now=cutoff,
             btc_lead_z=btc_z_lead,
         )
 
@@ -926,7 +936,10 @@ def evaluate_prediction_market(
             "z_price": float(short_priced.get("z_price") or 0.0),
             "ret_1m_pct": float(short_priced.get("ret_1m_pct") or 0.0),
             "ret_3m_pct": float(short_priced.get("ret_3m_pct") or 0.0),
-            "price_source": str(short_priced.get("price_source") or "BINANCE_SPOT"),
+            "price_source": short_priced["price_source"],
+            "price_verified": short_priced["price_verified"],
+            "price_received_ms": short_priced["price_received_ms"],
+            "price_close_ms": short_priced["price_close_ms"],
             "calibration_kappa": eff_kappa,
             "calibration_temp": round(float(online_temp), 2),
             "calibration_pool_weight": round(float(online_pool_weight), 2),
@@ -970,7 +983,7 @@ def evaluate_prediction_market(
     fee_no = compute_polymarket_taker_fee_rate(vwap_no if book_source == "CLOB_L2" else m_no) if is_short_mk else 0.0
 
     if book_source == "CLOB_L2":
-        # CLOB_L2 模式下直接使用真实吃单 VWAP 成本 + 动态 Taker 费率
+        # 按模拟成交均价与单份压力费用扣减预期优势。
         edge_yes_pct = (calibrated_yes - vwap_yes - fee_yes) * 100.0 if depth_ok_yes else -99.0
         edge_no_pct = (calibrated_no - vwap_no - fee_no) * 100.0 if depth_ok_no else -99.0
     else:
@@ -1038,7 +1051,7 @@ def evaluate_prediction_market(
             ret_3m_pct=float(extra_quant.get("ret_3m_pct") or 0.0),
             window_started=bool(extra_quant.get("window_started", True)),
             sigma_1m_pct=float(extra_quant.get("sigma_1m_pct") or 0.08),
-            seconds_to_expiry=int(extra_quant.get("seconds_to_expiry") or 180),
+            seconds_to_expiry=int(extra_quant.get("seconds_to_expiry", 0)),
             strategy_profile=strategy_profile,
             symbol=str(market.get("underlying_symbol") or ""),
             jump_regime=str(extra_quant.get("jump_regime") or "CALM"),
@@ -1074,6 +1087,13 @@ def evaluate_prediction_market(
         chosen_edge_pct = 0.0
         kelly_w = 0.0
 
+    chosen_book = {"BET_YES": bk_yes, "BET_NO": bk_no}.get(action)
+    if (market.get("is_crypto_short") and short_priced is None
+            or tok_yes and tok_yes == tok_no
+            or book_source == "CLOB_L2" and (not chosen_book or not chosen_depth_ok)):
+        action = "PASS"
+        kelly_w = 0.0
+        chosen_book = None
     suggested_stake_usd = round(max(0.0, float(bankroll_usd)) * kelly_w, 2)
     return {
         **market,
@@ -1093,15 +1113,20 @@ def evaluate_prediction_market(
         "action": action,
         "actionable": bool(action != "PASS"),
         "entry_price_prob": round(entry_prob, 4),
+        **fee_assumption(is_short_mk),
         "kelly_weight_pct": round(kelly_w * 100.0, 2),
         "suggested_stake_usd": suggested_stake_usd,
         "book_source": book_source,
-        "clob_best_ask_yes": round(ask_yes_clob, 4),
-        "clob_best_bid_yes": round(bid_yes_clob, 4),
-        "clob_best_ask_no": round(ask_no_clob, 4),
-        "clob_best_bid_no": round(bid_no_clob, 4),
-        "clob_bid_depth_yes_usd": round(bid_depth_yes_usd, 2),
-        "clob_bid_depth_no_usd": round(bid_depth_no_usd, 2),
+        **book_evidence(chosen_book if chosen_depth_ok and tok_yes != tok_no else None),
+        "clob_book_yes": bk_yes,
+        "clob_book_no": bk_no,
+        "decision_ts": cutoff.timestamp(),
+        "clob_best_ask_yes": ask_yes_clob if bk_yes else None,
+        "clob_best_bid_yes": bid_yes_clob if bk_yes else None,
+        "clob_best_ask_no": ask_no_clob if bk_no else None,
+        "clob_best_bid_no": bid_no_clob if bk_no else None,
+        "clob_bid_depth_yes_usd": bid_depth_yes_usd if bk_yes else None,
+        "clob_bid_depth_no_usd": bid_depth_no_usd if bk_no else None,
         "entry_slippage_bps": round(chosen_slip_bps, 1),
         "clob_depth_usd": round(chosen_depth_usd, 2),
         "clob_depth_ok": bool(chosen_depth_ok),
@@ -1161,7 +1186,10 @@ def scan_prediction_opportunities(
             transport=kline_transport,
             client=pclient,
         )
-        online_cal = fit_online_temperature_and_pooling(ledger_obj.state, as_of_utc=ref_now)
+        online_cal = fit_online_temperature_and_pooling(
+            ledger_obj.state, as_of_utc=ref_now,
+            strategy_pillar="LEGACY_5M" if horizon == "crypto_5m15m" else None,
+        )
     except Exception:  # noqa: BLE001
         auto_settled = []
 
@@ -1180,7 +1208,7 @@ def scan_prediction_opportunities(
             intervals=(300, 900),
             include_next=True,
             query=clean_q,
-            now=ref_now,
+            now=now,
         )
     elif norm_horizon == "binance":
         bclient = binance_client or BinancePredictionClient.from_runtime(
@@ -1201,7 +1229,7 @@ def scan_prediction_opportunities(
                 intervals=(300, 900),
                 include_next=True,
                 query=clean_q,
-                now=ref_now,
+                now=now,
             )
     else:
         max_days = None if norm_horizon == "all" else 60.0
@@ -1219,7 +1247,7 @@ def scan_prediction_opportunities(
                 intervals=(300, 900),
                 include_next=False,
                 query=clean_q,
-                now=ref_now,
+                now=now,
             )
             existing_ids = {str(m.get("market_id")) for m in raw_markets}
             raw_markets = [m for m in short_extra if str(m.get("market_id")) not in existing_ids] + raw_markets
@@ -1231,11 +1259,11 @@ def scan_prediction_opportunities(
         if m.get("is_crypto_short") and m.get("underlying_symbol")
     })
     short_ctx_map = (
-        fetch_crypto_short_context_batch(short_syms, timeout=min(6.0, float(rt_cfg.api_timeout_seconds)), transport=kline_transport)
+        fetch_crypto_short_context_batch(short_syms, timeout=min(6.0, float(rt_cfg.api_timeout_seconds)),
+                                         transport=kline_transport, now=now)
         if short_syms
         else {}
     )
-    cross_breadth = compute_cross_asset_breadth(short_ctx_map, now=ref_now) if short_ctx_map else None
 
     # 并发轻量拉取重点活跃合约（进行中 5m/15m 盘 + Top 宏观盘）的 Polymarket CLOB L2 真实盘口
     clob_books: dict[str, dict[str, Any]] = {}
@@ -1273,6 +1301,9 @@ def scan_prediction_opportunities(
         else float(rt_cfg.prediction_min_edge_pct)
     )
 
+    if now is None:
+        ref_now = datetime.now(timezone.utc)
+    cross_breadth = compute_cross_asset_breadth(short_ctx_map, now=ref_now) if short_ctx_map else None
     scored: list[dict[str, Any]] = []
     for idx, mk in enumerate(raw_markets[:eff_limit]):
         allow_llm = bool(use_llm and idx < 5 and not mk.get("is_crypto_short"))
@@ -1297,37 +1328,29 @@ def scan_prediction_opportunities(
             )
         )
 
-    # 同步按最新 CLOB 买一卖价刷新活跃模拟持仓的实时浮盈亏与可平仓报价（严禁用 `or` 把 0.0 吞回滞后 Gamma！）
+    # 展示价不能解除熔断。只有同仓位、整笔可兑现的报价能刷新模拟净值。
     try:
+        from quant_system.prediction.auto_runner import _exit_fill, _liquidation_mark
+
+        ledger_obj = PredictionPaperLedger(ledger_path=ledger_path, initial_capital=rt_cfg.prediction_paper_capital_usd)
         mtm_map: dict[str, dict[str, Any]] = {}
-        for r in scored:
-            mid = str(r.get("market_id") or "")
-            if not mid:
+        for pos in ledger_obj.state.get("positions") or []:
+            mid = pos.get("market_id")
+            matches = [r for r in scored if r.get("market_id") == mid]
+            if len(matches) != 1:
                 continue
-            if r.get("book_source") == "CLOB_L2":
-                by = float(r["clob_best_bid_yes"]) if r.get("clob_best_bid_yes") is not None else 0.0
-                bn = float(r["clob_best_bid_no"]) if r.get("clob_best_bid_no") is not None else 0.0
-                ey = by if by >= 0.01 else None
-                en = bn if bn >= 0.01 else None
-            else:
-                ey = float(r.get("best_bid_yes") or r.get("market_prob_yes") or 0.5)
-                en = max(0.01, round(1.0 - float(r.get("best_ask_yes") or r.get("market_prob_yes") or 0.5), 4))
-            mtm_map[mid] = {
-                "exit_prob_yes": ey,
-                "exit_prob_no": en,
-                "book_source": str(r.get("book_source") or "GAMMA_FALLBACK"),
-                "seconds_to_expiry": r.get("seconds_to_expiry"),
-                "calibrated_prob_yes": r.get("calibrated_prob_yes"),
-            }
+            row = matches[0]
+            result = _exit_fill(pos, row, None, ref_now)
+            if result:
+                mtm_map[mid] = {
+                    **_liquidation_mark(pos, result[0]),
+                    "seconds_to_expiry": row.get("seconds_to_expiry"),
+                    "calibrated_prob_yes": row.get("calibrated_prob_yes"),
+                }
         if mtm_map:
-            ledger_obj = PredictionPaperLedger(
-                ledger_path=ledger_path,
-                initial_capital=rt_cfg.prediction_paper_capital_usd,
-            )
-            if ledger_obj.state.get("positions"):
-                ledger_obj.mark_positions_to_market(mtm_map, now=ref_now)
+            ledger_obj.mark_positions_to_market(mtm_map, now=now)
     except Exception:  # noqa: BLE001
-        pass
+        logging.getLogger(__name__).warning("无法核实当前持仓的可成交估值，保留原记录")
 
     if norm_horizon == "crypto_5m15m":
         scored.sort(
@@ -1365,7 +1388,7 @@ def scan_prediction_opportunities(
             "message": "Polymarket Gamma/CLOB 节点直连超时或限流（币安/嘉信直连不受影响；如需交易 Polymarket 请检查网络或代理）",
         }
     out = {
-        "generated_utc": ref_now.astimezone(timezone.utc).isoformat(timespec="seconds"),
+        "generated_utc": ref_now.astimezone(timezone.utc).isoformat(),
         "venue": "binance_prediction" if (norm_horizon == "binance" and binance_status and binance_status.get("ok")) else "polymarket",
         "horizon": norm_horizon,
         "query": clean_q,

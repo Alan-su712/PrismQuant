@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ from quant_system.runtime_config import (
 PREDICTION_LAB_GET_PATHS: frozenset[str] = frozenset(
     {
         "/api/prediction/overview",
+        "/api/prediction/book",
+        "/api/prediction/binance/depth",
         "/api/prediction/route-a/status",
         "/api/prediction/ledger/archives",
         "/api/prediction/ledger/archive",
@@ -146,6 +149,47 @@ def _load_archived_prediction_ledger(filename: str, archive_dir: Path | None = N
     }
 
 
+def _autopilot_guard(srv: Any, action: str, domain: str | None, expected: dict | None):
+    from quant_system.engine.runner import is_kill_switch_active
+    from quant_system.runtime_config import (
+        DEFAULT_RUNTIME_CONFIG_PATH, VENUE_PRESETS, RuntimeConfigConflict, is_crypto_venue, read_strict_settings_json,
+    )
+
+    pause = action in {"pause_domain", "pause_job"}
+    source_venue = expected["venue"] if expected is not None else None
+
+    def check(actual: str, running: bool) -> str | None:
+        if actual and domain and domain != actual:
+            raise RuntimeConfigConflict("AUTOPILOT_DOMAIN_CONFLICT")
+        if pause and expected is None:
+            return
+        if not pause and is_kill_switch_active(srv.kill_switch_path):
+            raise RuntimeConfigConflict("KILL_SWITCH_ACTIVE")
+        try:
+            cfg = read_strict_settings_json(Path(srv.runtime_config_path or DEFAULT_RUNTIME_CONFIG_PATH))
+        except FileNotFoundError:
+            if expected is not None:
+                raise RuntimeConfigConflict() from None
+            cfg = UserRuntimeConfig().to_dict()
+        except (OSError, ValueError, RecursionError):
+            raise RuntimeConfigConflict() from None
+        venue = cfg.get("venue") if isinstance(cfg, dict) else None
+        if (not isinstance(venue, str) or venue not in VENUE_PRESETS or cfg.get("execution_mode") != "paper"
+                or cfg.get("market_track", VENUE_PRESETS[venue]["market_track"]) != VENUE_PRESETS[venue]["market_track"]
+                or not pause and any(cfg.get(key, False) is not False for key in ("live_auto_trade_enabled", "prediction_live_enabled"))):
+            raise RuntimeConfigConflict()
+        if source_venue is not None and venue != source_venue:
+            raise RuntimeConfigConflict()
+        if expected is not None and ((not pause and not running)
+                                     or domain != ("crypto" if is_crypto_venue(venue) else "tradfi")):
+            raise RuntimeConfigConflict()
+        return venue
+
+    # 解析账户路径前先检查一次，避免旧设置读取器把损坏文件回退成模拟配置。
+    source_venue = check("", True)
+    return check
+
+
 def _get_autopilot_orch(srv: Any) -> Any:
     from quant_system.dashboard.autopilot_orchestrator import get_autopilot_orchestrator
 
@@ -153,7 +197,7 @@ def _get_autopilot_orch(srv: Any) -> Any:
         runtime_config_path=srv.runtime_config_path,
         secrets_path=srv.secrets_path,
         kill_switch_path=srv.kill_switch_path,
-        risk_radar_path=srv.resolved_risk_radar_path(),
+        risk_radar_path=getattr(srv, "risk_radar_path", None),
         options_snapshots_dir=srv.options_snapshots_dir,
         paper_ledger_path=srv.paper_ledger_path or PAPER_LEDGER_PATH,
         h19_watchlist_path=srv.h19_watchlist_path,
@@ -174,6 +218,21 @@ def _build_autopilot_center_payload(orch: Any, *, domain: str | None) -> dict[st
 
 
 def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, list[str]]) -> bool:
+    if path == "/api/prediction/binance/depth":
+        from quant_system.prediction.binance_depth import read_depth
+        from quant_system.prediction.binance_prediction_client import BinancePredictionClient
+
+        try:
+            result = read_depth(BinancePredictionClient.from_runtime(secrets_path=srv.secrets_path, timeout=4.0), qs)
+        except Exception:
+            result = {"ok": False, "code": "BINANCE_UNAVAILABLE"}
+        handler._send_json(result, 200)
+        return True
+
+    if path == "/api/prediction/book":
+        _handle_prediction_book(handler, qs)
+        return True
+
     if path in {"/api/autopilot/status", "/api/autopilot/center"}:
         try:
             dom = str((qs.get("domain") or [""])[0] or "").strip().lower() or None
@@ -479,7 +538,205 @@ def handle_prediction_lab_get(handler: Any, srv: Any, path: str, qs: dict[str, l
     return False
 
 
+def _selected_market(rows, target: str):
+    found = [r for r in rows if isinstance(r, dict) and str(r.get("market_id") or "") == target]
+    return found[0] if len(found) == 1 else None
+
+
+def _stored_contract(target: str, side: str, *, include_position: bool) -> tuple | None:
+    """只读本机正式扫描和指定纸盘，不能把缓存、用户给出的标识或估值当作实时盘口。"""
+    from quant_system.paths import PREDICTION_DERIBIT_SCAN_PATH
+    from quant_system.prediction.prediction_ledger import _can_trade
+    from quant_system.runtime_config import RuntimeConfigConflict, read_strict_settings_json
+
+    def matches(path: Path, key: str, venue: str) -> list[dict]:
+        try:
+            doc = read_strict_settings_json(path)
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, RecursionError):
+            raise RuntimeConfigConflict() from None
+        if not isinstance(doc, dict) or not isinstance(doc.get(key), list):
+            raise RuntimeConfigConflict()
+        rows = []
+        for row in doc[key]:
+            if not isinstance(row, dict):
+                raise RuntimeConfigConflict()
+            if str(row.get("market_id")) == target:
+                if (type(row.get("market_id")) not in (str, int)
+                        or doc.get("venue", venue if key == "rows" else None) != venue):
+                    raise RuntimeConfigConflict()
+                rows.append(row)
+        return rows
+
+    scan = matches(_resolved_pred_scan_path(), "rows", "polymarket")
+    scan += matches(PREDICTION_DERIBIT_SCAN_PATH, "rows", "polymarket")
+    held = matches(_resolved_pred_ledger_override() or _ORIG_PRED_LEDGER_PATH, "positions", "polymarket_paper") if include_position else []
+    if len(scan) > 1 or len(held) > 1:
+        raise RuntimeConfigConflict()
+    if not scan and not held:
+        return None
+    now = datetime.now(timezone.utc)
+    label = side.lower()
+    identity = None
+    for row in scan + held:
+        token = row.get("clob_token_" + label)
+        opposite = row.get("clob_token_no" if label == "yes" else "clob_token_yes")
+        condition = row.get("condition_id")
+        # 扫描缺少盘口时只用其合约标识取价，持仓仍须有原始成交依据。
+        source = row.get("book_source", "CLOB_L2")
+        fallback = source == "GAMMA_FALLBACK" and scan and row is scan[0] and row.get("book_verified") is False
+        if (row.get("venue") != "polymarket" or row.get("research_only") or row.get("has_real_orderbook") is False
+                or (source != "CLOB_L2" and not fallback) or row.get("clob_token_id", token) != token
+                or row.get("market_baseline_source") == "KLINE_PROXY" or not _can_trade(row, now)
+                or any(row.get(k, False) is not False for k in ("closed", "resolved", "archived"))
+                or any(row.get(k, True) is not True for k in ("active", "acceptingOrders", "accepting_orders", "enableOrderBook", "enable_order_book"))
+                or not all(isinstance(v, str) and v and v == v.strip() for v in (token, opposite, condition, row.get("end_date")))
+                or token == opposite or row.get("conditionId", condition) != condition):
+            raise RuntimeConfigConflict()
+        if held and row is held[0] and (
+            row.get("side") != side or row.get("clob_token_id") != token or not row.get("opened_utc")
+            or type(row.get("shares")) not in (int, float) or not 0 < row["shares"] < math.inf
+        ):
+            raise RuntimeConfigConflict()
+        current = (condition, token, opposite, row["end_date"], row.get("event_id"))
+        if identity is not None and current != identity:
+            raise RuntimeConfigConflict()
+        identity = current
+    return identity
+
+
+def _handle_prediction_book(handler, qs) -> None:
+    import time
+    from quant_system.prediction.polymarket_client import PolymarketClient, snapshot_book, visible_book_now
+    from quant_system.runtime_config import RuntimeConfigConflict
+
+    if (set(qs) != {"market_id", "side"} or qs["side"] not in (["YES"], ["NO"])
+            or not isinstance(qs["market_id"], list) or len(qs["market_id"]) != 1
+            or not isinstance(qs["market_id"][0], str) or not qs["market_id"][0].strip()):
+        handler._send_json({"ok": False, "error": "请指定唯一市场编号和 YES 或 NO 方向"}, 400)
+        return
+    target, side = qs["market_id"][0], qs["side"][0]
+    try:
+        selected = _stored_contract(target, side, include_position=True)
+        if selected is None:
+            handler._send_json({"ok": False, "error": "未找到该市场的正式持仓或扫描记录"}, 404)
+            return
+        condition, token, opposite = selected[:3]
+        from quant_system.prediction.dual_ws_feed import get_global_dual_ws
+        pair = (token, opposite) if side == "YES" else (opposite, token)
+        feed = get_global_dual_ws()
+        feed.prioritize_pair(*pair)
+        client = None
+        failed = False
+        try:
+            # 公开订阅只用于预览，确认时仍独立获取同侧交易所盘口。
+            if all(x and x.isascii() and x.isdecimal() for x in pair):
+                feed.start()
+            client = PolymarketClient()
+            client.wait_for_depth = feed.wait_for_depth
+            raw = feed.selected_depth(token, condition)
+            if not raw:
+                deadline = time.monotonic() + 8.5
+                raw = client.fetch_clob_book(token, timeout=8.5)
+                # 接口在途也可能已推进序号。只用同一方向较新的完整盘口，静默时用完剩余预览预算。
+                if not raw and getattr(client, "book_rejection", "") == "BOOK_STALE" and all(x.isdecimal() for x in pair):
+                    while (remaining := deadline - time.monotonic()) > 0:
+                        if feed.wait_for_depth(token, condition, remaining):
+                            break
+                if raw and (latest := feed.selected_depth(token, condition)) and latest["book_ts"] > (raw.get("book_ts") or 0):
+                    raw = latest
+        except Exception as exc:
+            status = getattr(exc, "_http_status", None)
+            if status in (404, 410):
+                handler._send_json({"ok": False, "code": "BOOK_UNAVAILABLE", "error": "交易所已无该盘口，请重新扫描事件"}, 410)
+                return
+            if status == 429:
+                handler._send_json({"ok": False, "code": "BOOK_RATE_LIMIT", "error": "交易所取价限流"}, 429)
+                return
+            failed = True
+            raw = None
+        if not raw:
+            # 请求在途时可能已收到完整新帧，仍须经过下游合约与时间复核。
+            try:
+                raw = feed.selected_depth(token, condition)
+            except Exception:
+                failed = True
+            if not raw and failed:
+                handler._send_json({"ok": False, "code": "BOOK_NETWORK", "error": "预测市场盘口请求失败，请检查网络后重试"}, 502)
+                return
+        if selected != _stored_contract(target, side, include_position=True):
+            raise RuntimeConfigConflict()
+        book = snapshot_book(visible_book_now(raw, token, condition))
+        if not book or not book["book_verified"] or book.get("book_source") != "CLOB_L2":
+            reason = getattr(client, "book_rejection", "") if not raw else ""
+            handler._send_json({"ok": False, "code": reason or "BOOK_UNVERIFIED", "error": "实时盘口缺失、过期或来源不符"}, 409)
+            return
+    except (RuntimeConfigConflict, ValueError, OverflowError):
+        handler._send_json({"ok": False, "code": "CONTRACT_CHANGED", "error": "合约记录不唯一、已变更或已截止"}, 409)
+        return
+    handler._send_json({"ok": True, "market_id": target, "side": side, "condition_id": condition, "book": book}, 200)
+
+
+def _valid_order_condition(expected, *, closing: bool) -> bool:
+    fields = {"opened_utc", "side", "clob_token_id"} if closing else {"condition_id", "clob_token_id"}
+    if not isinstance(expected, dict) or set(expected) != (fields | {"shares"} if closing else fields):
+        return False
+    if not all(isinstance(expected[k], str) and expected[k].strip() for k in fields):
+        return False
+    return not closing or (type(expected["shares"]) in (int, float) and 0 < expected["shares"] < math.inf)
+
+
+def _prepare_manual_paper(srv):
+    """取报价前绑定模拟授权，不持锁等行情。记账前和原子替换前必须再核对。"""
+    from quant_system.io_utils import FileLock
+    from quant_system.runtime_config import (
+        DEFAULT_RUNTIME_CONFIG_PATH, RuntimeConfigConflict, _load_checked_config_unlocked, _runtime_config_lock_path,
+    )
+
+    path = Path(srv.runtime_config_path or DEFAULT_RUNTIME_CONFIG_PATH)
+    with FileLock(_runtime_config_lock_path(path)):
+        guard = _autopilot_guard(srv, "run_job", None, None)
+        cfg = _load_checked_config_unlocked(path)
+        configured = path.is_file()
+
+    def write(method, *, contract_guard=None, **kwargs):
+        def verify():
+            if contract_guard is not None:
+                contract_guard()
+            current = _load_checked_config_unlocked(path)
+            guard("", True)
+            if (configured != path.is_file() or cfg.updated_at != current.updated_at
+                    or cfg.venue != current.venue or cfg.execution_mode != current.execution_mode
+                    or cfg.prediction_live_enabled or current.prediction_live_enabled
+                    or cfg.prediction_auto_enabled != current.prediction_auto_enabled
+                    or cfg.prediction_paper_capital_usd != current.prediction_paper_capital_usd):
+                raise RuntimeConfigConflict()
+
+        with FileLock(_runtime_config_lock_path(path)):
+            verify()
+            return method(commit_guard=verify, **kwargs)
+
+    return cfg, write
+
+
 def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str, Any]) -> bool:
+    expected = body.get("expected")
+    if "expected" in body and path in {"/api/prediction/paper-bet", "/api/prediction/close-early"}:
+        if "market_id" not in body or not _valid_order_condition(expected, closing=path.endswith("close-early")):
+            handler._send_json({"ok": False, "error": "确认条件不完整或格式无效"}, 400)
+            return True
+
+    if path in ("/api/prediction/paper-bet", "/api/prediction/clob-preview"):
+        key = body.get("market_id")
+        stake = _safe_float(body.get("stake_usd"))
+        allowed = {"YES", "NO", "BET_YES", "BET_NO", "UP", "DOWN"} if path.endswith("paper-bet") else {"BUY", "SELL"}
+        if (("market_id" in body and (type(key) not in (str, int) or not str(key or "").strip()))
+                or ("stake_usd" in body and (stake is None or stake <= 0))
+                or ("side" in body and str(body["side"]).strip().upper() not in allowed)):
+            handler._send_json({"ok": False, "error": "明确指定的合约、方向或金额无效"}, 400)
+            return True
+
     if path == "/api/prediction/scan":
         try:
             from quant_system.prediction.superforecaster import scan_prediction_opportunities
@@ -516,10 +773,12 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
         return True
 
     if path == "/api/prediction/paper-bet":
-        try:
-            from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+        from quant_system.prediction.polymarket_client import PolymarketClient, book_evidence, snapshot_book, visible_book
+        from quant_system.prediction.prediction_ledger import PredictionLedgerError, PredictionPaperLedger, _can_trade
+        from quant_system.runtime_config import RuntimeConfigConflict
 
-            rt_cfg = load_runtime_config(srv.runtime_config_path)
+        try:
+            rt_cfg, write = _prepare_manual_paper(srv)
             ledger = PredictionPaperLedger(
                 _resolved_pred_ledger_override(),
                 initial_capital=rt_cfg.prediction_paper_capital_usd,
@@ -548,12 +807,13 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             rows_all = (deribit_rows + rows_scan) if alpha_mode == "route_a_multi_alpha" else (rows_scan + deribit_rows)
             target_id = str(body.get("market_id") or "").strip()
             req_side = str(body.get("side") or "").strip().upper()
-            row = None
-            for r in rows_all:
-                if target_id and str(r.get("market_id")) == target_id:
-                    row = r
-                    break
-            if row is None and not target_id:
+            row = _selected_market(rows_all, target_id) if target_id else None
+            if target_id and row is None:
+                handler._send_json({"ok": False, "error": "指定合约不存在或存在多条扫描记录，请刷新"}, 409)
+                return True
+            if expected is not None and expected["condition_id"] != row.get("condition_id"):
+                raise RuntimeConfigConflict()
+            if not target_id:
                 for r in rows_all:
                     if r.get("action") in {"BET_YES", "BET_NO"} and float(r.get("suggested_stake_usd") or 0) > 0.5:
                         row = r
@@ -576,6 +836,13 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                     400,
                 )
                 return True
+            mkt_yes = _safe_float(row.get("market_prob_yes"))
+            cal_yes = _safe_float(row.get("calibrated_prob_yes", mkt_yes))
+            mkt_no = _safe_float(row.get("market_prob_no", 1.0 - mkt_yes if mkt_yes is not None else None))
+            cal_no = _safe_float(row.get("calibrated_prob_no", 1.0 - cal_yes if cal_yes is not None else None))
+            if any(p is None or not 0 < p < 1 for p in (mkt_yes, cal_yes, mkt_no, cal_no)):
+                handler._send_json({"ok": False, "error": "合约概率无效，不能生成模拟交易"}, 400)
+                return True
             if req_side in {"YES", "BET_YES", "UP"}:
                 side = "BET_YES"
             elif req_side in {"NO", "BET_NO", "DOWN"}:
@@ -583,29 +850,58 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             else:
                 side = str(row.get("action") or "BET_YES")
                 if side == "PASS":
-                    side = "BET_YES" if float(row.get("calibrated_prob_yes") or 0.5) >= float(row.get("market_prob_yes") or 0.5) else "BET_NO"
-            mkt_yes = float(row.get("market_prob_yes") or 0.5)
-            mkt_no = float(row.get("market_prob_no") if row.get("market_prob_no") is not None else max(0.01, min(0.99, 1.0 - mkt_yes)))
-            cal_yes = float(row.get("calibrated_prob_yes") or mkt_yes)
-            cal_no = float(row.get("calibrated_prob_no") if row.get("calibrated_prob_no") is not None else max(0.01, min(0.99, 1.0 - cal_yes)))
+                    side = "BET_YES" if cal_yes >= mkt_yes else "BET_NO"
             cal_side = cal_yes if side == "BET_YES" else cal_no
-            stake = float(body.get("stake_usd") or row.get("suggested_stake_usd") or 20.0)
-            row_act = str(row.get("action") or "")
-            if side == "BET_YES":
-                entry_p = float(row.get("clob_best_ask_yes") or (row.get("entry_price_prob") if row_act == "BET_YES" else None) or mkt_yes or 0.5)
-            else:
-                entry_p = float(row.get("clob_best_ask_no") or (row.get("entry_price_prob") if row_act == "BET_NO" else None) or mkt_no or 0.5)
-            out = ledger.place_paper_bet(
+            stake = _safe_float(body.get("stake_usd", row.get("suggested_stake_usd", 20.0)))
+            label = "yes" if side == "BET_YES" else "no"
+            token, condition = row.get("clob_token_" + label), row.get("condition_id")
+
+            def check_contract():
+                current = _stored_contract(target_id, label.upper(), include_position=False)
+                opposite = row.get("clob_token_no" if label == "yes" else "clob_token_yes")
+                if (current is None or current[:2] != (expected["condition_id"], expected["clob_token_id"])
+                        or current != (condition, token, opposite, row.get("end_date"), row.get("event_id"))):
+                    raise RuntimeConfigConflict()
+
+            if expected is not None:
+                check_contract()
+            ask_key = "clob_best_ask_" + label
+            missing_ask = expected is not None and req_side in ("YES", "NO") and row.get(ask_key) is None
+            if (stake is None or stake <= .50 or side not in ("BET_YES", "BET_NO")
+                    or row.get("venue") != "polymarket" or row.get("research_only")
+                    or not all(isinstance(v, str) and v.strip() for v in (token, condition, row.get("end_date")))
+                    or row.get("clob_token_yes") == row.get("clob_token_no")
+                    or ask_key in row and not missing_ask and not .02 <= (_safe_float(row[ask_key]) or 0.) <= .98):
+                handler._send_json({"ok": False, "error": "没有可用的同侧合约、价格、方向或金额"}, 400)
+                return True
+            try:
+                raw_book = PolymarketClient().fetch_clob_book(token, timeout=6.0)
+            except Exception:  # noqa: BLE001
+                raw_book = None
+            now = datetime.now(timezone.utc)
+            book = snapshot_book(visible_book(raw_book, token, condition, now))
+            if (not book or not book["book_verified"] or not .02 <= book["best_ask"] <= .98
+                    or not _can_trade(row, now)):
+                handler._send_json({"ok": False, "error": "同侧盘口无效、过期或合约已截止，未建仓"}, 409)
+                return True
+            out = write(
+                ledger.place_paper_bet,
+                contract_guard=check_contract if expected is not None else None,
+                expected_ledger=ledger.state if expected is not None else None,
                 market_id=str(row.get("market_id")),
                 question=str(row.get("question_zh") or row.get("question") or ""),
                 side=side,
-                entry_prob=entry_p,
+                entry_prob=book["best_ask"],
+                execution_book=book,
                 calibrated_prob_side=cal_side,
                 stake_usd=stake,
                 extra_meta={
                     "is_crypto_short": bool(row.get("is_crypto_short")),
-                    "strategy_pillar": str(row.get("strategy_pillar") or ("DERIBIT_SURFACE" if row.get("payoff_type") else "MANUAL_EVENT")),
+                    "strategy_pillar": "MANUAL_EVENT",
+                    "analysis_pillar": str(row.get("strategy_pillar") or ("DERIBIT_SURFACE" if row.get("payoff_type") else "MANUAL_EVENT")),
                     "entry_mode": "MANUAL_EVENT_CARD",
+                    "event_id": row.get("event_id"),
+                    "condition_id": row.get("condition_id"),
                     "payoff_type": row.get("payoff_type"),
                     "event_start_utc": row.get("event_start_utc"),
                     "end_date": row.get("end_date"),
@@ -613,15 +909,17 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                     "short_interval_sec": row.get("short_interval_sec"),
                     "outcome_yes": row.get("outcome_yes"),
                     "outcome_no": row.get("outcome_no"),
-                    "venue": row.get("venue") or "polymarket",
+                    "venue": "polymarket",
                     "clob_token_yes": row.get("clob_token_yes"),
                     "clob_token_no": row.get("clob_token_no"),
-                    "clob_token_id": row.get("clob_token_yes" if side == "BET_YES" else "clob_token_no"),
-                    "book_source": row.get("book_source"),
-                    "entry_slippage_bps": row.get("entry_slippage_bps"),
+                    "clob_token_id": token,
+                    "book_source": "CLOB_L2",
+                    **book_evidence(book),
                 },
             )
-            handler._send_json(out, 200 if out.get("ok") else 400)
+            handler._send_json(out, 200 if out.get("ok") else 409 if out.get("ledger_changed") else 400)
+        except (RuntimeConfigConflict, PredictionLedgerError):
+            handler._send_json({"ok": False, "error": "模拟配置或账本无法确认，请刷新后重试"}, 409)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"预测模拟建仓失败：{type(err).__name__}: {err}")},
@@ -630,39 +928,60 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
         return True
 
     if path == "/api/prediction/auto-toggle":
+        from quant_system.engine.runner import is_kill_switch_active
+        from quant_system.runtime_config import RuntimeConfigConflict
+
         try:
             from quant_system.prediction.auto_runner import get_prediction_auto_runner
 
-            def _auto_toggle_mut(cfg: UserRuntimeConfig) -> None:
-                if "enabled" in body:
-                    cfg.prediction_auto_enabled = bool(body.get("enabled"))
-                elif "alpha_mode" not in body and "allow_mid_sl" not in body:
-                    cfg.prediction_auto_enabled = not bool(cfg.prediction_auto_enabled)
-                if "alpha_mode" in body and body.get("alpha_mode") is not None:
-                    cfg.prediction_alpha_mode = str(body.get("alpha_mode")).strip().lower()
-                if "allow_mid_sl" in body and body.get("allow_mid_sl") is not None:
-                    cfg.prediction_allow_mid_sl = bool(body.get("allow_mid_sl"))
-                if "interval_sec" in body and body.get("interval_sec") is not None:
-                    cfg.prediction_auto_interval_sec = int(_safe_float(body.get("interval_sec"), 1.0) or 1)
-                if "min_edge_pct" in body and body.get("min_edge_pct") is not None:
-                    cfg.prediction_auto_min_edge_pct = float(_safe_float(body.get("min_edge_pct"), 5.0) or 5.0)
-                if "max_open_positions" in body and body.get("max_open_positions") is not None:
-                    cfg.prediction_auto_max_open = int(_safe_float(body.get("max_open_positions"), 4.0) or 4)
-                if "early_tp_prob" in body and body.get("early_tp_prob") is not None:
-                    cfg.prediction_early_tp_prob = float(_safe_float(body.get("early_tp_prob"), 0.86) or 0.86)
-                if "daily_loss_cap_pct" in body and body.get("daily_loss_cap_pct") is not None:
-                    cfg.prediction_daily_loss_cap_pct = float(_safe_float(body.get("daily_loss_cap_pct"), 15.0) or 15.0)
-                if "require_clob_l2" in body and body.get("require_clob_l2") is not None:
-                    cfg.prediction_require_clob_l2 = bool(body.get("require_clob_l2"))
-                cfg.__post_init__()
+            # 只接受显式开关或已知的模拟盘参数。仅改参数绝不能反转运行状态。
+            flags = {"enabled": "prediction_auto_enabled", "allow_mid_sl": "prediction_allow_mid_sl",
+                     "require_clob_l2": "prediction_require_clob_l2"}
+            ranges = {
+                "interval_sec": ("prediction_auto_interval_sec", 1, 300),
+                "min_edge_pct": ("prediction_auto_min_edge_pct", 0.5, 50),
+                "max_open_positions": ("prediction_auto_max_open", 1, 50),
+                "early_tp_prob": ("prediction_early_tp_prob", 0.55, 0.99),
+                "daily_loss_cap_pct": ("prediction_daily_loss_cap_pct", 1, 100),
+            }
+            patch = {}
+            for key, value in body.items():
+                if key in flags and isinstance(value, bool):
+                    patch[flags[key]] = value
+                elif key == "alpha_mode" and value in ("route_a_multi_alpha", "legacy_5m_twap"):
+                    patch["prediction_alpha_mode"] = value
+                elif key in ranges and isinstance(value, (int, float)) and not isinstance(value, bool):
+                    attr, low, high = ranges[key]
+                    if low <= value <= high and (key not in {"interval_sec", "max_open_positions"} or isinstance(value, int)):
+                        patch[attr] = value
+            if not patch or len(patch) != len(body):
+                handler._send_json({"ok": False, "code": "INVALID_SETTINGS", "error": "请明确指定开关或有效的预测参数"}, 400)
+                return True
 
-            updated_cfg = update_runtime_config_atomic(_auto_toggle_mut, srv.runtime_config_path)
+            def _auto_toggle_mut(cfg: UserRuntimeConfig) -> None:
+                for attr, value in patch.items():
+                    setattr(cfg, attr, value)
+                if cfg.prediction_auto_enabled:
+                    if cfg.prediction_live_enabled:
+                        raise RuntimeConfigConflict()
+                    if is_kill_switch_active(srv.kill_switch_path):
+                        raise RuntimeConfigConflict("KILL_SWITCH_ACTIVE")
+
+            updated_cfg = update_runtime_config_atomic(_auto_toggle_mut, srv.runtime_config_path, strict_prediction=True)
             runner = get_prediction_auto_runner(
                 runtime_config_path=srv.runtime_config_path,
+                kill_switch_path=srv.kill_switch_path,
                 secrets_path=srv.secrets_path,
             )
+            if updated_cfg != load_runtime_config(srv.runtime_config_path, strict_prediction=True):
+                raise RuntimeConfigConflict()
             auto_st = runner.sync_with_config(updated_cfg)
             handler._send_json({"ok": True, "auto_status": auto_st}, 200)
+        except RuntimeConfigConflict as err:
+            if str(err) == "KILL_SWITCH_ACTIVE":
+                handler._send_json({"ok": False, "code": "KILL_SWITCH_ACTIVE", "error": "急停期间不能启动预测自治引擎"}, 403)
+            else:
+                handler._send_json({"ok": False, "code": "PREDICTION_MODE_CONFLICT", "error": "预测配置冲突，请刷新并确认实盘已关闭"}, 409)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"切换预测自治引擎失败：{type(err).__name__}: {err}")},
@@ -722,33 +1041,46 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
         return True
 
     if path == "/api/prediction/arb-execute":
-        try:
-            from quant_system.prediction.combinatorial_arb import load_combinatorial_arb_scan
-            from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+        from quant_system.prediction.prediction_ledger import PredictionLedgerError
+        from quant_system.runtime_config import RuntimeConfigConflict
 
-            rt_cfg = load_runtime_config(srv.runtime_config_path)
-            arb_id = str(body.get("arb_id") or "").strip()
-            stake_usd = max(5.0, min(200.0, float(_safe_float(body.get("stake_usd"), 50.0) or 50.0)))
-            scan_doc = load_combinatorial_arb_scan() or {}
-            target = next((o for o in (scan_doc.get("opportunities") or []) if str(o.get("arb_id")) == arb_id), None)
-            if target is None:
-                handler._send_json({"ok": False, "error": "未找到对应的组合套利机会，请先刷新组合套利雷达"}, 404)
+        try:
+            from quant_system.io_utils import FileLock
+            from quant_system.prediction.combinatorial_arb import load_combinatorial_arb_scan, recheck_paper_arb
+            from quant_system.prediction.prediction_ledger import PredictionPaperLedger
+            from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH, _load_checked_config_unlocked, _runtime_config_lock_path
+
+            arb_id = body.get("arb_id")
+            stake_usd = _safe_float(body.get("stake_usd", 50.0))
+            if not isinstance(arb_id, str) or not arb_id.strip() or stake_usd is None or not 5 <= stake_usd <= 200:
+                handler._send_json({"ok": False, "error": "组合编号无效或总预算不在 5 至 200 美元内"}, 400)
                 return True
-            cost_u = float(target.get("cost_per_unit") or 1.0)
-            units = round(stake_usd / max(0.05, cost_u), 4)
-            ledger = PredictionPaperLedger(
-                _resolved_pred_ledger_override(),
-                initial_capital=rt_cfg.prediction_paper_capital_usd,
-            )
-            out = ledger.place_paper_arb_basket(
-                arb_id=arb_id,
-                arb_type=str(target.get("arb_type") or "COMPLETE_SET_YES"),
-                title=str(target.get("title") or arb_id),
-                legs=list(target.get("legs") or []),
-                bundle_units=units,
-                guaranteed_payout_per_unit=float(target.get("guaranteed_payout_per_unit") or 1.0),
-            )
+            scan_doc = load_combinatorial_arb_scan() or {}
+            target = recheck_paper_arb(scan_doc, arb_id, stake_usd, datetime.now(timezone.utc))
+            if target is None:
+                handler._send_json({"ok": False, "error": "组合仅供观察或缺少唯一、有效的模拟成交证据"}, 409)
+                return True
+            cfg_path = Path(srv.runtime_config_path or DEFAULT_RUNTIME_CONFIG_PATH)
+            with FileLock(_runtime_config_lock_path(cfg_path)):
+                # 只允许手工模拟。与已有配置写入共用锁，防切入实盘后沿用旧状态。
+                guard = _autopilot_guard(srv, "run_job", None, None)
+                rt_cfg = _load_checked_config_unlocked(cfg_path)
+                ledger = PredictionPaperLedger(
+                    _resolved_pred_ledger_override(), initial_capital=rt_cfg.prediction_paper_capital_usd,
+                )
+                guard("", True)
+                out = ledger.place_paper_arb_basket(
+                    arb_id=arb_id, arb_type=target["arb_type"], title=target.get("title") or arb_id,
+                    legs=target["legs"], bundle_units=min(leg["asks"][0]["size"] for leg in target["legs"]),
+                    budget_usd=stake_usd, source_scan=scan_doc,
+                    commit_guard=lambda: guard("", True),
+                    guaranteed_payout_per_unit=target["guaranteed_payout_per_unit"],
+                )
             handler._send_json(out, 200 if out.get("ok") else 400)
+        except PredictionLedgerError:
+            handler._send_json({"ok": False, "error": "模拟账本来源或余额不可核验，未更改原文件"}, 409)
+        except RuntimeConfigConflict:
+            handler._send_json({"ok": False, "error": "当前模式、停机状态或配置不允许组合模拟建仓"}, 409)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"成套模拟建仓失败：{type(err).__name__}: {err}")},
@@ -773,18 +1105,37 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
             )
             raw_stake = _safe_float(body.get("stake_usd"), 10.0)
             stake_usd = max(1.0, min(user_stake_cap, float(raw_stake if raw_stake is not None else 10.0)))
-            row = None
-            for r in scan_doc.get("rows") or []:
-                if target_id and str(r.get("market_id")) == target_id:
-                    row = r
-                    break
-            if row is None and (scan_doc.get("rows") or []):
-                row = (scan_doc.get("rows") or [])[0]
-            token_id = str(body.get("token_id") or (row.get("clob_token_yes") if isinstance(row, dict) else "") or "0")
-            raw_bid = body.get("best_bid") if body.get("best_bid") is not None else (row.get("clob_best_bid_yes") if isinstance(row, dict) else None)
-            raw_ask = body.get("best_ask") if body.get("best_ask") is not None else (row.get("clob_best_ask_yes") if isinstance(row, dict) else None)
-            best_bid = _safe_float(raw_bid, None) if raw_bid is not None else None
-            best_ask = _safe_float(raw_ask, None) if raw_ask is not None else None
+            rows = scan_doc.get("rows") or []
+            row = _selected_market(rows, target_id) if target_id else None
+            if target_id and row is None:
+                handler._send_json({"ok": False, "error": "预演合约不存在或扫描记录不唯一，请刷新"}, 409)
+                return True
+            # 手工指定合约代币时只能使用自带报价。未指定任何目标才允许网页预演首行。
+            if not target_id and "token_id" not in body and rows:
+                row = rows[0]
+            token_id = str(body.get("token_id") or "").strip()
+            if row is not None:
+                yes = str(row.get("clob_token_yes") or "").strip()
+                best_bid = _safe_float(row.get("clob_best_bid_yes"))
+                best_ask = _safe_float(row.get("clob_best_ask_yes"))
+                if (not yes or row.get("venue") != "polymarket" or yes == str(row.get("clob_token_no"))
+                        or ("token_id" in body and token_id != yes)
+                        or "order_book" in body or "book_fetched_at_ts" in body or "book_depth_usd" in body
+                        or ("best_bid" in body and _safe_float(body["best_bid"]) != best_bid)
+                        or ("best_ask" in body and _safe_float(body["best_ask"]) != best_ask)):
+                    handler._send_json({"ok": False, "error": "合约标识与肯定方向盘口不一致"}, 400)
+                    return True
+                token_id = yes
+            else:
+                book = body.get("order_book") if isinstance(body.get("order_book"), dict) else {}
+                best_bid = _safe_float(body.get("best_bid", book.get("best_bid")))
+                best_ask = _safe_float(body.get("best_ask", book.get("best_ask")))
+                if any(str(book[k]) != token_id for k in ("asset_id", "token_id") if k in book):
+                    handler._send_json({"ok": False, "error": "自带盘口不属于指定合约"}, 400)
+                    return True
+            if not token_id or best_bid is None or best_ask is None or not 0 < best_bid < best_ask < 1:
+                handler._send_json({"ok": False, "error": "预演需要同一合约的有效双边价格"}, 400)
+                return True
             raw_sig_type = body.get("signature_type")
             sig_type = int(raw_sig_type) if isinstance(raw_sig_type, int) and not isinstance(raw_sig_type, bool) else 0
             raw_tick = _safe_float(body.get("tick_size"), None) if body.get("tick_size") is not None else None
@@ -941,76 +1292,64 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
         return True
 
     if path == "/api/prediction/close-early":
+        from quant_system.prediction.auto_runner import _exit_fill
+        from quant_system.prediction.polymarket_client import PolymarketClient
+        from quant_system.prediction.prediction_ledger import PredictionLedgerError, PredictionPaperLedger
+        from quant_system.runtime_config import RuntimeConfigConflict
+
+        target_id = body.get("market_id")
+        if type(target_id) not in (str, int) or not str(target_id or "").strip() or "exit_prob" in body:
+            handler._send_json({"ok": False, "error": "请指定合约，由服务端根据实时买盘核算平仓价格"}, 400)
+            return True
+        target_id = str(target_id).strip()
         try:
-            from quant_system.prediction.polymarket_client import PolymarketClient, simulate_clob_fill
-            from quant_system.prediction.prediction_ledger import PredictionPaperLedger
-
-            rt_cfg = load_runtime_config(srv.runtime_config_path)
+            rt_cfg, write = _prepare_manual_paper(srv)
             ledger = PredictionPaperLedger(
-                _resolved_pred_ledger_override(),
-                initial_capital=rt_cfg.prediction_paper_capital_usd,
+                _resolved_pred_ledger_override(), initial_capital=rt_cfg.prediction_paper_capital_usd,
             )
-            target_id = str(body.get("market_id") or "").strip()
-            reason = str(body.get("reason") or "MANUAL_EARLY_EXIT").strip()[:120]
-            if not target_id:
-                handler._send_json({"ok": False, "error": "缺少目标合约 market_id"}, 400)
-                return True
-            pos = next((p for p in (ledger.state.get("positions") or []) if str(p.get("market_id")) == target_id), None)
+            pos = _selected_market(ledger.state.get("positions") or [], target_id)
+            if expected is not None and (pos is None or type(pos.get("shares")) not in (int, float)
+                                         or any(pos.get(k) != v for k, v in expected.items())):
+                raise RuntimeConfigConflict()
             if pos is None:
-                handler._send_json({"ok": False, "error": "未找到对应的活跃预测持仓"}, 404)
+                handler._send_json({"ok": False, "error": "未找到唯一对应的活跃预测持仓"}, 404)
                 return True
-
-            side = str(pos.get("side") or "YES").upper()
-            exit_prob = float(pos.get("current_prob") or pos.get("entry_prob") or 0.5)
-            exit_slip_bps = 0.0
-            bk_src = str(pos.get("mtm_book_source") or "MTM_FALLBACK")
-
-            tok_id = str(pos.get("clob_token_id") or (pos.get("clob_token_yes") if side == "YES" else pos.get("clob_token_no")) or "").strip()
-            if tok_id and not body.get("exit_prob"):
-                try:
-                    pclient = PolymarketClient.from_runtime(secrets_path=srv.secrets_path, timeout=3.0)
-                    bk = pclient.fetch_clob_book(tok_id, timeout=2.5)
-                    if bk:
-                        fill = simulate_clob_fill(bk, side="SELL", shares=float(pos.get("shares") or 1.0))
-                        if fill.get("ok") and float(fill.get("vwap_price") or 0.0) >= 0.01 and float(fill.get("depth_usd") or 0.0) >= 5.0:
-                            exit_prob = float(fill["vwap_price"])
-                            exit_slip_bps = float(fill.get("slippage_bps") or 0.0)
-                            bk_src = "CLOB_L2"
-                        else:
-                            handler._send_json(
-                                {"ok": False, "error": "当前 CLOB 买盘无有效承接深度（无法盘中提前卖出），请等待到期结算"},
-                                400,
-                            )
-                            return True
-                except Exception:  # noqa: BLE001
-                    pass
-            if body.get("exit_prob") is not None:
-                forced_p = _safe_float(body.get("exit_prob"), None)
-                if forced_p is not None and 0.01 <= forced_p <= 0.99:
-                    exit_prob = forced_p
-                    bk_src = "USER_QUOTE"
-
-            out = ledger.close_position_early(
-                market_id=target_id,
-                exit_prob=exit_prob,
-                reason=reason,
-                exit_slippage_bps=exit_slip_bps,
-                book_source=bk_src,
+            result = _exit_fill(pos, None, PolymarketClient(), None)
+            if not result:
+                handler._send_json({"ok": False, "error": "缺少本合约同侧、新鲜且足量的买盘，保留原持仓"}, 409)
+                return True
+            fill, _ = result
+            out = write(
+                ledger.close_position_early,
+                market_id=target_id, exit_prob=fill["best_bid"], reason="MANUAL_EARLY_EXIT",
+                exit_slippage_bps=fill["slippage_bps"], book_source="CLOB_L2",
+                expected_position=pos, execution_fill=fill,
             )
-            handler._send_json(out, 200 if out.get("ok") else 400)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"盘中提前平仓失败：{type(err).__name__}: {err}")},
-                500,
-            )
+            handler._send_json(out, 200 if out.get("ok") else 409 if out.get("position_changed") else 400)
+        except (RuntimeConfigConflict, PredictionLedgerError):
+            handler._send_json({"ok": False, "error": "模拟配置或账本无法确认，请刷新后重试"}, 409)
+        except Exception:  # noqa: BLE001
+            handler._send_json({"ok": False, "error": "盘中提前平仓失败，请核对账本"}, 500)
         return True
 
-    if path == "/api/autopilot/control":
+    if path in {"/api/autopilot/control", "/api/autopilot/run"}:
+        from quant_system.runtime_config import RuntimeConfigConflict
+
         try:
-            orch = _get_autopilot_orch(srv)
-            action = str(body.get("action") or "").strip().lower()
+            action = "run_now" if path.endswith("/run") else str(body.get("action") or "").strip().lower()
             job_id = str(body.get("job_id") or "").strip()
             dom = str(body.get("domain") or "").strip().lower() or None
+            expected = body.get("expected")
+            if "expected" in body and (
+                set(body) - {"action", "domain", "job_id", "expected"}
+                or path.endswith("/run") and "action" in body
+                or not isinstance(expected, dict) or set(expected) != {"venue", "execution_mode"}
+                or not isinstance(expected["venue"], str) or not expected["venue"].strip()
+                or expected["execution_mode"] != "paper" or dom not in {"tradfi", "crypto"}
+                or action not in {"pause_domain", "resume_domain", "run_now"}
+            ):
+                handler._send_json({"ok": False, "error": "调度账户条件无效"}, 400)
+                return True
 
             if action in {"pause_job", "resume_job", "run_now"} and not job_id:
                 handler._send_json({"ok": False, "error": "缺少必填参数 job_id"}, 400)
@@ -1019,26 +1358,32 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 handler._send_json({"ok": False, "error": "缺少必填参数 domain"}, 400)
                 return True
 
+            guarded = {"pause_job", "resume_job", "run_now", "pause_domain", "resume_domain", "run_domain_now", "resume_all"}
+            guard = _autopilot_guard(srv, action, dom, expected) if action in guarded else None
+            if action in {"set_mind_auto_llm", "set_mind_debate_llm"} and type(body.get("enabled")) is not bool:
+                handler._send_json({"ok": False, "error": "模型开关必须传入布尔值"}, 400)
+                return True
+            orch = _get_autopilot_orch(srv)
             if action == "pause_job":
-                out = orch.pause_job(job_id)
+                out = orch.pause_job(job_id, guard=guard)
             elif action == "resume_job":
-                out = orch.resume_job(job_id)
+                out = orch.resume_job(job_id, guard=guard)
             elif action == "run_now":
-                out = orch.run_job_now(job_id)
+                out = orch.run_job_now(job_id, guard=guard)
             elif action == "pause_domain":
-                out = orch.pause_domain(dom or "")
+                out = orch.pause_domain(dom or "", guard=guard)
             elif action == "resume_domain":
-                out = orch.resume_domain(dom or "")
+                out = orch.resume_domain(dom or "", guard=guard)
             elif action == "run_domain_now":
-                out = orch.run_domain_now(dom or "")
+                out = orch.run_domain_now(dom or "", guard=guard)
             elif action == "pause_all":
                 out = orch.pause_all()
             elif action == "resume_all":
-                out = orch.resume_all()
+                out = orch.resume_all(guard=guard)
             elif action == "set_mind_auto_llm":
-                out = orch.set_mind_auto_llm(bool(body.get("enabled")))
+                out = orch.set_mind_auto_llm(body["enabled"])
             elif action == "set_mind_debate_llm":
-                out = orch.set_mind_debate_llm(bool(body.get("enabled")))
+                out = orch.set_mind_debate_llm(body["enabled"])
             else:
                 handler._send_json({"ok": False, "error": f"不支持的调度指令: {action or '--'}"}, 400)
                 return True
@@ -1048,30 +1393,13 @@ def handle_prediction_lab_post(handler: Any, srv: Any, path: str, body: dict[str
                 return True
             out["center"] = _build_autopilot_center_payload(orch, domain=dom)
             handler._send_json(out, 200)
+        except RuntimeConfigConflict as err:
+            code = err.args[0] if err.args else "SETTINGS_CONFLICT"
+            handler._send_json({"ok": False, "code": code, "error": "账户、急停或调度状态不允许本次操作"},
+                               403 if code == "KILL_SWITCH_ACTIVE" else 409)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"调度控制执行异常：{type(err).__name__}: {err}")},
-                500,
-            )
-        return True
-
-    if path == "/api/autopilot/run":
-        try:
-            orch = _get_autopilot_orch(srv)
-            job_id = str(body.get("job_id") or "").strip()
-            dom = str(body.get("domain") or "").strip().lower() or None
-            if not job_id:
-                handler._send_json({"ok": False, "error": "缺少必填参数 job_id"}, 400)
-                return True
-            out = orch.run_job_now(job_id)
-            if not out.get("ok"):
-                handler._send_json(out, 400)
-                return True
-            out["center"] = _build_autopilot_center_payload(orch, domain=dom)
-            handler._send_json(out, 200)
-        except Exception as err:  # noqa: BLE001
-            handler._send_json(
-                {"ok": False, "error": sanitize_text(f"单任务手动触发异常：{type(err).__name__}: {err}")},
                 500,
             )
         return True

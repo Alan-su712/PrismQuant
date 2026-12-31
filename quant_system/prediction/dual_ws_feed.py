@@ -335,7 +335,11 @@ class DualWebSocketFeed:
         self._lock = threading.Lock()
         self._spots: dict[str, SpotTickState] = {s: SpotTickState(symbol=s) for s in self.symbols}
         self._books: dict[str, ClobTokenBookState] = {}
-        self._asset_ids: set[str] = set()
+        self._asset_ids: tuple[str, ...] = ()
+        self._signals: dict[str, threading.Event] = {}
+        self._selected_books: dict[str, tuple[dict, float, str]] = {}
+        self._resync: set[str] = set()
+        self._priority_pair: tuple[str, ...] = ()
         self._assets_changed_mono: float = 0.0
         self._stop_evt = threading.Event()
         self._thread: threading.Thread | None = None
@@ -348,15 +352,213 @@ class DualWebSocketFeed:
         self._clob_last_rx_ms = 0.0
         self._last_error = ""
 
+    def prioritize_pair(self, yes: str, no: str) -> None:
+        with self._lock:
+            if yes and no and yes != no and (yes, no) != self._priority_pair:
+                self._selected_books.clear()
+                for pending in self._signals.values():
+                    pending.set()
+                self._signals.clear()
+                self._resync.clear()
+                self._priority_pair = (yes, no)
+                self._assets_changed_mono = time.monotonic()
+
+    def wait_for_depth(self, token, condition, delay) -> bool:
+        # 先登记信号再检查在途到达的完整帧，有效的连续增量也能唤醒预览。
+        with self._lock:
+            event = self._signals.setdefault(token, threading.Event()) if token in self._priority_pair else None
+        if event is None:
+            time.sleep(delay)
+            return False
+        if self.selected_depth(token, condition):
+            return True
+        return event.wait(delay) and bool(self.selected_depth(token, condition))
+
+    @staticmethod
+    def _advance_depth(item, change, row, received, pin):
+        from decimal import Decimal, InvalidOperation
+        from quant_system.prediction.polymarket_client import _book_levels
+
+        base, previous, source = item
+        seq = change.get("seq")
+        stamp = str(row.get("timestamp"))
+        if (pin != source or received < previous or row.get("market") != base["market"]
+                or not isinstance(base.get("epoch"), str) or not base["epoch"].strip()
+                or change.get("epoch") != base["epoch"] or type(seq) is not int
+                or type(base.get("seq")) is not int or base["seq"] < 0 or seq not in (base["seq"], base["seq"] + 1)
+                or len(stamp) != 13 or not stamp.isascii() or not stamp.isdecimal()
+                or not int(base["timestamp"]) <= int(stamp) <= received * 1000):
+            return None
+        try:
+            bids = dict(_book_levels(base["bids"], reverse=True))
+            asks = dict(_book_levels(base["asks"], reverse=False))
+            if not bids or not asks or max(bids) >= min(asks):
+                return None
+            side = {"BUY": bids, "SELL": asks}[change["side"]]
+            # 数量是该价位的最新总量。零量撤档；空操作不能给旧盘口续期。
+            price, size = Decimal(str(change["price"])), Decimal(str(change["size"]))
+            if not price.is_finite() or not size.is_finite() or size < 0:
+                return None
+            px, qty = _book_levels([(price, size or 1)], reverse=False)[0]
+            replay = seq == base["seq"]
+            if replay:
+                if int(stamp) != int(base["timestamp"]) or side.get(px, 0) != float(size):
+                    return None
+            elif not size:
+                del side[px]
+            elif side.get(px) == qty:
+                return None
+            else:
+                side[px] = qty
+            if (not bids or not asks or max(bids) >= min(asks)
+                    or Decimal(str(max(bids))) != Decimal(str(change["best_bid"]))
+                    or Decimal(str(min(asks))) != Decimal(str(change["best_ask"]))):
+                return None
+        except (KeyError, ValueError, OverflowError, InvalidOperation, TypeError):
+            return None
+        if replay:
+            return item
+        # 保留全部档位。读取时才裁剪展示深度，不继承初始快照的哈希或成交信息。
+        return dict(event_type="book", asset_id=base["asset_id"], market=base["market"],
+                    timestamp=stamp, epoch=base["epoch"], seq=seq, tick_size=base.get("tick_size"),
+                    bids=list(bids.items()), asks=list(asks.items())), received, pin
+
+    def _capture_depth(self, payload, received, pin):
+        from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+
+        for row in payload if isinstance(payload, list) else [payload]:
+            if not isinstance(row, dict):
+                self._resync.update(self._priority_pair)
+                self._selected_books.clear()
+                continue
+            kind = str(row.get("event_type") or row.get("type") or "").lower()
+            if kind == "price_change":
+                changes = row.get("price_changes") or row.get("changes") or [row]
+                if not isinstance(changes, list):
+                    self._resync.update(self._priority_pair)
+                    self._selected_books.clear()
+                    continue
+                for change in changes:
+                    if not isinstance(change, dict) or not change.get("asset_id"):
+                        self._resync.update(self._priority_pair)
+                        self._selected_books.clear()
+                        break
+                    asset = str(change["asset_id"]).strip()
+                    if asset not in self._priority_pair:
+                        continue
+                    item = self._selected_books.get(asset)
+                    if item and change["asset_id"] == asset and change.get("token_id", asset) == asset:
+                        # 重订首帧可能已覆盖在途变更。仅丢弃同源、同代且时间与序号都更早的消息。
+                        base, _, source = item
+                        stamp = str(row.get("timestamp"))
+                        if (source == pin and base["market"] == row.get("market")
+                                and base.get("epoch") and base["epoch"] == change.get("epoch")
+                                and type(change.get("seq")) is int and type(base.get("seq")) is int
+                                and 0 <= change["seq"] < base["seq"] and stamp.isascii() and stamp.isdecimal()
+                                and len(stamp) == 13 and int(stamp) < int(base["timestamp"])):
+                            continue
+                        advanced = self._advance_depth(item, change, row, received, pin)
+                        if advanced:
+                            self._selected_books[asset] = advanced
+                        else:
+                            self._selected_books.pop(asset, None)
+                            self._resync.add(asset)
+                    elif item:
+                        self._selected_books.pop(asset, None)
+                        self._resync.add(asset)
+                    if wake := self._signals.pop(asset, None):
+                        wake.set()
+            elif kind == "market_resolved":
+                if any(r["market"] == row.get("market") for r, _, _ in self._selected_books.values()) or not row.get("market"):
+                    self._selected_books.clear()
+            elif kind in ("best_bid_ask", "tick_size_change"):
+                asset = str(row.get("asset_id") or "").strip()
+                item = self._selected_books.get(asset)
+                if item and kind == "best_bid_ask" and pin == item[2]:
+                    from quant_system.prediction.polymarket_client import _book_levels
+                    base = item[0]
+                    try:
+                        if (row.get("market") == base["market"] and str(row.get("timestamp")) == str(base["timestamp"])
+                                and float(row["best_bid"]) == _book_levels(base["bids"], reverse=True)[0][0]
+                                and float(row["best_ask"]) == _book_levels(base["asks"], reverse=False)[0][0]):
+                            continue
+                    except (KeyError, TypeError, ValueError, OverflowError, IndexError):
+                        pass
+                if self._selected_books.pop(asset, None):
+                    self._resync.add(asset)
+            elif kind == "book" and (token := str(row.get("asset_id") or "").strip()) in self._priority_pair:
+                old = self._selected_books.pop(token, None)
+                stamp = str(row.get("timestamp"))
+                if row["asset_id"] != token or row.get("token_id", token) != token:
+                    self._resync.add(token)
+                    continue
+                if old and old[0].get("epoch") == row.get("epoch"):
+                    base, _, source = old
+                    prev, seq = base.get("seq"), row.get("seq")
+                    if type(prev) is int and type(seq) is int and seq == prev:
+                        # 同序号重播不能推进收包时间，内容冲突时重新获取基线。
+                        from quant_system.prediction.polymarket_client import _book_levels
+                        try:
+                            same = (pin == source and row.get("market") == base["market"]
+                                    and stamp == str(base["timestamp"]) and all(
+                                        _book_levels(row.get(side), reverse=False) == _book_levels(base[side], reverse=False)
+                                        for side in ("asks", "bids")))
+                        except ValueError:
+                            same = False
+                        if same:
+                            self._selected_books[token] = old
+                        else:
+                            self._resync.add(token)
+                        continue
+                    if (type(prev) is int and (type(seq) is not int or seq < prev)
+                            or len(stamp) == 13 and stamp.isascii() and stamp.isdecimal() and int(stamp) < int(base["timestamp"])):
+                        self._resync.add(token)
+                        continue
+                if (len(stamp) == 13 and stamp.isascii() and stamp.isdecimal()
+                        and int(stamp) <= received * 1000 and row.get("market")
+                        and row.get("bids") and row.get("asks")):
+                    fresh = received - int(stamp) / 1000 <= DEFAULT_MAX_BOOK_AGE_SEC
+                    # 过期首帧只能做增量基线，禁止直接展示或唤醒等待者。
+                    if fresh or (row.get("epoch") and type(row.get("seq")) is int):
+                        self._selected_books[token] = (row, received, pin)
+                        self._resync.discard(token)
+                    if fresh and (wake := self._signals.pop(token, None)):
+                        wake.set()
+                elif old:
+                    self._resync.add(token)
+
+    def selected_depth(self, token, condition):
+        from quant_system.net.market_proxy import market_proxy
+        from quant_system.prediction.polymarket_client import PolymarketClient, visible_book_now
+
+        with self._lock:
+            item = self._selected_books.get(token)
+            if not item or not self._clob_connected or self._stop_evt.is_set():
+                return None
+        row, received, pin = item
+        if row["market"] != condition or pin != market_proxy():
+            return None
+        book = PolymarketClient()._normalize_clob_book(token, row)
+        if not book or not book["book_verified"] or not book["bids"] or not book["asks"]:
+            return None
+        book["book_received_ts"] = book["fetched_at_ts"] = received
+        with self._lock:
+            if self._selected_books.get(token) is not item or not self._clob_connected or self._stop_evt.is_set():
+                return None
+            return visible_book_now(book, token, condition)
+
+    def _subscriptions(self):
+        return list(dict.fromkeys(self._priority_pair + self._asset_ids))[:80]
+
     def update_clob_assets(self, asset_ids: list[str]) -> None:
-        clean = {str(a).strip() for a in (asset_ids or []) if str(a).strip()}
+        clean = tuple(dict.fromkeys(str(a).strip() for a in (asset_ids or []) if str(a).strip()))
         with self._lock:
             if clean != self._asset_ids:
                 self._asset_ids = clean
                 self._assets_changed_mono = time.monotonic()
             # 淘汰不再订阅的旧资产盘口，防止长驻内存无限增长
             for stale_aid in list(self._books.keys()):
-                if stale_aid not in clean:
+                if stale_aid not in clean and stale_aid not in self._priority_pair:
                     self._books.pop(stale_aid, None)
 
     def start(self) -> bool:
@@ -446,12 +648,19 @@ class DualWebSocketFeed:
         backoff = 1.0
         while not self._stop_evt.is_set():
             try:
-                async with websockets.connect(url, ping_interval=20, ping_timeout=15, open_timeout=10) as ws:
+                from quant_system.net.market_proxy import market_proxy
+                pin = market_proxy()
+                route = {"proxy": pin} if pin else {}
+                async with websockets.connect(url, ping_interval=20, ping_timeout=15, open_timeout=10, **route) as ws:
                     with self._lock:
                         self._binance_connected = True
                     backoff = 1.0
-                    last_rx_mono = time.monotonic()
+                    last_rx_mono = checked = time.monotonic()
                     while not self._stop_evt.is_set():
+                        if time.monotonic() - checked > 0.5:
+                            if pin != market_proxy():
+                                raise ConnectionError("行情代理已切换")
+                            checked = time.monotonic()
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=5.0)
                         except asyncio.TimeoutError:
@@ -498,13 +707,17 @@ class DualWebSocketFeed:
         backoff = 1.0
         while not self._stop_evt.is_set():
             with self._lock:
-                target_assets = sorted(self._asset_ids)
+                target_assets = self._subscriptions()
+                last_pair = self._priority_pair
             if not target_assets:
                 await asyncio.sleep(min(1.5, max(0.05, self._pong_timeout_sec * 0.25)))
                 continue
             try:
+                from quant_system.net.market_proxy import market_proxy
+                pin = market_proxy()
+                route = {"proxy": pin} if pin else {}
                 async with websockets.connect(
-                    POLYMARKET_CLOB_WS_URL,
+                    POLYMARKET_CLOB_WS_URL, **route,
                     ping_interval=None,
                     open_timeout=10,
                 ) as ws:
@@ -518,15 +731,21 @@ class DualWebSocketFeed:
                     now_mono = time.monotonic()
                     with self._lock:
                         self._books.clear()
+                        self._selected_books.clear()
                         self._clob_connected = True
                         self._clob_last_rx_ms = time.time() * 1000.0
                     backoff = 1.0
                     last_ping = now_mono
                     last_rx = now_mono
                     last_sub_set = set(sub_assets)
-                    recv_timeout = min(2.0, max(0.05, self._pong_timeout_sec * 0.25))
+                    recv_timeout = min(.25, max(.05, self._pong_timeout_sec * .25))
+                    checked = time.monotonic()
                     while not self._stop_evt.is_set():
                         now_mono = time.monotonic()
+                        if now_mono - checked > 0.5:
+                            if pin != market_proxy():
+                                raise ConnectionError("行情代理已切换")
+                            checked = now_mono
                         # 心跳超期硬断线（默认 25s 无 PONG/任意帧即判定半开死链，强制重连并清空旧盘口）
                         if now_mono - last_rx > self._pong_timeout_sec:
                             with self._lock:
@@ -539,15 +758,32 @@ class DualWebSocketFeed:
                         if now_mono - last_ping >= self._ping_interval_sec:
                             await ws.send("PING")
                             last_ping = now_mono
-                        # 若活跃合约集合变更且已过防抖窗口，重连订阅新资产集（防高频抖动风暴）
+                        # 切换手动合约时只增减差集，保留其余行情与心跳。
                         with self._lock:
-                            cur_set = set(sorted(self._asset_ids)[:80])
+                            cur_set = set(self._subscriptions()[:80])
                             changed_at = self._assets_changed_mono
-                        if cur_set and cur_set != last_sub_set:
-                            if (now_mono - changed_at) >= self._asset_debounce_sec:
+                            pair = self._priority_pair
+                            resync = self._resync.intersection(cur_set)
+                            self._resync.clear()
+                        if resync or pair != last_pair or (cur_set != last_sub_set and now_mono - changed_at >= self._asset_debounce_sec):
+                            if not pair or not cur_set:
                                 with self._lock:
                                     self._clob_reconnect_count += 1
                                 break
+                            # 扫描池内切换时订阅集合不变。仅重订新选中的两侧以取得完整首帧。
+                            refresh = last_sub_set.intersection(pair) if pair != last_pair else set()
+                            refresh.update(resync)
+                            removed = (last_sub_set - cur_set) | refresh
+                            added = (cur_set - last_sub_set) | refresh
+                            for op, ids in (("unsubscribe", removed), ("subscribe", added)):
+                                if ids:
+                                    await ws.send(json.dumps({"operation": op, "assets_ids": sorted(ids)}))
+                            with self._lock:
+                                for token in removed:
+                                    self._books.pop(token, None)
+                                    self._selected_books.pop(token, None)
+                            last_sub_set = cur_set
+                            last_pair = pair
                         try:
                             raw = await asyncio.wait_for(ws.recv(), timeout=recv_timeout)
                         except asyncio.TimeoutError:
@@ -559,9 +795,12 @@ class DualWebSocketFeed:
                             if isinstance(raw, str) and raw.strip().upper() == "PONG":
                                 self._clob_pong_count += 1
                                 continue
-                            n_upd = parse_polymarket_ws_message(raw, self._books, now_ms=rx_now_ms)
+                            payload = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+                            if self._priority_pair:
+                                self._capture_depth(payload, rx_now_ms / 1000, pin)
+                            n_upd = parse_polymarket_ws_message(payload, self._books, now_ms=rx_now_ms)
                             # 淘汰非当前订阅集合的多余资产，严控内存
-                            allowed = self._asset_ids
+                            allowed = last_sub_set
                             if allowed:
                                 for stale_aid in list(self._books.keys()):
                                     if stale_aid not in allowed:

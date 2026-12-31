@@ -71,6 +71,8 @@ def _make_breakout_bars(symbol: str, *, n: int, start: float, step: float, minut
 class _ConfigurablePerpAdapter:
     """支持模拟实盘开平仓、减仓、超时、账户查询与盘口/OI 缺失的测试适配器。"""
 
+    observed_at = datetime(2026, 11, 28, 0, 0, tzinfo=timezone.utc)
+
     def __init__(
         self,
         *,
@@ -129,6 +131,7 @@ class _ConfigurablePerpAdapter:
             taker_fee_bps=5.0,
         )
         self.entry_calls: list[dict[str, Any]] = []
+        self.stop_sequence = 0
         self.flatten_calls: list[str] = []
         self.reduce_calls: list[tuple[str, str, float]] = []
 
@@ -180,7 +183,12 @@ class _ConfigurablePerpAdapter:
                     "positions": [{"symbol": str(kwargs["symbol"]), "side": str(kwargs["side"]), "quantity": self._post_timeout_orphan_qty}],
                 }
             raise self._entry_exc
-        return {"orderId": "live-entry-1", **kwargs}
+        return {"entry_order": {"orderId": "live-entry-1", "status": "NEW"},
+                "stop_order": {"orderId": "initial-stop", "status": "NEW"}, **kwargs}
+
+    def place_stop_market_order(self, **kwargs: Any) -> dict[str, Any]:
+        self.stop_sequence += 1
+        return {"orderId": f"new-stop-{self.stop_sequence}", "status": "NEW", **kwargs}
 
     def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
         return []
@@ -219,17 +227,24 @@ class _ConfigurablePerpAdapter:
         self.flatten_calls.append(symbol)
         if isinstance(self._acct_payload, dict):
             self._acct_payload = {**self._acct_payload, "positions": []}
-        return {"symbol": symbol, "closed_orders": [{"status": "FILLED"}]}
+        return {"symbol": symbol, "flat_confirmed": True, "closed_orders": [{"status": "FILLED", "executedQty": 1}]}
 
     def reduce_position(self, symbol: str, side: str, quantity: float, *, client_order_id: str | None = None) -> dict[str, Any]:
         self.reduce_calls.append((symbol, side, round(float(quantity), 6)))
-        return {"symbol": symbol, "side": side, "quantity": quantity, "status": "FILLED", "client_order_id": client_order_id}
+        return {"symbol": symbol, "side": side, "quantity": quantity, "status": "FILLED", "client_order_id": client_order_id,
+                "executedQty": quantity, "orderId": 12, "reduceOnly": True}
 
 
-def _write_rt_cfg(path: Path, *, seed_paper_ledger: bool = True, **overrides: Any) -> Path:
+def _write_rt_cfg(path: Path, **overrides: Any) -> Path:
+    from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
+
     base = {
         "active_domain": "crypto",
         "venue": "binance",
+        "crypto_strategy_mode": "alpha_x",
+        "crypto_exec_mode": "usdm_futures",
+        "crypto_trade_scope": "crypto_major",
+        "crypto_leverage_mode": "auto",
         "execution_mode": "live",
         "live_auto_trade_enabled": True,
         "dry_run_orders": False,
@@ -242,23 +257,10 @@ def _write_rt_cfg(path: Path, *, seed_paper_ledger: bool = True, **overrides: An
         "crypto_ws_fast_mode": False,
     }
     base.update(overrides)
-    atomic_write_json(path, base)
-    if seed_paper_ledger:
-        ledger_p = path.parent / "futures_paper_ledger.json"
-        if not ledger_p.is_file():
-            atomic_write_json(
-                ledger_p,
-                {
-                    "fills": [
-                        {"symbol": "SOLUSDT", "side": "LONG", "pnl_usd": 1.0, "idx": i}
-                        for i in range(5)
-                    ]
-                },
-            )
-    return path
+    return save_runtime_config(UserRuntimeConfig.from_dict(base), path)
 
 
-def test_fix1_paper_blocks_silent_live_orders_and_crypto_live_gate(tmp_path: Path) -> None:
+def test_fix1_paper_blocks_silent_live_orders_and_crypto_live_gate(tmp_path: Path, futures_history) -> None:
     """Fix 1: 默认 allow_live_execution=False 严禁模拟进程偷偷下实盘单，且激活实盘必须通过 CryptoLiveGate。"""
     cfg_live = _write_rt_cfg(tmp_path / "rt_live.json")
     sec_p = tmp_path / "secrets.json"
@@ -333,7 +335,7 @@ def test_fix1_paper_blocks_silent_live_orders_and_crypto_live_gate(tmp_path: Pat
 
 
 def test_fix2_separate_paper_live_state_fail_closed_and_balance_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, futures_history
 ) -> None:
     """Fix 2: paper/live 状态文件严格分离；account_summary 失败触发 Fail-Closed；历史虚高状态也受真实余额硬封顶。"""
     monkeypatch.setattr(
@@ -364,6 +366,12 @@ def test_fix2_separate_paper_live_state_fail_closed_and_balance_cap(
     )
     assert (tmp_path / "binance_paper_state.json").is_file()
     assert not (tmp_path / "binance_live_state.json").is_file()
+    # 当前模拟状态优先于通用文件。完成同一账本的五笔合成闭环后再测试账户失败。
+    paper_path = tmp_path / "binance_paper_state.json"
+    state = json.loads(paper_path.read_text(encoding="utf8"))
+    seeded = json.loads(futures_history().read_text(encoding="utf8"))
+    state["closed_trades"] = [dict(row, paper_scope=state["paper_scope"]) for row in seeded["closed_trades"]]
+    atomic_write_json(paper_path, state)
 
     # 2) account_summary 抛异常或返回 error 状态 -> Fail-Closed 降级，绝不盲下实盘单
     for bad_acct in (RuntimeError("RPC down"), {"status": "error", "message": "timeout"}):
@@ -424,7 +432,8 @@ def test_fix2_separate_paper_live_state_fail_closed_and_balance_cap(
     assert opened_pos["notional_usd"] <= 40.0 * 0.45 * opened_pos["leverage"] + 0.1
 
 
-def test_fix3_ws_fast_path_flattens_orphan_live_and_syncs_partial_tp(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reject_stop", [False, True])
+def test_fix3_ws_fast_path_flattens_orphan_live_and_syncs_partial_tp(tmp_path: Path, futures_history, reject_stop) -> None:
     """Fix 3: WS 1s 快通道在实盘触发 CLOSED 必调 flatten_position，且 2.2R 分批止盈自动下 reduceOnly 减仓单。"""
     cfg_p = _write_rt_cfg(tmp_path / "rt.json")
     sec_p = tmp_path / "sec.json"
@@ -454,19 +463,20 @@ def test_fix3_ws_fast_path_flattens_orphan_live_and_syncs_partial_tp(tmp_path: P
     init_qty = float(opened["position"]["quantity"])
 
     class _FakeWSFeed:
-        def __init__(self, px: float) -> None:
+        def __init__(self, px: float, now: datetime) -> None:
             self.px = px
+            self.now = now
 
         def all_snapshots(self) -> dict[str, dict[str, Any]]:
-            import time as _t
-
-            return {"SOLUSDT": {"mark_price": self.px, "last_update_ms": int(_t.time() * 1000)}}
+            return {"SOLUSDT": {"mark_price": self.px, "last_update_ms": int(self.now.timestamp() * 1000)}}
 
     ad = _ConfigurablePerpAdapter()
+    if reject_stop:
+        ad.place_stop_market_order = lambda **kw: {"orderId": "bad", "status": "REJECTED"}
     # 1) 涨至 104.6 (+2.3R >= 2.2R) -> 触发 PARTIAL_TP_40PCT，实盘自动调用 reduce_position 减仓 40%
     r_tp = crypto_runner.step_ws_fast_positions(
         "binance",
-        _FakeWSFeed(104.6),
+        _FakeWSFeed(104.6, t0 + timedelta(seconds=10)),
         allow_live_execution=True,
         runtime_config_path=cfg_p,
         secrets_path=sec_p,
@@ -481,11 +491,19 @@ def test_fix3_ws_fast_path_flattens_orphan_live_and_syncs_partial_tp(tmp_path: P
     assert ad.reduce_calls[0][0] == "SOLUSDT"
     assert ad.reduce_calls[0][1] == "SELL"
     assert ad.reduce_calls[0][2] == pytest.approx(round(init_qty * 0.40, 6))
+    disk = json.loads(live_st.read_text(encoding="utf-8"))
+    remaining = disk["positions"]["SOLUSDT"]
+    assert remaining["quantity"] == pytest.approx(init_qty - ad.reduce_calls[0][2], abs=1e-6)
+    if reject_stop:
+        assert r_tp["live_errors"] and remaining["unprotected_warning"] and remaining["pending_reconcile"]
+        assert disk["pending_live_intents"]["SOLUSDT"]["intent_type"] == "STOP_SYNC_FAILED"
+        return
+    assert remaining["stop_order_id"] == f"new-stop-{ad.stop_sequence}"
 
     # 2) 随后回落跌破移动止损 (例如跌至 97.5) -> 产生 status=="CLOSED" 事件，WS 快通道立即调 flatten_position！
     r_close = crypto_runner.step_ws_fast_positions(
         "binance",
-        _FakeWSFeed(97.5),
+        _FakeWSFeed(97.5, t0 + timedelta(seconds=20)),
         allow_live_execution=True,
         runtime_config_path=cfg_p,
         secrets_path=sec_p,
@@ -499,7 +517,7 @@ def test_fix3_ws_fast_path_flattens_orphan_live_and_syncs_partial_tp(tmp_path: P
     assert ad.flatten_calls == ["SOLUSDT"]
 
 
-def test_fix4_idempotent_client_order_ids_all_venues_and_timeout_emergency_flatten(tmp_path: Path) -> None:
+def test_fix4_idempotent_client_order_ids_all_venues_and_timeout_emergency_flatten(tmp_path: Path, futures_history) -> None:
     """Fix 4: 全部 7 个现货/合约客户端与适配器必带幂等客户端订单号；开仓超时若已成交则紧急全平保护。"""
     # 1) BinanceSpotClient -> newClientOrderId
     bn_spot_qs: list[dict[str, list[str]]] = []
@@ -757,18 +775,24 @@ def test_fix5_spot_cost_basis_lot_tick_quantization_and_schwab_sub_dollar(tmp_pa
     lb = LiveBroker(sc, ledger_path=tmp_path / "schwab_live.json")
     oid_sub = lb.submit_limit("SNDL", "BUY", 12.34567, 0.54329)
     assert oid_sub == "7701"
-    assert submitted_specs[-1]["price"] == "0.5433"
-    assert submitted_specs[-1]["orderLegCollection"][0]["quantity"] == pytest.approx(12.3457)
-    assert lb._ledger["pending_orders"]["7701"]["limit_price"] == pytest.approx(0.5433)
-    assert lb._ledger["pending_orders"]["7701"]["quantity"] == pytest.approx(12.3457)
+    assert submitted_specs[-1]["price"] == "0.5432"
+    assert submitted_specs[-1]["orderLegCollection"][0]["quantity"] == 12.3456
+    assert lb._ledger["pending_orders"]["7701"]["limit_price"] == 0.5432
+    assert lb._ledger["pending_orders"]["7701"]["quantity"] == 12.3456
 
     assert sc.place_limit("H1", "AAPL", "BUY", 3.12346, 189.456) == "7701"
+    assert submitted_specs[-1]["price"] == "189.45"
+    assert submitted_specs[-1]["orderLegCollection"][0]["quantity"] == 3.1234
+    assert sc.place_limit("H1", "AAPL", "SELL", 3.12346, 189.456) == "7701"
     assert submitted_specs[-1]["price"] == "189.46"
-    assert submitted_specs[-1]["orderLegCollection"][0]["quantity"] == pytest.approx(3.1235)
+    assert submitted_specs[-1]["orderLegCollection"][0]["quantity"] == 3.1234
+    assert sc.place_limit("H1", "AAPL", "BUY", 3.1235, 189.46) == "7701"
+    assert submitted_specs[-1]["price"] == "189.46"
+    assert submitted_specs[-1]["orderLegCollection"][0]["quantity"] == 3.1235
 
 
 def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybit_uta(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, automatic_history
 ) -> None:
     """Fix 6: Live 单实例锁 + 统一加密模拟锁 + 单标的 SELL 抛错不阻断其余保护性出场 + Bybit UTA 安全容错。"""
     import quant_system.engine.runner as runner_mod
@@ -782,7 +806,13 @@ def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybi
     held = _acquire_single_instance_lock(live_lock)
     assert held is not None
     try:
-        rc = run_engine("live", once=True, venue="schwab")
+        from types import SimpleNamespace
+
+        monkeypatch.setattr(runner_mod, "default_secrets_path", lambda: tmp_path / "demo.json")
+        monkeypatch.setattr(runner_mod, "get_vault_for_secrets_path", lambda _: SimpleNamespace(
+            is_enrolled=lambda: True, status=lambda: {"sealed": False},
+        ))
+        rc = run_engine("live", once=True, venue="schwab", strategy="core_index")
         assert rc == 2
     finally:
         _release_single_instance_lock(held)
@@ -907,7 +937,7 @@ def test_fix6_runner_live_lock_unified_crypto_lock_isolated_sell_errors_and_bybi
 
 
 def test_fix1_real_omni_perp_adapters_kill_switch_cancel_and_daemon_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, futures_history
 ) -> None:
     """FIX-1: 全部 7 个真实 omni perp 适配器离线 fake-transport 急停只撤开仓单不撤 reduceOnly；Hyperliquid 显式 fail-closed；daemon 持续重试且用实际 kill path。"""
     from quant_system.prism_core.alpha_x.crypto_runner import (
@@ -1079,6 +1109,7 @@ def test_fix1_real_omni_perp_adapters_kill_switch_cancel_and_daemon_retry(
     assert res_hl["errors"]
 
     cfg_hl = _write_rt_cfg(tmp_path / "rt_hl.json", venue="hyperliquid")
+    futures_history(venue="hyperliquid")
     res_hl_cycle = crypto_runner.run_alpha_x_cycle(
         venue_id="hyperliquid",
         symbols=["BTCUSDT"],
@@ -1156,7 +1187,7 @@ def test_fix1_real_omni_perp_adapters_kill_switch_cancel_and_daemon_retry(
     assert [o["orderId"] for o in retry_orders] == [2002]
 
 
-def test_fix2_crypto_timeout_orphan_limit_reconcile_and_no_all_open_orders(tmp_path: Path) -> None:
+def test_fix2_crypto_timeout_orphan_limit_reconcile_and_no_all_open_orders(tmp_path: Path, futures_history) -> None:
     """FIX-2: 下单前持久化意图并透传确定性 client_order_id；响应超时未成交 LIMIT(positions=0) 按单号查单撤单确认终态才回滚；查单不确定阻断下轮重开；保护单失败绝不调 allOpenOrders。"""
     # 1) Binance 保护单失败回滚分支：绝不调用 /fapi/v1/allOpenOrders，保护账户上已有其他 reduceOnly 单
     existing_sl = {"symbol": "SOLUSDT", "orderId": 999, "clientOrderId": "PQSL_OTHER", "side": "SELL", "type": "STOP_MARKET", "status": "NEW", "reduceOnly": True}
@@ -1228,6 +1259,9 @@ def test_fix2_crypto_timeout_orphan_limit_reconcile_and_no_all_open_orders(tmp_p
                 "symbol": "SOLUSDT",
                 "order_id": "LIM7001",
                 "client_order_id": cid,
+                "quantity": kwargs["quantity"],
+                "price": kwargs["limit_price"],
+                "filled_quantity": 0.,
                 "side": "BUY",
                 "type": "LIMIT",
                 "status": "NEW",
@@ -1243,15 +1277,19 @@ def test_fix2_crypto_timeout_orphan_limit_reconcile_and_no_all_open_orders(tmp_p
             for o in self.remote_orders:
                 if (client_order_id and o["client_order_id"] == client_order_id) or (order_id and o["order_id"] == order_id):
                     return {**o, "found": True, "terminal": o["status"] in {"FILLED", "CANCELED", "EXPIRED", "REJECTED"}}
-            return {"found": False, "terminal": True, "symbol": symbol, "order_id": str(order_id or ""), "client_order_id": str(client_order_id or ""), "status": "CANCELED"}
+            if order_id and order_id in self.cancelled_ids:
+                return {**self.cancelled_entry, "found": True, "terminal": True, "status": "CANCELED"}
+            return {"found": False, "terminal": False, "status": "NOT_FOUND"}
 
         def list_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
-            if self.uncertain_query:
+            # 开仓前查单正常，超时后才中断，确保仍走到已受理但无回执的路径。
+            if self.uncertain_query and self.entry_calls:
                 raise BrokerError("network", "open orders unreachable")
             return list(self.remote_orders)
 
         def cancel_open_entry_order(self, symbol: str, *, order_id: str | None = None, client_order_id: str | None = None) -> dict[str, Any]:
             self.cancelled_ids.append(str(order_id or client_order_id or ""))
+            self.cancelled_entry = next(o for o in self.remote_orders if o["order_id"] == order_id)
             self.remote_orders[:] = [
                 o for o in self.remote_orders
                 if not ((order_id and o["order_id"] == order_id) or (client_order_id and o["client_order_id"] == client_order_id))
@@ -1617,6 +1655,7 @@ def test_fix5_us_live_broker_prewrite_intent_unknown_save_error_restart_and_nati
                 for rec in intents.values()
             )
             # 交易所实际受理了订单，但响应超时且短时查单看不到！
+            now_ref[0] += timedelta(seconds=1)
             self.visible_order = {
                 "orderId": "990011",
                 "status": "WORKING",
@@ -1918,7 +1957,7 @@ def test_p1_14_kill_monitor_loop_backs_off_and_avoids_blocked_delete_storm(tmp_p
 
 
 def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manual_history
 ) -> None:
     """P1-10: TradingTerminalService 手动美股实盘单必须经 LiveBroker 落共享实盘账本，且非法 limit_price/amount 干净返回 400。"""
     from quant_system.trading_terminal.service import TradingTerminalService
@@ -1930,10 +1969,11 @@ def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs
         def status(self) -> dict[str, Any]:
             return {"enrolled": True, "sealed": False, "never_expire": True}
 
-    class _SharedSchwabClient:
+    class _SharedSchwabClient(SchwabClient):
         market_track = "us_equity"
 
         def __init__(self) -> None:
+            super().__init__(client_factory=lambda: None)
             self.positions: dict[str, Position] = {}
             self.open: list[OpenOrder] = []
             self.status: dict[str, tuple[str, float]] = {}
@@ -1961,7 +2001,9 @@ def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs
     auto_broker_init.sync()
 
     rt_cfg_path = tmp_path / "rt_cfg.json"
-    atomic_write_json(rt_cfg_path, {"live_capital_usd": 500.0, "live_tradfi_capital_cap_usd": 500.0})
+    from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
+
+    save_runtime_config(UserRuntimeConfig(venue="schwab", live_tradfi_capital_cap_usd=500.0), rt_cfg_path)
 
     svc = TradingTerminalService(
         runtime_dir=tmp_path / "terminal",
@@ -1972,6 +2014,7 @@ def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs
         live_broker_factory=lambda lp: LiveBroker(shared_cli, ledger_path=lp, clock=lambda: now_t),
     )
     sample_raw = {
+        "realtime": True,
         "quote": {
             "bidPrice": 133.60,
             "bidSize": 200,
@@ -1984,6 +2027,7 @@ def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs
         },
         "reference": {"exchangeName": "NASDAQ"},
     }
+    monkeypatch.setattr("quant_system.trading_terminal.service._utc_now", lambda: now_t)
     monkeypatch.setattr(svc, "_fetch_schwab_raw_quote", lambda _sym: sample_raw)
     monkeypatch.setattr(
         "quant_system.trading_terminal.service.fetch_market_klines",
@@ -2018,13 +2062,15 @@ def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs
         assert st_amt == 400 and res_amt["ok"] is False
 
     # 2) 手动美股实盘委托必须走 LiveBroker 并更新共享实盘账本，后续自动交易 sync() 绝不误触发 _block()
+    manual_history(svc)
     st_ok, res_ok = svc.submit_order(
+        session_check=lambda: True,
         market="tradfi",
         symbol="NVDA",
         side="BUY",
         order_type="LIMIT",
         size_mode="asset",
-        amount=1.0,
+        amount=0.5,
         limit_price=133.63,
         mode="live",
         live_confirmed=True,
@@ -2032,14 +2078,14 @@ def test_p1_10_terminal_service_live_order_uses_live_broker_and_validates_inputs
     )
     assert st_ok == 200 and res_ok["ok"] is True
     assert res_ok["result"]["order_id"] == "TERM-LIVE-1"
-    assert shared_cli.placed == [("NVDA", "BUY", 1.0, 133.63)]
+    assert shared_cli.placed == [("NVDA", "BUY", 0.5, 133.63)]
 
     persisted = json.loads(shared_ledger.read_text(encoding="utf-8"))
-    assert persisted["positions"]["NVDA"] == pytest.approx(1.0)
+    assert persisted["positions"]["NVDA"] == pytest.approx(0.5)
     assert persisted["blocked"] is False
 
     # 自动交易进程重新加载共享账本并 sync()：持仓完全一致，绝不 _block()！
     auto_broker_after = LiveBroker(shared_cli, ledger_path=shared_ledger, clock=lambda: now_t)
     auto_broker_after.sync()
     assert auto_broker_after.is_blocked() is False
-    assert auto_broker_after.positions()["NVDA"].quantity == pytest.approx(1.0)
+    assert auto_broker_after.positions()["NVDA"].quantity == pytest.approx(0.5)

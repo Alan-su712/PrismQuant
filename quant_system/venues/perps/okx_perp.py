@@ -37,6 +37,8 @@ from quant_system.venues.perps.base import (
     is_order_not_found_error,
     normalize_open_order_record,
     normalize_perp_client_order_id,
+    observed_funding_pct,
+    observed_perp_prices,
     parse_bool_flag,
     unconfigured_account_summary,
 )
@@ -290,10 +292,14 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
             inst_id = to_okx_swap_id(sym)
             mark = float((tickers.get(from_okx_swap_id(inst_id)) or {}).get("last_price") or 0.0)
             fr, next_ms = 0.0, 0
+            observed_pct = None
+            observed_interval = None
             iv_sec: int | None = None
             try:
                 frows = self._public_get("/api/v5/public/funding-rate", {"instId": inst_id})
                 if frows and isinstance(frows[0], dict):
+                    if len(frows) == 1 and frows[0].get("instId") == inst_id:
+                        observed_pct = observed_funding_pct(frows[0].get("fundingRate"))
                     fr = to_float(frows[0].get("fundingRate"), 0.0)
                     ft_ms = int(to_float(frows[0].get("fundingTime"), 0.0))
                     nft_ms = int(to_float(frows[0].get("nextFundingTime"), 0.0))
@@ -302,6 +308,10 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                         diff_sec = int(round((nft_ms - ft_ms) / 1000.0))
                         if diff_sec > 0:
                             iv_sec = diff_sec
+                            # 原始两端均须为毫秒时间戳；秒数误传不能再除以一千年化。
+                            if (10**12 <= ft_ms < nft_ms < 10**13
+                                    and (nft_ms - ft_ms) % 1000 == 0):
+                                observed_interval = diff_sec
             except Exception:  # noqa: BLE001
                 pass
             norm_sym = from_okx_swap_id(inst_id)
@@ -312,6 +322,9 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
                 "index_price": mark,
                 "basis_bps": 0.0,
                 "last_funding_rate": fr,
+                "observed_funding_pct": observed_pct,
+                **observed_perp_prices((tickers.get(norm_sym) or {}).get("mark_price"), None),
+                "observed_funding_interval_sec": observed_interval,
                 "last_funding_pct": round(fr * 100.0, 4),
                 "annualized_funding_pct": round(fr * ann_mult, 2),
                 "next_funding_ms": next_ms,
@@ -349,7 +362,10 @@ class OKXOmniAdapter(BaseOmniPerpAdapter):
         try:
             rows = self._public_get("/api/v5/public/open-interest", {"instType": "SWAP", "instId": inst_id})
             if rows and isinstance(rows[0], dict):
-                return {"symbol": sym, "open_interest": round(to_float(rows[0].get("oiCcy"), 0.0), 4), "open_interest_usd": round(to_float(rows[0].get("oiUsd"), 0.0), 2), "oi_change_pct": 0.0, "period": period}
+                usd = to_float(rows[0].get("oiUsd"), -1.0)
+                return {"symbol": sym, "open_interest": round(to_float(rows[0].get("oiCcy"), 0.0), 4),
+                        "observed_open_interest_usd": usd if usd >= 0 and rows[0].get("instId") == inst_id else None,
+                        "open_interest_usd": round(to_float(rows[0].get("oiUsd"), 0.0), 2), "oi_change_pct": 0.0, "period": period}
         except Exception:  # noqa: BLE001
             pass
         return self._empty_oi(sym, period)

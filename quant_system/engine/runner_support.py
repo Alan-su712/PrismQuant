@@ -25,6 +25,7 @@ from quant_system.config import (
 )
 from quant_system.data.bars import Bar
 from quant_system.engine.journal import Journal
+from quant_system.engine.paper_validation import paper_scope
 from quant_system.io_utils import FileLock, atomic_write_json
 from quant_system.llm.risk_filter import LLMRiskFilter
 from quant_system.options.live_vol_signal import LiveVolMonitor
@@ -126,13 +127,13 @@ def format_startup_banner(
     llm_provider: str,
     llm_model: str,
 ) -> str:
-    """生成 PrismQuant v0.41.0 引擎启动摘要，便于终端一目了然核对生效配置。"""
+    """生成 PrismQuant v0.42.0 引擎启动摘要，便于终端一目了然核对生效配置。"""
     mode_cn = "实盘" if mode == "live" else "模拟盘"
     track_cn = "7×24 加密现货" if market_track == "crypto_spot" else "美股常规证券"
     llm_desc = f"{llm_provider} / {llm_model}" if llm_enabled else "已关闭 (纯量化规则)"
     return "\n".join([
         "------------------------------------------------------------",
-        f"  PrismQuant v0.41.0 · {mode_cn}引擎已就绪",
+        f"  PrismQuant v0.42.0 · {mode_cn}引擎已就绪",
         f"  渠道轨道 : {venue.upper()} ({track_cn})",
         f"  运行策略 : {strategy_mode} · 扫描周期 {int(loop_seconds)}s",
         f"  AI 网关  : {llm_desc}",
@@ -572,6 +573,7 @@ def _start_crypto_spot_sidecar(
             risk_filter = LLMRiskFilter(llm_client, settings=cfg, enabled=bool(getattr(rt_cfg, "llm_enabled", False)))
             broker = PaperBroker(
                 c_root / "paper" / "ledger.json",
+                paper_scope=paper_scope(cry_venue, cfg.strategy_mode),
                 initial_capital=cfg.capital_usd,
                 max_gross_leverage=1.0,
                 margin_rate_annual=cfg.paper_margin_rate_annual,
@@ -649,6 +651,7 @@ def _start_tradfi_paper_sidecar(
             risk_filter = LLMRiskFilter(llm_client, settings=cfg, enabled=bool(getattr(rt_cfg, "llm_enabled", False)))
             broker = PaperBroker(
                 _rm("PAPER_LEDGER_PATH", PAPER_LEDGER_PATH),
+                paper_scope=paper_scope(tf_venue, cfg.strategy_mode),
                 initial_capital=cfg.capital_usd,
                 max_gross_leverage=(
                     cfg.paper_max_gross_leverage if cfg.paper_calm_bull_margin_enabled else 1.0

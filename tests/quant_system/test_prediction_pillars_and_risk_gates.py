@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from tests.quant_system.prediction_evidence import official_evidence
 from quant_system.prediction.auto_runner import PredictionAutoRunner
 from quant_system.prediction.clob_live_executor import (
     compute_paired_skill_significance,
@@ -117,6 +118,13 @@ def test_paired_bootstrap_significance_and_power_estimate(tmp_path: Path) -> Non
         {"model_brier": 0.14 if i % 2 == 0 else 0.16, "market_brier": 0.22 if i % 2 == 0 else 0.23, "pnl_usd": 4.0}
         for i in range(110)
     ]
+    assert not compute_paired_skill_significance(skilled)["significant_outperform"]
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    for i, row in enumerate(skilled):
+        row.update(official_evidence(i, start + timedelta(days=i), price=.54))
+        p = 0.62 if i % 2 == 0 else 0.60
+        row.update(calibrated_prob_side=p, mid_market_prob_side=0.53,
+                   model_brier=round((1 - p) ** 2, 4), market_brier=0.2209)
     sig_ok = compute_paired_skill_significance(skilled)
     assert sig_ok["significant_outperform"] is True
     assert float(sig_ok["ci95_high"]) < 0.0
@@ -352,11 +360,15 @@ def test_deribit_shadow_hedge_and_tail_carry_filters(tmp_path: Path) -> None:
 
 def test_slow_lp_toxic_markout_auto_blacklist(tmp_path: Path) -> None:
     """慢盘 LP 在 5m Markout 连续<= -1.5¢ 且样本>=3 后自动永久拉黑撤单，防止为内幕接盘。"""
+    from tests.quant_system.test_slow_lp_evidence import lp_books
+
     state_p = tmp_path / "slow_lp.json"
     t0 = datetime(2026, 6, 1, 10, 0, tzinfo=timezone.utc)
     end_iso = (t0 + timedelta(days=20)).isoformat(timespec="seconds")
     mk = [{
         "id": "m_lp_toxic",
+        "conditionId": "condition",
+        "outcomes": ["Yes", "No"],
         "question": "Will bill pass committee vote?",
         "endDate": end_iso,
         "outcomePrices": '["0.50", "0.50"]',
@@ -371,7 +383,7 @@ def test_slow_lp_toxic_markout_auto_blacklist(tmp_path: Path) -> None:
     # Step t0: 建立双边挂单，并动态读取真实 bid 挂单价（完整保留生产防毒流宽价差逻辑）
     res_prev = step_slow_lp_paper_engine(
         raw_markets_override=mk,
-        clob_books_override={"tok_lp_y": {"bids": [{"price": "0.52", "size": "200"}], "asks": [{"price": "0.54", "size": "200"}]}},
+        clob_books_override=lp_books("tok_lp_y", t0, .52, .54),
         state_path=state_p,
         persist=True,
         now=t0,
@@ -380,11 +392,11 @@ def test_slow_lp_toxic_markout_auto_blacklist(tmp_path: Path) -> None:
 
     cur_t = t0
     for _ in range(3):
-        # Step A (+1m): 真实卖一刚好击穿上一轮静态买一（prev_bid），触发严格因果被动成交
+        # 一分钟后，卖一严格低于上一轮挂单买价，触发模拟成交。
         cur_t += timedelta(minutes=1)
         step_slow_lp_paper_engine(
             raw_markets_override=mk,
-            clob_books_override={"tok_lp_y": {"bids": [{"price": f"{prev_bid - 0.01:.3f}", "size": "200"}], "asks": [{"price": f"{prev_bid:.3f}", "size": "200"}]}},
+            clob_books_override=lp_books("tok_lp_y", cur_t, round(prev_bid - .02, 3), round(prev_bid - .01, 3)),
             state_path=state_p,
             persist=True,
             now=cur_t,
@@ -394,7 +406,7 @@ def test_slow_lp_toxic_markout_auto_blacklist(tmp_path: Path) -> None:
         mid_next = max(0.20, prev_bid - 0.022)
         res_next = step_slow_lp_paper_engine(
             raw_markets_override=mk,
-            clob_books_override={"tok_lp_y": {"bids": [{"price": f"{mid_next - 0.008:.3f}", "size": "200"}], "asks": [{"price": f"{mid_next + 0.012:.3f}", "size": "200"}]}},
+            clob_books_override=lp_books("tok_lp_y", cur_t, round(mid_next - .008, 3), round(mid_next + .012, 3)),
             state_path=state_p,
             persist=True,
             now=cur_t,
@@ -405,7 +417,7 @@ def test_slow_lp_toxic_markout_auto_blacklist(tmp_path: Path) -> None:
 
     res_final = step_slow_lp_paper_engine(
         raw_markets_override=mk,
-        clob_books_override={"tok_lp_y": {"bids": [{"price": f"{prev_bid - 0.01:.3f}", "size": "200"}], "asks": [{"price": f"{prev_bid + 0.01:.3f}", "size": "200"}]}},
+        clob_books_override=lp_books("tok_lp_y", cur_t + timedelta(minutes=1), round(prev_bid - .01, 3), round(prev_bid + .01, 3)),
         state_path=state_p,
         persist=True,
         now=cur_t + timedelta(minutes=1),
@@ -430,6 +442,7 @@ def test_5m_shadow_control_and_llm_clause_auditor(tmp_path: Path, monkeypatch: p
             "rows": [
                 {
                     "market_id": "btc_5m_shadow_test",
+                    "event_id": "parent", "condition_id": "cond", "venue": "polymarket",
                     "question": "BTC up in 5m?",
                     "question_zh": "BTC 5分钟上涨？",
                     "is_crypto_short": True,
@@ -478,7 +491,10 @@ def test_5m_shadow_control_and_llm_clause_auditor(tmp_path: Path, monkeypatch: p
 
     class _MockGammaClient:
         def fetch_market_resolution(self, market_id: str, timeout: float = 5.0) -> dict[str, Any]:
-            return {"resolved": True, "outcome_yes_won": True}
+            from quant_system.prediction.polymarket_client import _GammaReceipt
+            return _GammaReceipt(dict(market_id=market_id, closed=True, resolved=True, outcome_yes_won=True,
+                                      received_utc=end_dt, payout_yes=1.0, event_id="parent",
+                                      condition_id="cond", outcome_yes="Up", outcome_no="Down"))
 
     ledger_obj = PredictionPaperLedger(ledger_path=lpath, initial_capital=1000.0)
     auto_settle_expired_crypto_bets(

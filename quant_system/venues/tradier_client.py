@@ -10,6 +10,7 @@ from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
+    confirmed_fill,
     TransportFn,
     VenueCapabilities,
     decode_transport_result,
@@ -278,27 +279,34 @@ class TradierClient:
             positions[sym] = Position(symbol=sym, quantity=qty, avg_price=avg_cost, market_value=qty * avg_cost)
         return aid, cash, positions
 
-    def open_orders(self, account_id: str | None = None, *, now: datetime | None = None) -> list[OpenOrder]:
+    def open_orders(self, account_id: str | None = None, *, now: datetime | None = None, include_terminal: bool = False) -> list[OpenOrder]:
         aid = self._resolve_account_id(account_id)
-        now_dt = ensure_utc(now) if now is not None else datetime.now(timezone.utc)
         res = self._request("GET", f"/v1/accounts/{urllib.parse.quote(aid, safe='')}/orders")
-        ord_root = res.get("orders") if isinstance(res, dict) else {}
-        rows = _as_list(ord_root.get("order") if isinstance(ord_root, dict) else None)
+        if not isinstance(res, dict) or "orders" not in res:
+            raise BrokerError("blocked", "缺少券商订单列表")
+        ord_root = res["orders"]
+        if ord_root in (None, "null"):
+            return []
+        if not isinstance(ord_root, dict) or not isinstance(ord_root.get("order"), (dict, list)):
+            raise BrokerError("blocked", "无法核实券商订单列表")
+        rows = _as_list(ord_root["order"])
+        if isinstance(ord_root["order"], list) and len(rows) != len(ord_root["order"]):
+            raise BrokerError("blocked", "无法核实券商订单行")
         out: list[OpenOrder] = []
         for row in rows:
             status = _normalize_tradier_status(row.get("status"))
-            if status not in {"OPEN", "PARTIALLY_FILLED"}:
+            if not include_terminal and status not in {"OPEN", "PARTIALLY_FILLED"}:
                 continue
             out.append(
                 OpenOrder(
                     order_id=str(row.get("id") or ""),
                     symbol=str(row.get("symbol") or "").strip().upper(),
-                    side=str(row.get("side") or "buy").strip().upper(),
+                    side=str(row.get("side") or "").strip().upper(),
                     quantity=to_float(row.get("quantity"), 0.0),
-                    filled_quantity=to_float(row.get("exec_quantity"), 0.0),
+                    filled_quantity=to_float(row.get("exec_quantity"), -1.0),
                     limit_price=to_float(row.get("price"), 0.0),
                     status=status,
-                    created_at=ms_to_utc(row.get("create_date"), fallback=now_dt),
+                    created_at=ms_to_utc(row.get("create_date"), fallback=datetime.min.replace(tzinfo=timezone.utc)),
                 )
             )
         return out
@@ -309,20 +317,19 @@ class TradierClient:
         session_phase = str(kwargs.pop("session_phase", "") or "").strip().lower()
         client_order_id = kwargs.pop("client_order_id", None)
         acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
-        aid = self._resolve_account_id(acct)
         clean_sym = str(sym or "").strip().upper()
         clean_side = str(side or "").strip().lower()
         if clean_side not in {"buy", "sell"}:
             raise BrokerError("rejected", f"Tradier 不支持的下单方向: {side}")
-        int_qty = int(round(qty))
-        if int_qty <= 0 or limit_price <= 0:
+        if not qty.is_integer() or qty <= 0 or limit_price <= 0:
             raise BrokerError("rejected", "Tradier 股票下单仅支持正整数股数且限价必须大于 0")
+        aid = self._resolve_account_id(acct)
         duration = "pre" if session_phase == "pre_market" else ("post" if session_phase in {"after_hours", "overnight"} else "day")
         form_data: dict[str, Any] = {
             "class": "equity",
             "symbol": clean_sym,
             "side": clean_side,
-            "quantity": int_qty,
+            "quantity": int(qty),
             "type": "limit",
             "duration": duration,
             "price": f"{limit_price:.2f}",
@@ -339,7 +346,7 @@ class TradierClient:
         ord_obj = res.get("order") if isinstance(res, dict) else {}
         oid = str(ord_obj.get("id") or "") if isinstance(ord_obj, dict) else ""
         if not oid:
-            raise BrokerError("rejected", f"Tradier 下单未返回订单编号: {res}")
+            raise BrokerError("other", "Tradier 下单未返回订单编号，须查单确认")
         return oid
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
@@ -364,7 +371,7 @@ class TradierClient:
         ord_obj = res.get("order") if isinstance(res, dict) else {}
         if not isinstance(ord_obj, dict):
             return "UNKNOWN", 0.0
-        return _normalize_tradier_status(ord_obj.get("status")), to_float(ord_obj.get("exec_quantity"), 0.0)
+        return _normalize_tradier_status(ord_obj.get("status")), confirmed_fill(ord_obj.get("exec_quantity"))
 
     def test_connection(self) -> dict[str, Any]:
         is_sandbox = "sandbox" in self.base_url.lower()

@@ -76,8 +76,9 @@ class EventTriggerQueue:
                 self._exploration_suspended = True
             return True, "accepted"
 
-    def pop_next(self) -> TriggerEvent | None:
+    def pop_next(self, *, now_utc: datetime | None = None) -> TriggerEvent | None:
         """弹出优先级最高的合法可执行事件；当 P0 挂起探索时跳过低优探索任务并保留在队列。"""
+        cutoff = _to_utc(now_utc or datetime.now(timezone.utc))
         with self._lock:
             if not self._heap:
                 return None
@@ -86,7 +87,9 @@ class EventTriggerQueue:
             while self._heap:
                 entry = heapq.heappop(self._heap)
                 ev = entry[3]
-                if self._exploration_suspended and ev.event_type in _EXPLORATION_TYPES:
+                if ev.timestamp_utc > cutoff or (
+                    self._exploration_suspended and ev.event_type in _EXPLORATION_TYPES
+                ):
                     deferred.append(entry)
                     continue
                 chosen = ev

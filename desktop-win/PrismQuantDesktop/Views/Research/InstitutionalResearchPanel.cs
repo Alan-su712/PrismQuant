@@ -1,797 +1,604 @@
+using System.Globalization;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using PrismQuantDesktop.Controls;
+using PrismQuantDesktop.Dialogs;
 using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Views.Research;
 
-/// <summary>
-/// 机构级科研治理与执行归因总控面板（100% 精确对齐后端 4 大机构接口真实 JSON Schema）：
-/// 1. Multi-Pod 组合蓝图 (/api/research/multi-pod/blueprint) — 展示全部通过与被证伪淘汰 Pod、DSR/PBO 审计数与相关性/淘汰拆解
-/// 2. 假说注册表与晋级流水线 (/api/research/hypotheses, /run, /promote) — 全部 14 条机构假说、血统、数据就绪度与 OPRA 进度
-/// 3. Execution Alpha / TCA 归因台 (/api/research/route-b/execution-alpha) — 4 大执行算法全成本拆解 + 分标的基准矩阵
-/// 4. 双轨漂移审计 & SEC/FRED/OPRA 另类数据监控 (/api/research/paper-drift/dual, /api/research/altdata/status)
-/// </summary>
-public sealed class InstitutionalResearchPanel : UserControl
+public sealed class InstitutionalResearchPanel : UserControl, IDisposable
 {
-    private const string CacheKeyMultiPod = "inst_multipod_blueprint_v2";
-    private const string CacheKeyHyps = "inst_hypotheses_v2";
-    private const string CacheKeyTca = "inst_tca_v2";
-    private const string CacheKeyDrift = "inst_drift_v2";
-    private const string CacheKeyAlt = "inst_altdata_v2";
-
     private readonly WorkstationHost _host;
+    private readonly long _session = DesktopCacheService.SessionVersion;
+    private readonly WorkspaceTabs _tabs;
+    private readonly Dictionary<string, Control> _panes;
     private string _subTab = "multipod";
-    private readonly Dictionary<string, Button> _subBtns = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, Control> _subPanes = new(StringComparer.OrdinalIgnoreCase);
+    private int _revision;
+    private bool _disposed, _busy;
+    private bool Current => !_disposed && _session == DesktopCacheService.SessionVersion && !_host.PrivacyMasked;
 
-    // ─── Multi-Pod ───────────────────────────────────────────────────
-    private readonly TextBlock _mpDrVal = MakeKpi();
-    private readonly TextBlock _mpSharpeVal = MakeKpi();
-    private readonly TextBlock _mpPodsVal = MakeKpi();
-    private readonly TextBlock _mpLockVal = MakeKpi();
-    private readonly TextBlock _mpSummaryTxt = new() { Text = "正在加载 Multi-Pod 正交组合蓝图与证伪审计结果…", FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap };
-    private readonly ProgressBar _mpLoadingBar = new() { IsIndeterminate = true, Height = 3, MinHeight = 3, IsVisible = false, Margin = new Thickness(0, 6, 0, 0) };
-    private readonly StackPanel _podCardsSp = new() { Spacing = 8, Margin = new Thickness(10, 10) };
-    private readonly SkiaMatrixHeatmap _podCorrHeatmap = new() { CorrelationMode = true, EmptyText = "当前存活 Pod < 2 无法构建相关性矩阵" };
-    private readonly StackPanel _podFailListSp = new() { Spacing = 10, Margin = new Thickness(12, 10) };
-    private readonly Border _pCorrPane;
-    private readonly Border _pFailPane;
+    private readonly TextBlock _mpDrVal = Value(), _mpSharpeVal = Value(), _mpPodsVal = Value(), _mpLockVal = Value();
+    private readonly TextBlock _mpSummaryTxt = Note();
+    private readonly SkiaMarketGrid _pods = Table("没有入选的策略");
+    private readonly SkiaMarketGrid _exclusions = Table("暂无排除或跳过记录");
+    private readonly SkiaMatrixHeatmap _podCorrHeatmap = new() { CorrelationMode = true, NumberedAxes = true, EmptyText = "暂无可核对的策略相关矩阵" };
 
-    // ─── Hypothesis Registry ─────────────────────────────────────────
-    private readonly TextBlock _hypTotalVal = MakeKpi();
-    private readonly TextBlock _hypReadyVal = MakeKpi();
-    private readonly TextBlock _hypOpraVal = MakeKpi();
-    private readonly TextBlock _hypGuardVal = MakeKpi();
-    private readonly SkiaMarketGrid _gridHyps = new() { HeaderHeight = 26, RowHeight = 28, EmptyText = "正在加载 14 条机构量化假说…" };
-    private HypRow? _selectedHyp;
+    private readonly TextBlock _hypTotalVal = Value(), _hypReadyVal = Value(), _hypOpraVal = Value(), _hypGuardVal = Value();
+    private readonly TextBlock _hypDetail = Note();
+    private readonly SkiaMarketGrid _gridHyps = Table("暂无假设登记记录");
+    private readonly Button _evaluate = new() { Content = "检验所选假设", Classes = { "primary" } };
+    private readonly Button _propose = new() { Content = "创建模拟提案", Classes = { "ghost" } };
+    private string _passedId = "";
+    private JsonElement Selected => _gridHyps.SelectedItem is JsonElement row ? row : default;
 
-    // ─── Execution Alpha / TCA ───────────────────────────────────────
-    private readonly TextBox _txtTcaNotional;
-    private readonly TextBlock _tcaBestVal = MakeKpi();
-    private readonly TextBlock _tcaIsVal = MakeKpi();
-    private readonly TextBlock _tcaMakerVal = MakeKpi();
-    private readonly TextBlock _tcaTwapSaveVal = MakeKpi();
-    private readonly TextBlock _tcaSummaryTxt = new() { Text = "加载 Route B Execution Alpha 执行归因报告…", FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap };
-    private readonly SkiaMarketGrid _gridTcaAlgos = new() { HeaderHeight = 26, RowHeight = 28, EmptyText = "正在加载 4 大执行算法成本拆解…" };
-    private readonly SkiaMarketGrid _gridTcaSyms = new() { HeaderHeight = 26, RowHeight = 26, EmptyText = "正在加载分标的执行 Alpha 基准…" };
+    private readonly TextBlock _tcaBestVal = Value(), _tcaIsVal = Value(), _tcaMakerVal = Value(), _tcaTwapSaveVal = Value();
+    private readonly TextBlock _tcaSummaryTxt = Note();
+    private readonly SkiaMarketGrid _gridTcaAlgos = Table("暂无可核实的执行算法");
+    private readonly SkiaMarketGrid _gridTcaSyms = Table("暂无标的成本结果");
+    private readonly TextBox _txtTcaNotional = UiFactory.MakeInput("美元", 104, mono: true);
+    private readonly ComboBox _market = UiFactory.MakeCombo([("美股", "tradfi"), ("加密", "crypto")], 88, 0);
+    private readonly TextBox _symbol = UiFactory.MakeSearch("标的代码", 136);
+    private readonly ComboBox _interval = UiFactory.MakeCombo([("15 分钟", "15m"), ("1 小时", "1h"), ("4 小时", "4h"), ("日线", "1d")], 96, 0);
+    private readonly Button _simulate = new() { Content = "模拟单一标的", Classes = { "primary" } };
+    private readonly Button _rebuild = new() { Content = "重算全库", Classes = { "ghost" } };
 
-    // ─── Dual Paper Drift & AltData ──────────────────────────────────
-    private readonly TextBlock _driftStatusVal = MakeKpi();
-    private readonly TextBlock _altYieldVal = MakeKpi();
-    private readonly TextBlock _altHyVal = MakeKpi();
-    private readonly TextBlock _altSecVal = MakeKpi();
-    private readonly SkiaMarketGrid _gridDrift = new() { HeaderHeight = 26, RowHeight = 27, EmptyText = "正在加载双域模拟盘漂移审计…" };
-    private readonly SkiaMarketGrid _gridAlt = new() { HeaderHeight = 26, RowHeight = 27, EmptyText = "正在加载 FRED / SEC / OPRA / 影子永续另类数据仓…" };
+    private readonly TextBlock _driftStatusVal = Value(), _altYieldVal = Value(), _altHyVal = Value(), _altSecVal = Value();
+    private readonly SkiaMarketGrid _gridDrift = Table("暂无同一渠道的模拟记录");
+    private readonly SkiaMarketGrid _gridAlt = Table("未收到数据覆盖记录");
+    private readonly TextBlock _driftLabel = Note();
 
-    private sealed record PodRow(string Id, string Family, string Track, string Verdict, string MetricOrWt, string Reason, int Dir);
-    private sealed record HypRow(string Id, string Title, string Lineage, string Track, string Mode, string Status, string Readiness, bool IsReady);
-    private sealed record TcaAlgoRow(string Algo, string FeeBps, string ImpactBps, string AdverseBps, string TotalIsBps, string FillMaker, string SavedVsTaker, double RawSave);
-    private sealed record TcaSymRow(string Sym, string Market, string BestAlgo, string SaveTaker, string SaveTwap, string AnnAlpha, string BarsEp, double RawSave);
-    private sealed record KvRow(string Domain, string Metric, string Value, string Status, int Dir);
-
-    private static TextBlock MakeKpi(string init = "--") => new() { Text = init, FontSize = 16.5, FontWeight = FontWeight.Bold, Classes = { "mono" } };
+    private static TextBlock Value() => new() { Text = "--", FontSize = UiScale.Heading, FontWeight = FontWeight.SemiBold, Classes = { "mono" } };
+    private static TextBlock Note() => new() { FontSize = UiScale.Caption, TextWrapping = TextWrapping.Wrap, Classes = { "muted" },
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 6) };
+    private static SkiaMarketGrid Table(string message) => new() { FitRowHeight = 28, HeaderHeight = 26, EmptyText = message };
+    private static Border Kpi(string name, TextBlock text) => UiFactory.KpiGlassCard(name, text);
+    private static Grid Rows(string sizes, params Control[] children)
+    {
+        var grid = new Grid { RowDefinitions = new RowDefinitions(sizes), RowSpacing = UiScale.Fine };
+        foreach (var child in children) { Grid.SetRow(child, grid.Children.Count); grid.Children.Add(child); }
+        return grid;
+    }
 
     public InstitutionalResearchPanel(WorkstationHost host)
     {
         _host = host;
-
-        var topTabs = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (k, lbl) in new[]
+        _tabs = new WorkspaceTabs([("multipod", "组合筛选"), ("hypotheses", "研究假设"), ("tca", "执行成本"),
+            ("drift_alt", "模拟偏差与数据覆盖")], _subTab, SwitchSubTab);
+        var refresh = new Button { Content = "刷新", Classes = { "ghost" }, Margin = new Thickness(0, 0, 10, 0) };
+        refresh.Click += async (_, _) => await RefreshAsync(true);
+        var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        Grid.SetColumn(refresh, 1);
+        top.Children.Add(_tabs);
+        top.Children.Add(refresh);
+        _panes = new()
         {
-            ("multipod", "Multi-Pod 组合蓝图"),
-            ("hypotheses", "假说注册表与晋级"),
-            ("tca", "Execution Alpha / TCA"),
-            ("drift_alt", "双轨漂移 & SEC 另类数据"),
-        })
+            ["multipod"] = BuildMultiPodPane(), ["hypotheses"] = BuildHypothesesPane(),
+            ["tca"] = BuildTcaPane(), ["drift_alt"] = BuildDriftPane(),
+        };
+        var body = new Grid();
+        foreach (var (name, pane) in _panes)
         {
-            string cap = k;
-            var b = new Button { Content = lbl, Classes = { k == _subTab ? "seg-active" : "seg" }, Padding = new Thickness(11, 4), FontSize = 11.5 };
-            b.Click += (_, _) => SwitchSubTab(cap);
-            _subBtns[k] = b;
-            topTabs.Children.Add(b);
+            pane.IsVisible = _subTab == name;
+            body.Children.Add(pane);
         }
-
-        var btnRefresh = new Button { Content = "刷新当前面板", Classes = { "primary" }, Padding = new Thickness(11, 4), FontSize = 11.5 };
-        btnRefresh.Click += async (_, _) => await RefreshAsync(force: true);
-
-        var hdrGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(10, 8, 10, 6) };
-        Grid.SetColumn(topTabs, 0); Grid.SetColumn(btnRefresh, 1);
-        hdrGrid.Children.Add(topTabs); hdrGrid.Children.Add(btnRefresh);
-
-        _txtTcaNotional = UiFactory.MakeInput("10000", 96, mono: true);
-        _txtTcaNotional.Text = "10000";
-
-        _pCorrPane = UiFactory.BentoPane("存活策略正交相关性热图", null, _podCorrHeatmap);
-        _pFailPane = UiFactory.BentoPane("证伪门禁命中统计 & 实盘准入硬标准", null, new ScrollViewer { Content = _podFailListSp });
-
-        _subPanes["multipod"] = BuildMultiPodPane();
-        _subPanes["hypotheses"] = BuildHypothesesPane();
-        _subPanes["tca"] = BuildTcaPane();
-        _subPanes["drift_alt"] = BuildDriftAltPane();
-
-        var bodyHost = new Grid { Margin = new Thickness(10, 0, 10, 10) };
-        foreach (var (k, p) in _subPanes)
-        {
-            p.IsVisible = k == _subTab;
-            bodyHost.Children.Add(p);
-        }
-
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-        Grid.SetRow(hdrGrid, 0); Grid.SetRow(bodyHost, 1);
-        root.Children.Add(hdrGrid); root.Children.Add(bodyHost);
-        Content = root;
-    }
-
-    public void ApplyTheme(bool isLight)
-    {
-        _podCorrHeatmap.IsLightTheme = isLight;
-    }
-
-    private void SwitchSubTab(string key)
-    {
-        _subTab = key;
-        foreach (var (k, b) in _subBtns) UiFactory.SetExclusiveClass(b, "seg-active", "seg", k == key);
-        foreach (var (k, p) in _subPanes) p.IsVisible = k == key;
-        _ = RefreshAsync(force: false);
+        Content = Rows("Auto,*", top, body);
+        _host.AccountChanged += AccountChanged;
+        MaskChanged(host.PrivacyMasked);
     }
 
     private Control BuildMultiPodPane()
     {
-        var kpis = FourRow(
-            KpiCard("存活 / 审计总 Pod", _mpPodsVal),
-            KpiCard("多重检验审计数 (N)", _mpSharpeVal),
-            KpiCard("相关性红线 / DR", _mpDrVal),
-            KpiCard("实盘准入治理", _mpLockVal));
-
-        var rightHost = new Grid();
-        _pCorrPane.IsVisible = false;
-        rightHost.Children.Add(_pCorrPane);
-        rightHost.Children.Add(_pFailPane);
-
-        var split = new Grid { ColumnDefinitions = { UiFactory.ColStar(1.65, 460), UiFactory.ColFixed(8), UiFactory.ColStar(0.95, 270) } };
-        var pLeft = UiFactory.BentoPane("Multi-Pod 全量机构策略审计卡片（完整显示证伪依据 · 零截断）", null, new ScrollViewer { Content = _podCardsSp });
-        var sp = UiFactory.BentoSplitCol();
-        Grid.SetColumn(pLeft, 0); Grid.SetColumn(sp, 1); Grid.SetColumn(rightHost, 2);
-        split.Children.Add(pLeft); split.Children.Add(sp); split.Children.Add(rightHost);
-
-        var sumStack = new StackPanel();
-        sumStack.Children.Add(_mpSummaryTxt);
-        sumStack.Children.Add(_mpLoadingBar);
-        var summaryBox = new Border { Classes = { "bento-pane" }, Padding = new Thickness(12, 7), Child = sumStack };
-        var g = new Grid { RowDefinitions = new RowDefinitions("Auto,8,Auto,8,*") };
-        Grid.SetRow(kpis, 0); Grid.SetRow(summaryBox, 2); Grid.SetRow(split, 4);
-        g.Children.Add(kpis); g.Children.Add(summaryBox); g.Children.Add(split);
-        return g;
+        var kpi = UiFactory.KpiStrip(Kpi("入选策略", _mpPodsVal), Kpi("审计试验数", _mpSharpeVal),
+            Kpi("相关上限 / 分散比", _mpDrVal), Kpi("模拟观察要求", _mpLockVal));
+        _pods.SetColumns(new("策略编号", 0, 1.5f), new("权重", 78, kind: GridColKind.Numeric),
+            new("样本外夏普", 100, kind: GridColKind.Numeric), new("回撤", 78, kind: GridColKind.Numeric),
+            new("DSR", 76, kind: GridColKind.Numeric), new("PBO", 76, kind: GridColKind.Numeric), new("双倍成本", 86));
+        _exclusions.SetColumns(new("策略编号", 0, 1), new("状态", 95), new("原因", 0, 1.65f));
+        var pair = new Grid { ColumnDefinitions = new ColumnDefinitions("65*,4,35*") };
+        pair.Children.Add(Rows("*,*", UiFactory.BentoPane("入选策略与模拟权重", _pods), UiFactory.BentoPane("排除与跳过", _exclusions)));
+        var heat = UiFactory.BentoPane("入选策略相关性", _podCorrHeatmap);
+        Grid.SetColumn(heat, 2);
+        pair.Children.Add(heat);
+        return Rows("Auto,Auto,*", kpi, _mpSummaryTxt, pair);
     }
 
     private Control BuildHypothesesPane()
     {
-        var kpis = FourRow(
-            KpiCard("已注册机构假说", _hypTotalVal),
-            KpiCard("数据就绪可审计", _hypReadyVal),
-            KpiCard("OPRA 期权仓进度", _hypOpraVal),
-            KpiCard("多重检验防线", _hypGuardVal));
-
-        var actRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        var bRunHyp = new Button { Content = "运行选中假说检验", Classes = { "primary" }, Padding = new Thickness(10, 4), FontSize = 11.5 };
-        bRunHyp.Click += async (_, _) => await RunSelectedHypothesisAsync(promote: false);
-        var bPromoteHyp = new Button { Content = "晋级至影子/实盘候选", Classes = { "success" }, Padding = new Thickness(10, 4), FontSize = 11.5 };
-        bPromoteHyp.Click += async (_, _) => await RunSelectedHypothesisAsync(promote: true);
-        actRow.Children.Add(bRunHyp); actRow.Children.Add(bPromoteHyp);
-
-        _gridHyps.SetColumns(
-            new("假说 ID", 172, kind: GridColKind.Symbol),
-            new("假说名称", 0, 1.8f),
-            new("机构血统", 124),
-            new("赛道", 64, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("评估模式", 96),
-            new("状态", 112, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("数据就绪度", 104, kind: GridColKind.Numeric));
-        _gridHyps.SelectionChanged += o => _selectedHyp = o as HypRow;
-
-        var pane = UiFactory.BentoPane("机构假说注册表 (configs/hypothesis_registry.yaml · DSR / PBO 抗过拟合流水线)", actRow, _gridHyps);
-        var g = new Grid { RowDefinitions = new RowDefinitions("Auto,8,*") };
-        Grid.SetRow(kpis, 0); Grid.SetRow(pane, 2);
-        g.Children.Add(kpis); g.Children.Add(pane);
-        return g;
+        var kpi = UiFactory.KpiStrip(Kpi("登记假设", _hypTotalVal), Kpi("数据已就绪", _hypReadyVal),
+            Kpi("期权样本天数 / 目标", _hypOpraVal), Kpi("所选检验结论", _hypGuardVal));
+        _evaluate.Click += async (_, _) => await RunSelectedHypothesisAsync(false);
+        _propose.Click += async (_, _) => await RunSelectedHypothesisAsync(true);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit, Children = { _evaluate, _propose } };
+        _gridHyps.SetColumns(new("研究假设", 0, 2), new("编号", 0, 1.35f), new("市场", 82), new("周期", 72),
+            new("方法", 122), new("数据进度", 112), new("合格标的", 88, kind: GridColKind.Numeric));
+        _gridHyps.SelectionChanged += _ => SelectHypothesis();
+        return Rows("Auto,*,Auto", kpi, UiFactory.BentoPane("假设登记表", actions, _gridHyps), _hypDetail);
     }
 
     private Control BuildTcaPane()
     {
-        var kpis = FourRow(
-            KpiCard("当前最优执行算法", _tcaBestVal),
-            KpiCard("最低综合冲击 (IS)", _tcaIsVal),
-            KpiCard("Adaptive Maker 占比", _tcaMakerVal),
-            KpiCard("Adaptive vs TWAP 节省", _tcaTwapSaveVal));
-
-        var ctrlSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        ctrlSp.Children.Add(new TextBlock { Text = "名义额 ($)", FontSize = 11, Classes = { "caption" }, VerticalAlignment = VerticalAlignment.Center });
-        ctrlSp.Children.Add(_txtTcaNotional);
-        var bSim = new Button { Content = "仿真 TCA 成本", Classes = { "primary" }, Padding = new Thickness(10, 3.5), FontSize = 11 };
-        bSim.Click += async (_, _) => await SimulateTcaAsync();
-        var bRef = new Button { Content = "重算并刷新缓存", Classes = { "ghost" }, Padding = new Thickness(10, 3.5), FontSize = 11 };
-        bRef.Click += async (_, _) => await RefreshTcaBackendAsync();
-        ctrlSp.Children.Add(bSim); ctrlSp.Children.Add(bRef);
-
-        _gridTcaAlgos.SetColumns(
-            new("执行算法", 174, kind: GridColKind.Symbol),
-            new("显性费 (bps)", 88, kind: GridColKind.Numeric),
-            new("点差冲击 (bps)", 96, kind: GridColKind.Numeric),
-            new("逆向选择 (bps)", 96, kind: GridColKind.Numeric),
-            new("总 IS (bps)", 88, kind: GridColKind.Numeric),
-            new("成交 / Maker%", 108, kind: GridColKind.Numeric),
-            new("对比 Taker 节省", 0, 1, kind: GridColKind.Pnl));
-
-        _gridTcaSyms.SetColumns(
-            new("标的", 96, kind: GridColKind.Symbol),
-            new("市场", 68, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("最优算法", 148, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("vs Taker (bps)", 96, kind: GridColKind.Pnl),
-            new("vs TWAP (bps)", 96, kind: GridColKind.Pnl),
-            new("年化 Alpha", 82, kind: GridColKind.Pnl),
-            new("样本规模", 0, 1, kind: GridColKind.Numeric));
-
-        var pAlgos = UiFactory.BentoPane("4 大机构执行算法全成本拆解 (Implementation Shortfall)", ctrlSp, _gridTcaAlgos);
-        var pSyms = UiFactory.BentoPane("跨市场分标的 TCA 执行 Alpha 基准（美股 + 加密）", null, _gridTcaSyms);
-        var splitV = new Grid { RowDefinitions = { UiFactory.RowStar(0.85, 165), UiFactory.RowFixed(8), UiFactory.RowStar(1.15, 200) } };
-        var spV = UiFactory.BentoSplitRow();
-        Grid.SetRow(pAlgos, 0); Grid.SetRow(spV, 1); Grid.SetRow(pSyms, 2);
-        splitV.Children.Add(pAlgos); splitV.Children.Add(spV); splitV.Children.Add(pSyms);
-
-        var sumBox = new Border { Classes = { "bento-pane" }, Padding = new Thickness(12, 7), Child = _tcaSummaryTxt };
-        var g = new Grid { RowDefinitions = new RowDefinitions("Auto,8,Auto,8,*") };
-        Grid.SetRow(kpis, 0); Grid.SetRow(sumBox, 2); Grid.SetRow(splitV, 4);
-        g.Children.Add(kpis); g.Children.Add(sumBox); g.Children.Add(splitV);
-        return g;
+        var kpi = UiFactory.KpiStrip(Kpi("样本内成本最低", _tcaBestVal), Kpi("最低成本 · 基点", _tcaIsVal),
+            Kpi("自适应挂单成交占比", _tcaMakerVal), Kpi("相对等时拆单节省 · 基点", _tcaTwapSaveVal));
+        _txtTcaNotional.Text = "10000";
+        _symbol.Text = "SPY";
+        _market.SelectionChanged += (_, _) => { _symbol.Text = _market.SelectedIndex == 0 ? "SPY" : "BTCUSDT"; InvalidateCost(); };
+        _interval.SelectionChanged += (_, _) => InvalidateCost();
+        _symbol.TextChanging += (_, _) => InvalidateCost();
+        _txtTcaNotional.TextChanging += (_, _) => InvalidateCost();
+        _simulate.Click += async (_, _) => await SimulateTcaAsync();
+        _rebuild.Click += async (_, _) => await RefreshTcaBackendAsync();
+        var tools = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = UiScale.Gap, Margin = new Thickness(10, 4),
+            Children = { _market, _symbol, _interval, new TextBlock { Text = "名义金额 · 美元", FontSize = UiScale.Caption,
+                VerticalAlignment = VerticalAlignment.Center }, _txtTcaNotional, _simulate, _rebuild },
+        };
+        _gridTcaAlgos.SetColumns(new("算法", 0, 1.4f), new("手续费", 82, kind: GridColKind.Numeric),
+            new("价差与冲击", 105, kind: GridColKind.Numeric), new("逆向选择", 96, kind: GridColKind.Numeric),
+            new("机会成本", 96, kind: GridColKind.Numeric), new("总成本", 86, kind: GridColKind.Numeric),
+            new("成交率", 86, kind: GridColKind.Numeric), new("挂单占比", 95, kind: GridColKind.Numeric),
+            new("相对吃单节省", 115, kind: GridColKind.Pnl));
+        _gridTcaSyms.SetColumns(new("标的", 0, 1), new("市场", 72), new("周期", 70), new("成本最低", 140), new("相对吃单节省", 135, kind: GridColKind.Pnl),
+            new("相对等时节省", 130, kind: GridColKind.Pnl), new("年化改善估算", 130, kind: GridColKind.Pnl), new("行情数 / 模拟次数", 155, kind: GridColKind.Numeric));
+        return Rows("Auto,Auto,Auto,*,*", tools, kpi, _tcaSummaryTxt,
+            UiFactory.BentoPane("执行成本分解 · 基点", _gridTcaAlgos), UiFactory.BentoPane("自适应执行比较 · 基点", _gridTcaSyms));
     }
 
-    private Control BuildDriftAltPane()
+    private Control BuildDriftPane()
     {
-        var kpis = FourRow(
-            KpiCard("双域漂移审计状态", _driftStatusVal),
-            KpiCard("美债 2s10s / VIX", _altYieldVal),
-            KpiCard("高收益债 HY OAS", _altHyVal),
-            KpiCard("SEC 8-K / Form 4", _altSecVal));
-
-        _gridDrift.SetColumns(
-            new("审计域", 104, kind: GridColKind.Symbol),
-            new("审计指标", 142),
-            new("实测值", 122, kind: GridColKind.Numeric),
-            new("状态判定", 0, 1, kind: GridColKind.Badge, align: GridColAlign.Center));
-
-        _gridAlt.SetColumns(
-            new("另类数据源", 104, kind: GridColKind.Symbol),
-            new("指标 / 覆盖度", 142),
-            new("最新值", 122, kind: GridColKind.Numeric),
-            new("PIT 状态", 0, 1, kind: GridColKind.Badge, align: GridColAlign.Center));
-
-        var split = new Grid { ColumnDefinitions = { UiFactory.ColStar(1.0, 300), UiFactory.ColFixed(8), UiFactory.ColStar(1.0, 300) } };
-        var pL = UiFactory.BentoPane("回测 vs 模拟/实盘双域漂移审计 (Dual Paper Drift)", null, _gridDrift);
-        var pR = UiFactory.BentoPane("另类数据仓 (FRED 宏观 · SEC 8-K · OPRA 期权 · 影子永续 L2)", null, _gridAlt);
-        var sp = UiFactory.BentoSplitCol();
-        Grid.SetColumn(pL, 0); Grid.SetColumn(sp, 1); Grid.SetColumn(pR, 2);
-        split.Children.Add(pL); split.Children.Add(sp); split.Children.Add(pR);
-
-        var g = new Grid { RowDefinitions = new RowDefinitions("Auto,8,*") };
-        Grid.SetRow(kpis, 0); Grid.SetRow(split, 2);
-        g.Children.Add(kpis); g.Children.Add(split);
-        return g;
+        var kpi = UiFactory.KpiStrip(Kpi("模拟偏差", _driftStatusVal), Kpi("美债期限利差 · 基点 / 波动率指数", _altYieldVal),
+            Kpi("高收益债利差", _altHyVal), Kpi("监管公告 / 结构化事件", _altSecVal));
+        _gridDrift.SetColumns(new("市场", 110), new("项目", 0, 1), new("数值", 0, 1, GridColKind.Numeric), new("状态", 128));
+        _gridAlt.SetColumns(new("来源", 138), new("覆盖内容", 0, 1), new("样本", 0, 1, GridColKind.Numeric));
+        return Rows("Auto,1.35*,*", kpi, UiFactory.BentoPane("近七天模拟偏差", _driftLabel, _gridDrift),
+            UiFactory.BentoPane("数据覆盖", _gridAlt));
     }
 
+    public void ApplyTheme(bool isLight) => _podCorrHeatmap.IsLightTheme = isLight;
+
+    private void SwitchSubTab(string key)
+    {
+        if (key == _subTab || !_panes.ContainsKey(key)) return;
+        ++_revision;
+        _subTab = key;
+        _tabs.Select(key);
+        foreach (var (name, pane) in _panes) pane.IsVisible = key == name;
+        MotionEngine.PlayTabCrossFade(_panes[key]);
+        if (IsEffectivelyVisible) _ = RefreshAsync();
+    }
+
+    internal void Deactivate() => ++_revision;
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _host.AccountChanged -= AccountChanged;
+    }
+
+    private void AccountChanged()
+    {
+        RenderDrift(default);
+        if (_subTab != "drift_alt") return;
+        ++_revision;
+        if (IsEffectivelyVisible) _ = RefreshAsync(true);
+    }
+
+    internal void MaskChanged(bool masked)
+    {
+        ++_revision;
+        _podsReadUtc = default;
+        RenderMultiPod(default);
+        RenderHypotheses(default);
+        RenderTcaPayload(default);
+        RenderDrift(default);
+        RenderAlt(default);
+        _txtTcaNotional.IsVisible = !masked;
+        _symbol.IsVisible = !masked;
+        UpdateTools();
+        if (!masked && IsEffectivelyVisible && TopLevel.GetTopLevel(this) != null) _ = RefreshAsync(true);
+    }
+
+    private static bool On(JsonElement data, string field = "ok") => MarketChannel.Confirmed(data, field);
+    private static bool Off(JsonElement data, string field) => data.TryProp(field, out var value) && value.ValueKind == JsonValueKind.False;
+    private static bool Paper(JsonElement d) => On(d, "paper_only") && Off(d, "live_unlock_allowed");
+    private static string N(JsonElement d, string field, string format = "0", string suffix = "") =>
+        d.GetDouble(field) is double n ? n.ToString(format) + suffix : "—";
+    private static string Domain(JsonElement d) => d.GetStr("market", "market_track") switch
+    {
+        "tradfi" or "tradfi_50" => "美股", "crypto" or "crypto_broad" => "加密",
+        "dual" => "跨市场", _ => d.GetStrOr("market_track", "—"),
+    };
+
+    private DateTime _podsReadUtc;
     public async Task RefreshAsync(bool force = false)
     {
+        if (!Current) return;
+        int version = ++_revision;
+        bool Valid() => Current && version == _revision;
+        async Task<JsonElement> Get(string path)
+        {
+            var reply = await _host.Api.GetSwrAsync(path, TimeSpan.FromMinutes(2), forceNetwork: force, suppressAuthEvent: true, timeoutSec: 90);
+            return reply.Ok ? reply.Data : default;
+        }
         switch (_subTab)
         {
-            case "multipod": await LoadMultiPodAsync(force); break;
-            case "hypotheses": await LoadHypothesesAsync(force); break;
-            case "tca": await LoadTcaAsync(force); break;
-            case "drift_alt": await LoadDriftAndAltAsync(force); break;
-        }
-    }
-
-    private static bool TryLoadLocalMultiPodFileCache(out JsonElement data)
-    {
-        data = default;
-        try
-        {
-            string? repo = DesktopPaths.TryReadConfigText("repo_root.txt")?.Trim();
-            string[] candidates =
-            [
-                string.IsNullOrWhiteSpace(repo) ? "" : System.IO.Path.Combine(repo, ".runtime", "quant_system", "research_os", "multi_pod_blueprint_cache.json"),
-                System.IO.Path.Combine(Environment.CurrentDirectory, ".runtime", "quant_system", "research_os", "multi_pod_blueprint_cache.json"),
-            ];
-            foreach (string path in candidates)
-            {
-                if (string.IsNullOrWhiteSpace(path) || !System.IO.File.Exists(path)) continue;
-                string raw = System.IO.File.ReadAllText(path);
-                if (string.IsNullOrWhiteSpace(raw)) continue;
-                using var doc = JsonDocument.Parse(raw);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+            case "multipod":
+                if (!force && DateTime.UtcNow - _podsReadUtc < TimeSpan.FromMinutes(2)) return;
+                _mpSummaryTxt.Text = "正在核对样本外表现、成本与策略相关性…";
+                string key = BackgroundWarmupService.PodKey;
+                if (!force && DesktopCacheService.TryGetMemoryOnly(key, out var recent, out var saved, TimeSpan.FromMinutes(2))
+                    && saved <= DateTime.UtcNow && Paper(recent))
                 {
-                    data = doc.RootElement.Clone();
-                    return true;
+                    _podsReadUtc = saved;
+                    RenderMultiPod(recent);
+                    return;
                 }
-            }
-        }
-        catch { }
-        return false;
-    }
-
-    private async Task LoadMultiPodAsync(bool force)
-    {
-        bool renderedImmediate = false;
-        if (!force && DesktopCacheService.TryGet(CacheKeyMultiPod, out var cached, out _, TimeSpan.FromMinutes(30)))
-        {
-            _mpLoadingBar.IsVisible = false;
-            RenderMultiPod(cached);
-            return;
-        }
-        if (!force && TryLoadLocalMultiPodFileCache(out var diskCached))
-        {
-            DesktopCacheService.Set(CacheKeyMultiPod, diskCached);
-            _mpLoadingBar.IsVisible = false;
-            RenderMultiPod(diskCached);
-            renderedImmediate = true;
-        }
-
-        if (!renderedImmediate)
-        {
-            _mpLoadingBar.IsVisible = true;
-            _mpSummaryTxt.Text = "正在拉取 Multi-Pod 正交组合蓝图与 8 策略证伪审计缓存…";
-        }
-        try
-        {
-            string url = force ? "/api/research/multi-pod/blueprint" : "/api/research/multi-pod/blueprint?cached=1";
-            var res = await _host.Api.GetAsync(url, suppressAuthEvent: true, timeoutSec: 90);
-            if (!res.Ok)
-            {
-                if (!renderedImmediate) _mpSummaryTxt.Text = $"加载 Multi-Pod 蓝图失败：{res.Error}";
-                return;
-            }
-            DesktopCacheService.Set(CacheKeyMultiPod, res.Data);
-            RenderMultiPod(res.Data);
-        }
-        finally
-        {
-            _mpLoadingBar.IsVisible = false;
+                var pods = await Get(force ? "/api/research/multi-pod/blueprint" : "/api/research/multi-pod/blueprint?cached=1");
+                if (Valid())
+                {
+                    _podsReadUtc = Paper(pods) ? DateTime.UtcNow : default;
+                    if (Paper(pods)) DesktopCacheService.SetForSession(key, pods, _session);
+                    RenderMultiPod(pods);
+                }
+                break;
+            case "hypotheses":
+                var hypotheses = await Get("/api/research/hypotheses");
+                if (Valid()) RenderHypotheses(hypotheses);
+                break;
+            case "tca":
+                await LoadCostsAsync("report", force);
+                break;
+            case "drift_alt":
+                string venue = _host.ActiveCryptoVenue;
+                var drift = venue is "binance" or "bybit" or "okx"
+                    ? Get($"/api/research/paper-drift/dual?lookback_days=7&venue={venue}") : Task.FromResult(default(JsonElement));
+                var coverage = Get("/api/research/altdata/status");
+                await Task.WhenAll(drift, coverage);
+                if (!Valid() || venue != _host.ActiveCryptoVenue) return;
+                RenderDrift(drift.Result);
+                RenderAlt(coverage.Result);
+                break;
         }
     }
 
     private void RenderMultiPod(JsonElement d)
     {
-        var podDetails = d.GetArr("pod_details");
-        var excluded = d.GetArr("excluded_pods");
-        var dropped = d.GetArr("dropped_collinear_pods");
-        int nTrials = (int)d.GetNum("n_trials_audit", 0);
-        double maxCorr = d.GetNum("max_corr_threshold", 0.55);
-        int reqDays = (int)d.GetNum("required_paper_days", 90);
-        double dr = d.GetObj("portfolio_summary").GetNum("diversification_ratio", d.GetNum("diversification_ratio", 0));
-
-        _mpPodsVal.Text = $"{podDetails.Count} 存活 / {podDetails.Count + excluded.Count + dropped.Count} 审计";
-        _mpSharpeVal.Text = nTrials > 0 ? $"N = {nTrials} 次" : "--";
-        _mpDrVal.Text = dr > 0 ? $"DR {dr:F2}× (ρ≤{maxCorr:F2})" : $"ρ ≤ {maxCorr:F2}";
-        _mpLockVal.Text = d.GetBool(true, "paper_only") ? $"模拟观察锁 ({reqDays}d)" : "实盘已解锁";
-
-        var rows = new List<PodRow>();
-        foreach (var p in podDetails)
+        _mpPodsVal.Text = _mpSharpeVal.Text = _mpDrVal.Text = _mpLockVal.Text = "--";
+        _mpSummaryTxt.Text = Current ? "暂无同一服务的组合筛选结果" : "已隐匿";
+        _podCorrHeatmap.SetMatrix([], [], new double[0, 0]);
+        _pods.Clear();
+        _exclusions.Clear();
+        if (!Current || !Paper(d)) return;
+        var exclusions = new List<(string Id, string State, string Reason)>();
+        foreach (var item in d.GetArr("excluded_pods"))
         {
-            double wt = p.GetNum("weight", p.GetNum("target_weight", 0));
-            if (wt > 0 && wt <= 1.05) wt *= 100.0;
-            rows.Add(new(
-                p.GetStrOr("hypothesis_id", p.GetStrOr("pod_id", "Pod")),
-                p.GetStrOr("strategy_family", p.GetStrOr("strategy_preset", "Multi-Asset")),
-                p.GetStrOr("market_track", "multi"),
-                "SURVIVED",
-                $"{wt:F1}%",
-                $"OOS Sharpe {p.GetNum("oos_sharpe"):F2} · 通过全部证伪与正交门禁",
-                1));
+            var failures = item.GetArr("failed_checks").Where(v => v.ValueKind == JsonValueKind.String).Select(v => v.GetString());
+            string reason = On(item, "bankrupt") ? "模拟净值耗尽" : string.Join("、", failures);
+            exclusions.Add((item.GetStr("hypothesis_id"), "未通过", reason.Length > 0 ? reason : "检验未通过"));
         }
-        foreach (var p in dropped)
+        foreach (var item in d.GetArr("dropped_collinear_pods"))
+            exclusions.Add((item.GetStr("pod_id"), "相关过高", $"与 {item.GetStr("conflicted_with")} 相关系数 {N(item, "corr", "F2")}"));
+        foreach (var item in d.GetArr("skipped_pods"))
+            exclusions.Add((item.GetStr("hypothesis_id"), "已跳过", item.GetDouble("required_events") is > 0
+                ? $"事件 {N(item, "collected_events")} / {N(item, "required_events")}" : "缺少有效样本或结果"));
+        _exclusions.SetRows(exclusions, item => [item.Id, item.State, item.Reason]);
+        if (d.GetDouble("n_trials_audit") is double trials) _mpSharpeVal.Text = $"{trials:0} 次";
+        if (d.GetDouble("required_paper_days") is double days) _mpLockVal.Text = $"{days:0} 天";
+        if (!On(d) || !d.TryProp("selected_pod_ids", out var selected) || selected.ValueKind != JsonValueKind.Array)
         {
-            rows.Add(new(
-                p.GetStrOr("hypothesis_id", p.GetStrOr("pod_id", "Pod")),
-                p.GetStrOr("strategy_family", p.GetStrOr("strategy_preset", "--")),
-                p.GetStrOr("market_track", "tradfi"),
-                "COLLINEAR",
-                "0.0%",
-                p.GetStrOr("reason", "相关性高于正交红线被剔除"),
-                0));
-        }
-
-        int failSharpe = 0, failDsr = 0, failPbo = 0, failBankrupt = 0;
-        foreach (var p in excluded)
-        {
-            string reason = p.GetStrOr("reason", "未通过样本外证伪检验");
-            if (reason.Contains("sharpe", StringComparison.OrdinalIgnoreCase)) failSharpe++;
-            if (reason.Contains("dsr", StringComparison.OrdinalIgnoreCase)) failDsr++;
-            if (reason.Contains("pbo", StringComparison.OrdinalIgnoreCase)) failPbo++;
-            if (p.GetBool("bankrupt")) failBankrupt++;
-
-            rows.Add(new(
-                p.GetStrOr("hypothesis_id", p.GetStrOr("strategy_preset", "Pod")),
-                p.GetStrOr("strategy_family", "--"),
-                p.GetStrOr("market_track", "tradfi"),
-                p.GetStrOr("verdict", "FALSIFIED"),
-                "0.0%",
-                reason,
-                -1));
-        }
-
-        _podCardsSp.Children.Clear();
-        int totalAudited = Math.Max(1, rows.Count);
-        foreach (var r in rows)
-        {
-            string verdictHex = r.Dir > 0 ? "#22C55E" : (r.Dir == 0 ? "#F59E0B" : "#EF4444");
-            string verdictCn = r.Dir > 0 ? "通过准入" : (r.Dir == 0 ? "共线剔除" : "证伪淘汰");
-            string trackHex = r.Track.Equals("crypto", StringComparison.OrdinalIgnoreCase) ? "#F59E0B" : "#60A5FA";
-            string trackCn = r.Track.Equals("crypto", StringComparison.OrdinalIgnoreCase) ? "加密赛道" : "美股赛道";
-
-            var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-            var leftTags = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var idTxt = new TextBlock { Text = r.Id, FontSize = 12.5, FontWeight = FontWeight.SemiBold, Classes = { "mono" }, Margin = new Thickness(0, 0, 8, 2), VerticalAlignment = VerticalAlignment.Center, Tag = "keep_locale" };
-            var famPill = UiFactory.Badge(r.Family, out _, "#CBD5E1", "#2294A3B8"); famPill.Margin = new Thickness(0, 0, 6, 2);
-            var trkPill = UiFactory.Badge(trackCn, out _, trackHex, $"#22{trackHex.TrimStart('#')}"); trkPill.Margin = new Thickness(0, 0, 6, 2);
-            leftTags.Children.Add(idTxt); leftTags.Children.Add(famPill); leftTags.Children.Add(trkPill);
-
-            var rightPill = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-            rightPill.Children.Add(new TextBlock { Text = $"权重 {r.MetricOrWt}", FontSize = 11, Classes = { "mono", "muted" }, VerticalAlignment = VerticalAlignment.Center });
-            rightPill.Children.Add(UiFactory.Badge(verdictCn, out _, verdictHex, $"#24{verdictHex.TrimStart('#')}"));
-
-            Grid.SetColumn(leftTags, 0); Grid.SetColumn(rightPill, 1);
-            hdr.Children.Add(leftTags); hdr.Children.Add(rightPill);
-
-            var bodySp = new StackPanel { Spacing = 5 };
-            bodySp.Children.Add(hdr);
-            bodySp.Children.Add(new TextBlock { Text = r.Reason, FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap, LineHeight = 17 });
-
-            var card = new Border { CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), Padding = new Thickness(12, 9), Child = bodySp };
-            card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-            card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-            _podCardsSp.Children.Add(card);
-        }
-
-        string err = d.GetStr("error");
-        _mpSummaryTxt.Text = !string.IsNullOrWhiteSpace(err)
-            ? $"严谨证伪红线生效：{err}（累计审计 {nTrials} 次试验，拒绝任何过拟合伪策略进入实盘蓝图）"
-            : $"Multi-Pod 蓝图就绪：共 {podDetails.Count} 个正交策略通过样本外证伪校验（相关性红线 ρ ≤ {maxCorr:F2}）。";
-
-        var cm = d.GetObj("correlation_matrix");
-        var labels = cm.GetArr("labels").Select(x => x.GetStr()).Where(x => !string.IsNullOrEmpty(x)).ToArray();
-        var vals = cm.GetArr("values");
-        if (labels.Length >= 2 && vals.Count == labels.Length)
-        {
-            double[,] arr2d = new double[labels.Length, labels.Length];
-            for (int i = 0; i < labels.Length; i++)
-            {
-                int j = 0;
-                if (vals[i].ValueKind == JsonValueKind.Array)
-                    foreach (var cell in vals[i].EnumerateArray())
-                    {
-                        if (j < labels.Length && cell.TryGetDouble(out var dv)) arr2d[i, j] = dv;
-                        j++;
-                    }
-            }
-            _podCorrHeatmap.SetMatrix(labels, labels, arr2d);
-            _pCorrPane.IsVisible = true;
-            _pFailPane.IsVisible = false;
-        }
-        else
-        {
-            _pCorrPane.IsVisible = false;
-            _pFailPane.IsVisible = true;
-            _podFailListSp.Children.Clear();
-            void AddFailMeter(string label, int cnt, string hex)
-            {
-                var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-                row.Children.Add(new TextBlock { Text = label, FontSize = 11.5, FontWeight = FontWeight.Medium });
-                var cntTb = new TextBlock { Text = $"{cnt} / {totalAudited} Pod", FontSize = 11, Classes = { "mono", "muted" } };
-                Grid.SetColumn(cntTb, 1); row.Children.Add(cntTb);
-                var pb = new ProgressBar
-                {
-                    Minimum = 0, Maximum = totalAudited, Value = cnt, Height = 6, CornerRadius = new CornerRadius(3),
-                    Foreground = new SolidColorBrush(Color.Parse(hex)),
-                };
-                var spM = new StackPanel { Spacing = 4 };
-                spM.Children.Add(row); spM.Children.Add(pb);
-                _podFailListSp.Children.Add(spM);
-            }
-            AddFailMeter("OOS 样本外夏普不足 (< 0.40)", failSharpe, "#F59E0B");
-            AddFailMeter("DSR 抗过拟合置信不足 (< 0.50)", failDsr, "#EF4444");
-            AddFailMeter("PBO 过拟合概率超标 (> 0.35)", failPbo, "#A78BFA");
-            AddFailMeter("破产 / 极端回撤红线淘汰", failBankrupt, "#64748B");
-
-            var sep = new Border { Height = 1, Margin = new Thickness(0, 6) };
-            sep.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-            _podFailListSp.Children.Add(sep);
-
-            var stdSp = new StackPanel { Spacing = 5 };
-            stdSp.Children.Add(new TextBlock { Text = "机构级 Multi-Pod 准入硬门禁", FontSize = 12, FontWeight = FontWeight.SemiBold });
-            foreach (var line in new[]
-            {
-                "• 样本外夏普比率 OOS Sharpe ≥ 0.40",
-                "• 折减夏普概率 DSR ≥ 0.50（按总试错次数 N 惩罚）",
-                "• 过拟合概率 PBO ≤ 0.35（组合交叉验证）",
-                $"• 策略间收益相关性 ρ ≤ {maxCorr:F2}（严格正交化）",
-                $"• 通过后仍需完成 {reqDays} 天前向模拟观察期",
-            })
-            {
-                stdSp.Children.Add(new TextBlock { Text = line, FontSize = 11, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap });
-            }
-            var stdCard = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(10, 8), Child = stdSp };
-            stdCard.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-            stdCard.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-            _podFailListSp.Children.Add(stdCard);
-        }
-    }
-
-    private async Task LoadHypothesesAsync(bool force)
-    {
-        if (!force && DesktopCacheService.TryGet(CacheKeyHyps, out var cached, out _, TimeSpan.FromMinutes(10)))
-        {
-            RenderHypotheses(cached);
+            _mpSummaryTxt.Text = "没有可用组合，请先在「研究假设」核对样本与检验结果，再刷新筛选";
             return;
         }
-        var res = await _host.Api.GetAsync("/api/research/hypotheses", suppressAuthEvent: true, timeoutSec: 30);
-        if (!res.Ok) return;
-        DesktopCacheService.Set(CacheKeyHyps, res.Data);
-        RenderHypotheses(res.Data);
+        var names = d.GetArr("selected_pod_ids").Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() ?? "" : "").ToArray();
+        if (names.Any(string.IsNullOrWhiteSpace) || names.Distinct().Count() != names.Length) return;
+        var weights = d.GetObj("current_causal_pod_weights");
+        var details = d.GetArr("pod_details");
+        _mpPodsVal.Text = $"{names.Length} 项";
+        _mpDrVal.Text = $"{N(d, "max_corr_threshold", "F2")} / {N(d, "diversification_ratio", "F2")}";
+        var test = d.GetObj("overlap_only_audit");
+        _mpSummaryTxt.Text = $"仅模拟    共同样本 {N(test, "overlap_days")} 天     样本外收益 {N(test, "oos_net_return_pct", "F2", "%")}     样本外夏普 {N(test, "oos_sharpe", "F2")}     排除或跳过 {exclusions.Count} 项";
+        if (names.Length == 0)
+            _mpSummaryTxt.Text = $"无入选策略  ·  排除或跳过 {exclusions.Count} 项  ·  请在「研究假设」检查样本量与样本外表现";
+        _pods.SetRows(names.Select((id, i) => (id, i)), item =>
+        {
+            var (id, index) = item;
+            var row = details.FirstOrDefault(p => p.GetStr("hypothesis_id") == id);
+            return [$"{index + 1:00}   {id}", N(weights, id, "P1"), N(row, "oos_sharpe", "F2"), N(row, "oos_max_dd_pct", "F1", "%"),
+                N(row, "dsr_pct", "F1", "%"), N(row, "pbo_pct", "F1", "%"),
+                On(row, "stress_2x_passed") ? "通过" : Off(row, "stress_2x_passed") ? "未通过" : "—"];
+        });
+        if (names.Length < 2) return;
+        var matrix = d.GetObj("pod_correlation_matrix");
+        var values = new double[names.Length, names.Length];
+        for (int i = 0; i < names.Length; i++)
+        for (int j = 0; j < names.Length; j++)
+        {
+            if (matrix.GetObj(names[i]).GetDouble(names[j]) is not double v || v is < -1 or > 1
+                || i > j && Math.Abs(v - values[j, i]) > .00001) return;
+            values[i, j] = v;
+        }
+        _podCorrHeatmap.SetMatrix(names, names, values);
     }
 
     private void RenderHypotheses(JsonElement d)
     {
+        _gridHyps.Clear();
+        SelectHypothesis();
+        _hypTotalVal.Text = _hypReadyVal.Text = _hypOpraVal.Text = "--";
+        if (!Current || !On(d) || !d.TryProp("hypotheses", out var entries) || entries.ValueKind != JsonValueKind.Array) return;
         var items = d.GetArr("hypotheses");
-        var sum = d.GetObj("summary");
         var opra = d.GetObj("opra_progress");
-
-        int total = (int)d.GetNum("total", items.Count);
-        int ready = (int)sum.GetNum("ready", 0);
-        int opraDays = (int)opra.GetNum("opra_days", 0);
-        int opraTarget = (int)opra.GetNum("target_days", 20);
-
-        var rows = new List<HypRow>();
-        foreach (var h in items)
+        var ids = items.Select(r => r.GetStr("hypothesis_id")).ToArray();
+        if (ids.Any(string.IsNullOrWhiteSpace) || ids.Distinct().Count() != ids.Length)
         {
-            string id = h.GetStrOr("hypothesis_id", h.GetStrOr("id", "--"));
-            string title = h.GetStrOr("title_cn", h.GetStrOr("title_en", id));
-            string lineage = h.GetStrOr("institution_lineage", "PrismQuant");
-            string track = h.GetStrOr("market_track", "tradfi");
-            string mode = h.GetStrOr("evaluation_mode", "backtest");
-            string st = h.GetStrOr("status", "REGISTERED").ToUpperInvariant();
-            var rd = h.GetObj("readiness");
-            bool isReady = rd.GetBool("ready");
-            double rdPct = rd.GetNum("readiness_pct", isReady ? 100.0 : 0.0);
-            int syms = (int)rd.GetNum("qualified_symbols", 0);
-            string rdStr = isReady ? $"100% ({syms}标的)" : $"{rdPct:F0}% 补数中";
-            if (isReady && ready == 0) ready++;
-            rows.Add(new(id, title, lineage, track, mode, st, rdStr, isReady));
+            _hypDetail.Text = "登记编号缺失或重复，请重新读取";
+            return;
         }
+        _hypTotalVal.Text = $"{items.Count} 项";
+        _hypReadyVal.Text = $"{items.Count(h => On(h.GetObj("readiness"), "ready"))} / {items.Count}";
+        if (opra.GetDouble("opra_days") is double days) _hypOpraVal.Text = $"{days:0} / {N(opra, "target_days")}";
+        _gridHyps.SetRows(items, h =>
+        {
+            var data = h.GetObj("readiness");
+            string state = On(data, "ready") ? "就绪" : Off(data, "ready") ? N(data, "readiness_pct", "0.#", "%") : "待核实";
+            string method = h.GetStr("evaluation_mode") switch
+            {
+                "cross_sectional" => "截面", "backtest" => "回测", "institutional_portfolio" => "组合",
+                _ => h.GetStrOr("evaluation_mode", "—"),
+            };
+            return [h.GetStr("title_cn", "hypothesis_id"), h.GetStr("hypothesis_id"), Domain(h), h.GetStr("interval"),
+                method, state, N(data, "qualified_symbols")];
+        });
+    }
 
-        _hypTotalVal.Text = $"{total} 条";
-        _hypReadyVal.Text = $"{rows.Count(x => x.IsReady)} / {total}";
-        _hypOpraVal.Text = $"{opraDays} / {opraTarget} 天";
-        _hypGuardVal.Text = "DSR + PBO";
-        _gridHyps.SetRows(rows, r => [r.Id, r.Title, r.Lineage, r.Track, r.Mode, r.Status, r.Readiness], r => (0, r.IsReady ? 1 : 0));
+    private void SelectHypothesis()
+    {
+        ++_revision;
+        _passedId = "";
+        _hypGuardVal.Text = "--";
+        _hypDetail.Text = Selected.ValueKind != JsonValueKind.Object ? "选择一条数据就绪的研究假设进行检验"
+            : $"{Selected.GetStr("title_cn")}    {Selected.GetStr("institution_lineage")}    {Selected.GetStr("status")}";
+        UpdateTools();
+    }
+
+    private void UpdateTools()
+    {
+        bool ready = Current && !_busy;
+        _evaluate.IsEnabled = ready && On(Selected.GetObj("readiness"), "ready");
+        _propose.IsEnabled = _evaluate.IsEnabled && _passedId.Length > 0 && _passedId == Selected.GetStr("hypothesis_id");
+        _simulate.IsEnabled = _rebuild.IsEnabled = ready;
     }
 
     private async Task RunSelectedHypothesisAsync(bool promote)
     {
-        if (_selectedHyp == null)
+        if (!Current || _busy || _subTab != "hypotheses" || !IsEffectivelyVisible || !(promote ? _propose : _evaluate).IsEnabled) return;
+        int version = ++_revision;
+        var selected = Selected;
+        string id = selected.GetStr("hypothesis_id");
+        bool Same() => Current && version == _revision && IsEffectivelyVisible && id == Selected.GetStr("hypothesis_id");
+        _busy = true;
+        UpdateTools();
+        try
         {
-            _host.Toast("请先在假说列表中选中一条假说", "warn");
-            return;
+            if (promote && (!await PrismDialog.ShowConfirmAsync("创建模拟提案",
+                $"{selected.GetStr("title_cn")}   ·   {id}\n服务将重新检验，并写入或更新同编号的模拟提案。不会启动策略或开通实盘。",
+                PrismDialogTone.Warning, "确认创建") || !Same())) return;
+            _passedId = "";
+            _hypGuardVal.Text = "--";
+            _hypDetail.Text = "正在检验所选假设…";
+            var reply = promote
+                ? await _host.Api.PostAsync("/api/research/hypotheses/promote", new { hypothesis_id = id }, timeoutSec: 90)
+                : await _host.Api.PostAsync("/api/research/hypotheses/run",
+                    new { hypothesis_id = id, include_multi_pod = false, record_edfs_ledger = false }, timeoutSec: 90);
+            if (!Same()) return;
+            var d = reply.Data;
+            if (promote)
+            {
+                var proposal = d.GetObj("proposal");
+                bool accepted = reply.Ok && On(d) && Paper(d) && Paper(proposal) && d.GetStr("hypothesis_id") == id
+                    && proposal.GetStr("hypothesis_id") == id && proposal.GetStr("status") == "PENDING_PAPER_SOAK"
+                    && d.GetStr("verdict") == "SURVIVED";
+                _hypGuardVal.Text = accepted ? "待模拟观察" : "待核实";
+                _hypDetail.Text = accepted ? $"{id} 已创建模拟提案，尚未启动" : "没有收到匹配的模拟提案，请重新检验";
+                return;
+            }
+            var results = d.GetArr("results");
+            if (!reply.Ok || !On(d) || results.Count != 1 || results[0].GetStr("hypothesis_id") != id)
+            {
+                _hypDetail.Text = "未收到所选假设的检验结果";
+                return;
+            }
+            var result = results[0];
+            string verdict = result.GetStr("verdict");
+            var metrics = result.GetObj("metrics");
+            var checks = result.GetArr("kill_checks");
+            var solvency = metrics.GetObj("solvency_audit");
+            bool portfolio = selected.GetStr("evaluation_mode") == "institutional_portfolio";
+            if (verdict == "SURVIVED" && metrics.ValueKind == JsonValueKind.Object && metrics.EnumerateObject().Any()
+                && checks.Count > 0 && checks.All(c => On(c, "passed")) && result.TryProp("failed_checks", out var failed)
+                && failed.ValueKind == JsonValueKind.Array && failed.GetArrayLength() == 0 && !On(metrics, "bankrupt")
+                && !On(solvency, "gp_ls_bankrupt") && !On(solvency, "cta_bankrupt")
+                && (!portfolio || On(metrics, "stress_2x_passed") && metrics.GetDouble("pbo") != null && metrics.GetDouble("dsr_prob") != null))
+                _passedId = id;
+            _hypGuardVal.Text = _passedId.Length > 0 ? "通过" : verdict switch
+            {
+                "FALSIFIED" => "未通过", "DATA_BUILDING" => "样本不足", _ => "待核实",
+            };
+            _hypDetail.Text = $"{selected.GetStr("title_cn")}    {_hypGuardVal.Text}    样本外夏普 {N(metrics, "oos_sharpe", "F2")}    已通过检查 {checks.Count(c => On(c, "passed"))} / {checks.Count}";
         }
-        string path = promote ? "/api/research/hypotheses/promote" : "/api/research/hypotheses/run";
-        var res = await _host.Api.PostAsync(path, new { hypothesis_id = _selectedHyp.Id, id = _selectedHyp.Id }, timeoutSec: 90);
-        _host.Notify(res.Ok ? $"{_selectedHyp.Id} {(promote ? "晋级审批" : "样本外检验")}已完成" : $"操作失败：{res.Error}", !res.Ok);
-        await LoadHypothesesAsync(force: true);
+        finally { _busy = false; UpdateTools(); }
     }
 
-    private async Task LoadTcaAsync(bool force)
+    private void InvalidateCost()
     {
-        if (!force && DesktopCacheService.TryGet(CacheKeyTca, out var cached, out _, TimeSpan.FromMinutes(10)))
-        {
-            RenderTcaPayload(cached);
-            return;
-        }
-        double notional = double.TryParse((_txtTcaNotional.Text ?? "").Trim(), out var v) && v > 0 ? v : 10000;
-        var res = await _host.Api.GetAsync($"/api/research/route-b/execution-alpha?notional={notional:0}", suppressAuthEvent: true, timeoutSec: 30);
-        if (!res.Ok)
-        {
-            _tcaSummaryTxt.Text = $"加载 TCA 执行归因失败：{res.Error}";
-            return;
-        }
-        DesktopCacheService.Set(CacheKeyTca, res.Data);
-        RenderTcaPayload(res.Data);
+        ++_revision;
+        RenderTcaPayload(default);
+        _tcaSummaryTxt.Text = "条件已变更，请模拟指定标的，或刷新以读取全库报告";
     }
 
-    private async Task SimulateTcaAsync()
+    private Task SimulateTcaAsync() => LoadCostsAsync("single", true);
+    private Task RefreshTcaBackendAsync() => LoadCostsAsync("refresh", true);
+
+    private async Task LoadCostsAsync(string action, bool force)
     {
-        double notional = double.TryParse((_txtTcaNotional.Text ?? "").Trim(), out var v) && v > 0 ? v : 10000;
-        var res = await _host.Api.PostAsync("/api/research/route-b/execution-alpha/simulate", new { order_notional_usd = notional, notional }, timeoutSec: 45);
-        if (res.Ok)
+        if (!Current || _subTab != "tca" || action != "report" && (_busy || !IsEffectivelyVisible)) return;
+        int revision = ++_revision;
+        bool Same() => Current && revision == _revision && _subTab == "tca";
+        RenderTcaPayload(default);
+        if (!decimal.TryParse(_txtTcaNotional.Text?.Trim(), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out decimal amount)
+            || amount is < 100 or > 1000000 || decimal.Round(amount, 2) != amount)
         {
-            RenderTcaPayload(res.Data);
-            _host.Toast($"已完成 ${notional:N0} 委托执行摩擦仿真", "ok");
+            _tcaSummaryTxt.Text = "请输入 100 至 1,000,000 美元，最多两位小数";
+            return;
         }
-        else _host.Notify(res.Error, true);
+        string market = UiFactory.GetComboTag(_market, "tradfi");
+        string symbol = _symbol.Text?.Trim().ToUpperInvariant() ?? "";
+        string interval = UiFactory.GetComboTag(_interval, "15m");
+        bool single = action == "single";
+        if (single && (symbol.Length is 0 or > 28 || symbol.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '_'))))
+        {
+            _tcaSummaryTxt.Text = "请输入有效的标的代码";
+            return;
+        }
+        const string endpoint = "/api/research/route-b/execution-alpha";
+        if (action != "report") { _busy = true; UpdateTools(); }
+        try
+        {
+            _tcaSummaryTxt.Text = single ? $"模拟 {symbol}   {interval} 的执行成本…" : "读取全库执行成本…";
+            var reply = action switch
+            {
+                "single" => await _host.Api.PostAsync(endpoint + "/simulate",
+                    new { market, symbol, interval, order_notional_usd = amount }, timeoutSec: 45),
+                "refresh" => await _host.Api.PostAsync(endpoint + "/refresh", new { order_notional_usd = amount }, timeoutSec: 90),
+                _ => await _host.Api.GetSwrAsync(endpoint + "?notional=" + amount.ToString("0.00", CultureInfo.InvariantCulture),
+                    TimeSpan.FromMinutes(2), forceNetwork: force, suppressAuthEvent: true, timeoutSec: 90),
+            };
+            if (!Same()) return;
+            var d = reply.Data;
+            if (!reply.Ok || !On(d) || !Paper(d) || !On(d, "shadow_only") || d.GetDouble("order_notional_usd") != (double)amount
+                || single && (d.GetStr("market") != market || d.GetStr("symbol") != symbol || d.GetStr("interval") != interval)
+                || !single && d.GetStr("symbol").Length > 0)
+            {
+                _tcaSummaryTxt.Text = d.GetStr("reason") == "insufficient_bars" && single
+                    ? $"{symbol} 仅有 {N(d, "bars_count")} 根，至少需要 {N(d, "min_required_bars")} 根" : "未取得与当前条件一致的成本报告";
+                return;
+            }
+            RenderTcaPayload(d);
+        }
+        finally
+        {
+            if (action != "report") { _busy = false; UpdateTools(); }
+        }
     }
 
-    private async Task RefreshTcaBackendAsync()
+    private static string Algo(string name) => name switch
     {
-        double notional = double.TryParse((_txtTcaNotional.Text ?? "").Trim(), out var v) && v > 0 ? v : 10000;
-        var res = await _host.Api.PostAsync("/api/research/route-b/execution-alpha/refresh", new { order_notional_usd = notional }, timeoutSec: 60);
-        if (res.Ok)
-        {
-            DesktopCacheService.Set(CacheKeyTca, res.Data);
-            RenderTcaPayload(res.Data);
-            _host.Toast("已重算并刷新 Route B Execution Alpha 缓存", "ok");
-        }
-        else _host.Notify(res.Error, true);
-    }
+        "NAIVE_TAKER" => "直接吃单", "STATIC_POST_ONLY" => "静态挂单", "UNIFORM_TWAP" => "等时拆单",
+        "ADAPTIVE_AS_OFI_MAKER" => "自适应挂单", _ => "—",
+    };
 
     private void RenderTcaPayload(JsonElement d)
     {
-        string bestAlgo = d.GetStrOr("best_algo", "NAIVE_TAKER");
-        double saveTwap = d.GetNum("adaptive_vs_twap_saved_bps", 0);
-        double notional = d.GetNum("order_notional_usd", 5000);
-
-        var algoRows = new List<TcaAlgoRow>();
-        double bestIs = double.MaxValue;
-        double adaptiveMakerPct = 0;
-
-        var algosObj = d.GetObj("algorithms");
-        if (algosObj.ValueKind == JsonValueKind.Object)
+        _gridTcaAlgos.Clear();
+        _gridTcaSyms.Clear();
+        _tcaBestVal.Text = _tcaIsVal.Text = _tcaMakerVal.Text = _tcaTwapSaveVal.Text = "--";
+        _tcaSummaryTxt.Text = Current ? "暂无可核对的成本报告" : "已隐匿";
+        var algos = d.GetObj("algorithms");
+        if (!Current || !On(d) || !Paper(d) || !On(d, "shadow_only") || algos.ValueKind != JsonValueKind.Object) return;
+        var symbols = d.GetArr("per_symbol");
+        if (d.GetStr("symbol") is { Length: > 0 } sym)
         {
-            foreach (var kv in algosObj.EnumerateObject())
-            {
-                var a = kv.Value;
-                string name = a.GetStrOr("algo", kv.Name);
-                double fee = a.GetNum("explicit_fee_bps");
-                double imp = a.GetNum("spread_and_impact_bps");
-                double adv = a.GetNum("adverse_selection_bps");
-                double totIs = a.GetNum("total_is_bps");
-                double fr = a.GetNum("fill_rate") * 100.0;
-                double mr = a.GetNum("maker_fill_ratio") * 100.0;
-                double save = a.GetNum("saved_vs_taker_bps");
-                if (totIs < bestIs) bestIs = totIs;
-                if (name.Contains("ADAPTIVE", StringComparison.OrdinalIgnoreCase)) adaptiveMakerPct = mr;
-                algoRows.Add(new(
-                    name,
-                    $"{fee:F2}",
-                    $"{imp:+0.00;-0.00;0.00}",
-                    $"{adv:F2}",
-                    $"{totIs:F2}",
-                    $"{fr:F1}% / {mr:F1}%",
-                    $"{save:+0.00;-0.00;0.00} bps",
-                    save));
-            }
+            symbols = [d];
+            _tcaSummaryTxt.Text = $"{Domain(d)}   {sym}   {d.GetStr("interval")}   {N(d, "order_notional_usd", "N2")} 美元   单标的模拟   "
+                + (On(d, "l2_context_used") ? "使用深度快照" : "未核实深度快照");
         }
-
-        _tcaBestVal.Text = bestAlgo;
-        _tcaIsVal.Text = bestIs < 1e9 ? $"{bestIs:F2} bps" : "--";
-        _tcaMakerVal.Text = $"{adaptiveMakerPct:F1}%";
-        _tcaTwapSaveVal.Text = $"{saveTwap:+0.00;-0.00;0.00} bps";
-        _gridTcaAlgos.SetRows(algoRows, r => [r.Algo, r.FeeBps, r.ImpactBps, r.AdverseBps, r.TotalIsBps, r.FillMaker, r.SavedVsTaker], r => (0, r.RawSave >= 0 ? 1 : -1));
-
-        var symRows = new List<TcaSymRow>();
-        foreach (var ps in d.GetArr("per_symbol"))
+        else
         {
-            double st = ps.GetNum("adaptive_vs_taker_saved_bps");
-            double sw = ps.GetNum("adaptive_vs_twap_saved_bps");
-            double aa = ps.GetNum("estimated_annual_alpha_gain_pct");
-            symRows.Add(new(
-                ps.GetStr("symbol"),
-                ps.GetStr("market").ToUpperInvariant(),
-                ps.GetStr("best_algo"),
-                $"{st:+0.00;-0.00;0.00}",
-                $"{sw:+0.00;-0.00;0.00}",
-                $"{aa:+0.00;-0.00;0.00}%",
-                $"{ps.GetNum("n_bars"):0}根 / {ps.GetNum("n_episodes"):0}次",
-                sw));
+            string mode = On(d, "cached") ? "缓存报告" : "全库报告";
+            _tcaSummaryTxt.Text = $"{mode}    {N(d, "order_notional_usd", "N2")} 美元    {symbols.Count} 个标的    仅模拟，不会下单";
         }
-        _gridTcaSyms.SetRows(symRows, r => [r.Sym, r.Market, r.BestAlgo, r.SaveTaker, r.SaveTwap, r.AnnAlpha, r.BarsEp], r => (0, r.RawSave >= 0 ? 1 : -1));
-        _tcaSummaryTxt.Text = $"执行名义额 ${notional:N0} · 覆盖 {symRows.Count} 个跨市场标的 · 对比 {algoRows.Count} 套执行算法（含显性费率、点差冲击、逆向选择与机会成本全拆解）。";
-    }
-
-    private async Task LoadDriftAndAltAsync(bool force)
-    {
-        if (!force
-            && DesktopCacheService.TryGet(CacheKeyDrift, out var cDr, out _, TimeSpan.FromMinutes(5))
-            && DesktopCacheService.TryGet(CacheKeyAlt, out var cAlt, out _, TimeSpan.FromMinutes(5)))
+        string best = d.GetStr("best_algo");
+        if (algos.GetObj(best).GetDouble("total_is_bps") is double cost)
         {
-            RenderDrift(cDr);
-            RenderAlt(cAlt);
-            return;
+            _tcaBestVal.Text = Algo(best);
+            _tcaIsVal.Text = cost.ToString("F2");
         }
-
-        var tDrift = _host.Api.GetAsync("/api/research/paper-drift/dual?lookback_days=7", suppressAuthEvent: true, timeoutSec: 30);
-        var tAlt = _host.Api.GetAsync("/api/research/altdata/status", suppressAuthEvent: true, timeoutSec: 30);
-        await Task.WhenAll(tDrift, tAlt);
-
-        if (tDrift.Result.Ok)
-        {
-            DesktopCacheService.Set(CacheKeyDrift, tDrift.Result.Data);
-            RenderDrift(tDrift.Result.Data);
-        }
-        if (tAlt.Result.Ok)
-        {
-            DesktopCacheService.Set(CacheKeyAlt, tAlt.Result.Data);
-            RenderAlt(tAlt.Result.Data);
-        }
+        if (algos.GetObj("ADAPTIVE_AS_OFI_MAKER").GetDouble("maker_fill_ratio") is double maker) _tcaMakerVal.Text = maker.ToString("P1");
+        if (d.GetDouble("adaptive_vs_twap_saved_bps") is double twap) _tcaTwapSaveVal.Text = twap.ToString("+0.00;-0.00;0.00");
+        _gridTcaAlgos.SetRows(algos.EnumerateObject(), a => [
+            Algo(a.Name), N(a.Value, "explicit_fee_bps", "F2"), N(a.Value, "spread_and_impact_bps", "F2"),
+            N(a.Value, "adverse_selection_bps", "F2"), N(a.Value, "opportunity_cost_bps", "F2"),
+            N(a.Value, "total_is_bps", "F2"), N(a.Value, "fill_rate", "P1"), N(a.Value, "maker_fill_ratio", "P1"),
+            N(a.Value, "saved_vs_taker_bps", "+0.00;-0.00;0.00")]);
+        _gridTcaSyms.SetRows(symbols, r => [r.GetStr("symbol"), Domain(r), r.GetStrOr("interval", "—"), Algo(r.GetStr("best_algo")),
+            N(r, "adaptive_vs_taker_saved_bps", "+0.00;-0.00;0.00"), N(r, "adaptive_vs_twap_saved_bps", "+0.00;-0.00;0.00"),
+            N(r, "estimated_annual_alpha_gain_pct", "+0.00;-0.00;0.00", "%"), $"{N(r, "n_bars")} / {N(r, "n_episodes")}"]);
     }
 
     private void RenderDrift(JsonElement d)
     {
-        string st = d.GetStrOr("overall_status", "OK").ToUpperInvariant();
-        _driftStatusVal.Text = st;
-        _driftStatusVal.Foreground = new SolidColorBrush(Color.Parse(st.Contains("ALERT") ? "#F59E0B" : "#22C55E"));
-
-        var rows = new List<KvRow>();
+        string venue = _host.ActiveCryptoVenue;
+        string name = MarketChannel.VenueName(venue);
+        _driftLabel.Text = $"{name}   模拟账本";
+        _driftStatusVal.Text = "--";
+        _gridDrift.Clear();
+        if (venue is not ("binance" or "bybit" or "okx"))
+        {
+            _driftLabel.Text = $"{name} 暂无模拟偏差接口";
+            return;
+        }
+        if (!Current || !On(d) || !Paper(d) || d.GetStr("venue") != venue) return;
         var tf = d.GetObj("tradfi");
-        if (tf.ValueKind == JsonValueKind.Object)
+        var crypto = d.GetObj("crypto");
+        bool stocks = tf.GetStr("mode") == "paper" && tf.GetStr("ledger_source") is "tradfi_paper_ledger.json" or "paper/ledger.json";
+        bool digital = crypto.GetStr("venue") == venue && On(crypto, "state_exists") && crypto.GetStr("execution_mode") == "paper";
+        if (!stocks && !digital) return;
+        static string Status(string status) => status switch
         {
-            string tfSt = tf.GetStrOr("status", "OK");
-            rows.Add(new("美股 TradFi", "模拟盘净值 / 持仓", $"${tf.GetNum("equity_usd"):N2} ({tf.GetNum("active_positions_count"):0}笔)", tfSt, tfSt == "OK" ? 1 : -1));
-            rows.Add(new("美股 TradFi", "权重 L1 偏离度", $"{tf.GetNum("weight_l1_drift"):F3}", tf.GetNum("weight_l1_drift") > 0.5 ? "DRIFT" : "ALIGNED", tf.GetNum("weight_l1_drift") > 0.5 ? -1 : 1));
-            rows.Add(new("美股 TradFi", "避险仓实测 vs 理论", $"{tf.GetNum("safe_haven_actual_weight") * 100:F1}% / {tf.GetNum("theoretical_safe_haven_weight") * 100:F1}%", "AUDITED", 1));
-        }
-        var cr = d.GetObj("crypto");
-        if (cr.ValueKind == JsonValueKind.Object)
-        {
-            string crSt = cr.GetStrOr("status", "OK");
-            rows.Add(new("加密 Crypto", "当前 / 最大回撤", $"{cr.GetNum("current_drawdown_pct"):F2}% / {cr.GetNum("max_drawdown_pct"):F2}%", crSt, cr.GetNum("current_drawdown_pct") < 5 ? 1 : -1));
-            rows.Add(new("加密 Crypto", "已验证闭环成交", $"{cr.GetNum("verified_trades"):0} 笔", "VERIFIED", 1));
-        }
-        var lg = d.GetObj("live_gate");
-        if (lg.ValueKind == JsonValueKind.Object)
-        {
-            rows.Add(new("实盘观察锁", "双域模拟盘累计天数", $"{lg.GetNum("min_paper_days"):0} / {lg.GetNum("target_days", 90):0} 天 ({lg.GetNum("progress_pct"):F1}%)", lg.GetBool("passed") ? "UNLOCKED" : "PAPER_LOCK", lg.GetBool("passed") ? 1 : 0));
-        }
-        _gridDrift.SetRows(rows, r => [r.Domain, r.Metric, r.Value, r.Status], r => (0, r.Dir));
-    }
-
-    private void RenderAlt(JsonElement a)
-    {
-        double? y2s10s = a.GetDouble("yield_curve_2s10s_bps");
-        double? hyOas = a.GetDouble("hy_oas_pct");
-        double? vix = a.GetDouble("vix_close");
-        int secFilings = (int)a.GetNum("sec_filings_count");
-        int secEvents = (int)a.GetNum("sec_structured_events_count");
-
-        _altYieldVal.Text = $"{(y2s10s.HasValue ? $"{y2s10s.Value:+0.0;-0.0;0.0}bp" : "--")} / VIX {(vix.HasValue ? $"{vix.Value:F1}" : "--")}";
-        _altHyVal.Text = hyOas.HasValue ? $"{hyOas.Value:F2}%" : "--";
-        _altSecVal.Text = $"{secFilings} 份 / {secEvents} 事件";
-
-        var rows = new List<KvRow>
-        {
-            new("FRED 宏观", "美债 2s10s 收益率曲线", y2s10s.HasValue ? $"{y2s10s.Value:+0.0;-0.0;0.0} bps" : "--", y2s10s is < 0 ? "INVERTED" : "NORMAL", y2s10s is < 0 ? -1 : 1),
-            new("FRED 信用", "高收益债信用利差 (HY OAS)", hyOas.HasValue ? $"{hyOas.Value:F2}%" : "--", hyOas is > 5.0 ? "STRESS" : "CALM", hyOas is > 5.0 ? -1 : 1),
-            new("CBOE 波动率", "VIX 恐慌指数收盘", vix.HasValue ? $"{vix.Value:F2}" : "--", vix is > 25 ? "ELEVATED" : "NORMAL", vix is > 25 ? -1 : 1),
-            new("SEC 8-K/F4", $"公告与结构化事件 ({a.GetStr("sec_structured_latest_date")})", $"{secFilings} 份 / {secEvents} 条", "PIT-SAFE", 1),
-            new("OPRA 期权", $"期权快照覆盖 ({a.GetStr("opra_latest_date")})", $"{a.GetNum("opra_days"):0} 天 / {a.GetNum("opra_rows"):0} 行", "BUILDING", 1),
-            new("影子永续 L2", $"非盘中/总快照 ({a.GetStrOr("shadow_perp_latest_phase", "RTH")})", $"{a.GetNum("shadow_perp_non_rth_rows"):0} / {a.GetNum("shadow_perp_rows"):0} 行", "LIVE", 1),
-            new("加密衍生品", "4h 持仓量 / 费率覆盖率", $"{a.GetNum("crypto_4h_oi_coverage_pct"):F1}% / {a.GetNum("crypto_4h_fr_coverage_pct"):F1}%", "READY", 1),
+            "ALIGNED" => "已对齐", "WATCH" => "需关注", "DRIFT_ALERT" => "偏差告警",
+            "WARMING_UP" => "积累样本", _ => "待核实",
         };
-        _gridAlt.SetRows(rows, r => [r.Domain, r.Metric, r.Value, r.Status], r => (0, r.Dir));
+        var rows = new List<(string Market, string Name, string Value, string Status)>();
+        if (stocks)
+        {
+            string state = Status(tf.GetStr("status"));
+            rows.Add(("美股", "模拟净值 · 美元", N(tf, "equity_usd", "N2"), state));
+            rows.Add(("美股", "权重绝对偏差之和", N(tf, "weight_l1_drift", "F3"), state));
+            rows.Add(("美股", "避险权重 · 实际 / 理论", $"{N(tf, "safe_haven_actual_weight", "P1")} / {N(tf, "theoretical_safe_haven_weight", "P1")}", state));
+        }
+        if (digital)
+        {
+            string state = Status(crypto.GetStr("status"));
+            rows.Add((name, "当前 / 最大回撤", $"{N(crypto, "current_drawdown_pct", "F2", "%")} / {N(crypto, "max_drawdown_pct", "F2", "%")}", state));
+            rows.Add((name, "已核验 / 未核验成交", $"{N(crypto, "verified_trades")} / {N(crypto, "unverified_trades")}", state));
+            rows.Add((name, "费用偏差", On(crypto, "fee_verified") ? N(crypto, "fee_drift_pct", "F2", "%") : "—",
+                On(crypto, "fee_verified") ? "已核实" : "待核实"));
+        }
+        _driftStatusVal.Text = stocks && digital ? Status(d.GetStr("overall_status")) : "仅单个市场";
+        if (stocks && digital && d.GetObj("live_gate") is { ValueKind: JsonValueKind.Object } gate)
+            rows.Add(("共同记录", "观察天数 / 目标", $"{N(gate, "min_paper_days")} / {N(gate, "target_days")}", "仅参考"));
+        _gridDrift.SetRows(rows, r => [r.Market, r.Name, r.Value, r.Status]);
     }
 
-    private static Border KpiCard(string title, TextBlock val)
+    private void RenderAlt(JsonElement d)
     {
-        var sp = new StackPanel { Spacing = 3 };
-        sp.Children.Add(new TextBlock { Text = title, FontSize = 11, Classes = { "muted" } });
-        sp.Children.Add(val);
-        return new Border { Classes = { "bento-pane" }, Padding = new Thickness(12, 8), Child = sp };
-    }
-
-    private static Grid FourRow(Border a, Border b, Border c, Border d)
-    {
-        var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*,8,*") };
-        Grid.SetColumn(a, 0); Grid.SetColumn(b, 2); Grid.SetColumn(c, 4); Grid.SetColumn(d, 6);
-        g.Children.Add(a); g.Children.Add(b); g.Children.Add(c); g.Children.Add(d);
-        return g;
+        _altYieldVal.Text = _altHyVal.Text = _altSecVal.Text = "--";
+        _gridAlt.Clear();
+        if (!Current || !On(d) || !On(d, "db_exists")) return;
+        _altYieldVal.Text = $"{N(d, "yield_curve_2s10s_bps", "+0.0;-0.0;0.0")} / {N(d, "vix_close", "F1")}";
+        _altHyVal.Text = N(d, "hy_oas_pct", "F2", "%");
+        _altSecVal.Text = $"{N(d, "sec_filings_count")} / {N(d, "sec_structured_events_count")}";
+        var rows = new (string Name, string Detail, string Value)[]
+        {
+            ("监管公告", "结构化事件最新日期", d.GetStrOr("sec_structured_latest_date", "—")),
+            ("期权", $"快照覆盖    {d.GetStr("opra_latest_date")}", $"{N(d, "opra_days")} 天 / {N(d, "opra_rows")} 行"),
+            ("永续深度", "非盘中 / 总快照", $"{N(d, "shadow_perp_non_rth_rows")} / {N(d, "shadow_perp_rows")}"),
+            ("加密衍生品", "4 小时持仓量 / 费率覆盖", $"{N(d, "crypto_4h_oi_coverage_pct", "F1", "%")} / {N(d, "crypto_4h_fr_coverage_pct", "F1", "%")}"),
+        };
+        _gridAlt.SetRows(rows, r => [r.Name, r.Detail, r.Value]);
     }
 }

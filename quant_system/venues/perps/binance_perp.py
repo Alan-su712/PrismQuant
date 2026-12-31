@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from bisect import bisect_right
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -34,10 +35,13 @@ from quant_system.venues.perps.base import (
     ExchangeProfile,
     OrderBookImbalance,
     compute_orderbook_imbalance,
+    confirmed_stop_id,
     format_step_value,
     is_order_not_found_error,
     normalize_open_order_record,
     normalize_perp_client_order_id,
+    observed_funding_pct,
+    observed_perp_prices,
     parse_bool_flag,
     unconfigured_account_summary,
 )
@@ -50,6 +54,7 @@ MAX_HARD_LEVERAGE = 30
 HARD_MAX_LEVERAGE = MAX_HARD_LEVERAGE
 _ANNUALIZED_FUNDING_MULT = 3.0 * 365.0 * 100.0
 _FUNDING_INFO_TTL_SEC = 900.0
+_CLOSED_FUNDING: dict[str, tuple[tuple[int, int, int], int, tuple[float, ...]]] = {}
 
 BINANCE_PROFILE = ExchangeProfile(
     venue_id="binance",
@@ -156,7 +161,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             unwrap_fn=lambda p: unwrap_binance_payload(p, venue_label="Binance Futures"),
         )
 
-    def _signed_request(self, method: str, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None) -> Any:
+    def _signed_request(self, method: str, path: str, params: list[tuple[str, Any]] | dict[str, Any] | None = None,
+                        *, pre_submit_check: Callable[[], bool] | None = None) -> Any:
         if not self.has_credentials():
             raise BrokerError("auth", "未配置 Binance API Key / Secret（无法访问合约账户接口）")
         return execute_binance_signed_request(
@@ -172,6 +178,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             timeout=self.timeout,
             venue_label="Binance USD-M Futures",
             resync_fn=self.sync_server_time,
+            pre_submit_check=pre_submit_check,
             pre_sync_fn=self.sync_server_time if (self._auto_sync_time and not self._time_synced) else None,
             cache_key="binance_futures",
             clear_cache_on_drift=self._auto_sync_time,
@@ -249,6 +256,82 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             pass
         return dict(self._funding_interval_cache)
 
+    def settled_funding_4h(
+        self, symbol: str, closes_ms: list[int], as_of_ms: int, interval_sec: int | None,
+    ) -> list[float] | None:
+        """每根收盘只取截至那时的结算费率。末根使用决策时已公布的最后一笔。"""
+        if (interval_sec not in (3600, 7200, 14400, 28800) or len(closes_ms) != 360
+                or closes_ms[-1] != as_of_ms // 14_400_000 * 14_400_000
+                or any(b - a != 14_400_000 for a, b in zip(closes_ms, closes_ms[1:]))):
+            return None
+        sym = _norm_fapi_symbol(symbol)
+        period_ms = interval_sec * 1000
+        expected = as_of_ms // period_ms * period_ms
+        # 只复用默认公开源的已结算数据。切换数据源、周期或向过去回放时不借用缓存。
+        cacheable = self._auto_sync_time and self.base_url == DEFAULT_BINANCE_FAPI_URL
+        key = (closes_ms[-1], expected, interval_sec)
+        cached = _CLOSED_FUNDING.get(sym) if cacheable else None
+        if cached and cached[0] == key and cached[1] <= as_of_ms:
+            return list(cached[2])
+
+        cursor = closes_ms[0] - 28_800_000
+        times, rates = [], []
+        while cursor <= as_of_ms:
+            batch = self._public_request("/fapi/v1/fundingRate", {
+                "symbol": sym, "startTime": cursor, "endTime": as_of_ms, "limit": 200,
+            })
+            if not isinstance(batch, list) or len(batch) > 200:
+                return None
+            for row in batch:
+                if (not isinstance(row, dict) or row.get("symbol") != sym
+                        or row.get("rateType", "Regular") != "Regular"):
+                    return None
+                stamp = row.get("fundingTime")
+                rate = row.get("fundingRate")
+                if (type(stamp) is not int or not cursor <= stamp <= as_of_ms
+                        or stamp % 3_600_000 >= 60_000 or observed_funding_pct(rate) is None):
+                    return None
+                if times:
+                    hour = stamp // 3_600_000
+                    step = hour - times[-1] // 3_600_000
+                    if step not in (1, 2, 4, 8) or hour % step:
+                        return None
+                times.append(stamp)
+                rates.append(float(rate))
+                cursor = stamp + 1
+            if len(batch) < 200:
+                break
+        if not times or times[0] > closes_ms[0] or times[-1] // 3_600_000 != expected // 3_600_000:
+            return None
+        # 一档孤立的长间隔可能是漏报。没有连续结算证据时，不能据此推定周期变长。
+        gaps = [b // 3_600_000 - a // 3_600_000 for a, b in zip(times, times[1:])]
+        if any(gap > max(before, after) for before, gap, after in zip([0] + gaps, gaps, gaps[1:] + [0])):
+            return None
+        result = [rates[bisect_right(times, end) - 1] for end in closes_ms[:-1]] + [rates[-1]]
+        if cacheable:
+            _CLOSED_FUNDING[sym] = (key, as_of_ms, tuple(result))
+        return result
+
+    def funding_settlement(self, symbol: str, start_ms: int, end_ms: int) -> tuple[float, float] | None:
+        """只取本期已发布的单次资金费百分数与结算标记价。"""
+        sym = _norm_fapi_symbol(symbol)
+        end_ms = min(end_ms, start_ms + 59_999)
+        if end_ms < start_ms:
+            return None
+        rows = self._public_request("/fapi/v1/fundingRate", {
+            "symbol": sym, "startTime": start_ms, "endTime": end_ms, "limit": 2,
+        })
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            return None
+        row = rows[0]
+        stamp, mark = row.get("fundingTime"), row.get("markPrice")
+        if (row.get("symbol") != sym or row.get("rateType", "Regular") != "Regular"
+                or type(stamp) is not int or not start_ms <= stamp <= end_ms or isinstance(mark, bool)):
+            return None
+        rate = observed_funding_pct(row.get("fundingRate"))
+        price = _safe_float(mark, 0.)
+        return (rate, price) if rate is not None and math.isfinite(price) and price > 0 else None
+
     def premium_index(self, symbol: str | None = None) -> dict[str, dict[str, Any]]:
         params = {"symbol": _norm_fapi_symbol(symbol)} if symbol else None
         payload = self._public_request("/fapi/v1/premiumIndex", params)
@@ -273,6 +356,9 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 "index_price": index,
                 "basis_bps": round(basis_bps, 2),
                 "last_funding_rate": fr,
+                "observed_funding_pct": observed_funding_pct(row.get("lastFundingRate")),
+                "observed_at_ms": row.get("time"),
+                **observed_perp_prices(row.get("markPrice"), row.get("indexPrice")),
                 "last_funding_pct": round(fr * 100.0, 4),
                 "annualized_funding_pct": round(fr * ann_mult, 2),
                 "next_funding_ms": int(_safe_float(row.get("nextFundingTime"), 0.0)),
@@ -293,6 +379,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 out[sym] = {
                     "symbol": sym,
                     "last_price": _safe_float(row.get("lastPrice"), 0.0),
+                    "last_trade_id": row.get("lastId"),
+                    "observed_at_ms": row.get("closeTime"),
                     "price_change_pct": _safe_float(row.get("priceChangePercent"), 0.0),
                     "quote_volume_usd": _safe_float(row.get("quoteVolume"), 0.0),
                     "high_price": _safe_float(row.get("highPrice"), 0.0),
@@ -303,6 +391,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
     def open_interest_change(self, symbol: str, *, period: str = "15m", limit: int = 8) -> dict[str, Any]:
         sym = _norm_fapi_symbol(symbol)
         oi_now, oi_change_pct, oi_usd = 0.0, 0.0, 0.0
+        reported_usd = None
+        observed_at_ms = None
         try:
             hist = self._public_request(
                 "/futures/data/openInterestHist",
@@ -312,7 +402,10 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 first = _safe_float(hist[0].get("sumOpenInterest"), 0.0)
                 last = _safe_float(hist[-1].get("sumOpenInterest"), 0.0)
                 oi_now = last
+                observed_at_ms = hist[-1].get("timestamp")
                 oi_usd = _safe_float(hist[-1].get("sumOpenInterestValue"), 0.0)
+                if _safe_float(hist[-1].get("sumOpenInterestValue"), -1.0) >= 0.0:
+                    reported_usd = oi_usd
                 if first > 1e-12:
                     oi_change_pct = (last - first) / first * 100.0
         except Exception:  # noqa: BLE001
@@ -322,12 +415,16 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 cur = self._public_request("/fapi/v1/openInterest", {"symbol": sym})
                 if isinstance(cur, dict):
                     oi_now = _safe_float(cur.get("openInterest"), 0.0)
+                    observed_at_ms = cur.get("time")
+                    oi_usd, reported_usd = 0.0, None
             except Exception:  # noqa: BLE001
                 pass
         return {
             "symbol": sym,
             "open_interest": round(oi_now, 4),
             "open_interest_usd": round(oi_usd, 2),
+            "observed_open_interest_usd": reported_usd,
+            "observed_at_ms": observed_at_ms,
             "oi_change_pct": round(oi_change_pct, 3),
             "period": period,
         }
@@ -413,6 +510,12 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             out["configured"] = True
             return out
 
+        rows = acct.get("positions") if isinstance(acct, dict) else None
+        if not isinstance(rows, list) or any(
+            not isinstance(p, dict) or not str(p.get("symbol") or "").strip()
+            or not math.isfinite(to_float(p.get("positionAmt"), math.nan)) for p in rows
+        ):
+            return {**unconfigured_account_summary("合约持仓回报不完整"), "status": "error", "configured": True}
         wallet = _safe_float(acct.get("totalWalletBalance"), 0.0)
         unr = _safe_float(acct.get("totalUnrealizedProfit"), 0.0)
         margin_bal = _safe_float(acct.get("totalMarginBalance"), wallet + unr)
@@ -421,11 +524,9 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         margin_ratio = (maint / margin_bal * 100.0) if margin_bal > 1e-9 else 0.0
 
         active_pos: list[dict[str, Any]] = []
-        for p in acct.get("positions") or []:
-            if not isinstance(p, dict):
-                continue
-            amt = _safe_float(p.get("positionAmt"), 0.0)
-            if abs(amt) <= 1e-9:
+        for p in rows:
+            amt = float(p["positionAmt"])
+            if amt == 0:
                 continue
             entry = _safe_float(p.get("entryPrice"), 0.0)
             active_pos.append({
@@ -440,6 +541,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 "leverage": int(_safe_float(p.get("leverage"), 1.0)),
                 "margin_mode": "ISOLATED" if bool(p.get("isolated", False)) else "CROSS",
                 "position_side": str(p.get("positionSide") or "BOTH"),
+                **({"updateTime": p["updateTime"]} if "updateTime" in p else {}),
             })
 
         if active_pos:
@@ -484,7 +586,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             "message": "USDⓈ-M 合约账户只读同步正常",
         }
 
-    def ensure_isolated_and_leverage(self, symbol: str, leverage: int) -> dict[str, Any]:
+    def ensure_isolated_and_leverage(self, symbol: str, leverage: int, *, pre_submit_check: Callable[[], bool] | None = None) -> dict[str, Any]:
         sym = _norm_fapi_symbol(symbol)
         lev = int(leverage)
         if lev < 1 or lev > MAX_HARD_LEVERAGE:
@@ -492,12 +594,13 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 "rejected",
                 f"风控硬锁拦截：请求杠杆 {lev}x 超出 Binance 合约允许范围 [1x, {MAX_HARD_LEVERAGE}x]。",
             )
+        guard = {"pre_submit_check": pre_submit_check} if pre_submit_check is not None else {}
         try:
-            self._signed_request("POST", "/fapi/v1/marginType", {"symbol": sym, "marginType": "ISOLATED"})
+            self._signed_request("POST", "/fapi/v1/marginType", {"symbol": sym, "marginType": "ISOLATED"}, **guard)
         except BrokerError as err:
-            if "-4046" not in str(err) and "no need to change" not in str(err).lower():
+            if err.category != "rejected" or ("-4046" not in str(err) and "no need to change" not in str(err).lower()):
                 raise
-        lev_res = self._signed_request("POST", "/fapi/v1/leverage", {"symbol": sym, "leverage": lev})
+        lev_res = self._signed_request("POST", "/fapi/v1/leverage", {"symbol": sym, "leverage": lev}, **guard)
         return {"symbol": sym, "marginType": "ISOLATED", "leverage": lev, "exchange_ack": lev_res}
 
     def place_protected_entry(
@@ -513,6 +616,8 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         take_profit_price: float | None = None,
         post_only: bool = False,
         client_order_id: str | None = None,
+        pre_submit_check: Callable[[], bool] | None = None,
+        report_submission: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """先锁逐仓与杠杆 -> 下主开仓单 -> 强制挂载服务端 STOP_MARKET 硬止损（失败则立即回滚）。"""
         sym = _norm_fapi_symbol(symbol)
@@ -525,7 +630,29 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         if qty_f <= 0.0 or stop_f <= 0.0:
             raise BrokerError("rejected", "开仓数量与服务端硬止损价必须为有限正数 (> 0)")
 
-        self.ensure_isolated_and_leverage(sym, leverage)
+        def position_baseline() -> float | None:
+            try:
+                rows = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
+                if not isinstance(rows, list) or not rows:
+                    return None
+                exposure = 0.0
+                for row in rows:
+                    if not isinstance(row, dict) or row.get("symbol") != sym:
+                        return None
+                    amount = float(str(row.get("positionAmt")))
+                    if not math.isfinite(amount):
+                        return None
+                    if amount and exposure:
+                        return None  # 双向持仓不能净额抵消成空仓。
+                    exposure += amount
+                return exposure
+            except Exception:
+                return None
+
+        guard = {"pre_submit_check": pre_submit_check} if pre_submit_check is not None else {}
+        if guard and position_baseline() != 0.0:
+            raise BrokerError("rejected", "无法确认同标的空仓，禁止更改杠杆或开仓")
+        self.ensure_isolated_and_leverage(sym, leverage, **guard)
         if sym not in self._meta_cache and not self._has_custom_transport:
             try:
                 self.exchange_info()
@@ -548,20 +675,9 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         entry_cid = normalize_perp_client_order_id(
             client_order_id, prefix="PQBF", max_len=36, alnum_only=False
         )
-        # 下单前尝试捕获同标的有符号仓位基线，确保 STOP_MARKET 失败回滚时仅回滚本次同向增量，绝不误平既有仓位或触发反向 -2022。
-        baseline_signed_amt: float | None = None
-        try:
-            pre_risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
-            if isinstance(pre_risks, list):
-                base_sum = 0.0
-                for r in pre_risks:
-                    if isinstance(r, dict):
-                        r_sym = str(r.get("symbol") or sym).strip().upper()
-                        if r_sym == sym:
-                            base_sum += _safe_float(r.get("positionAmt"), 0.0)
-                baseline_signed_amt = base_sum
-        except Exception:  # noqa: BLE001
-            baseline_signed_amt = None
+        baseline_signed_amt = position_baseline()
+        if guard and baseline_signed_amt != 0.0:
+            raise BrokerError("rejected", "开仓前仓位变化或无法核实")
 
         entry_params: dict[str, Any] = {
             "symbol": sym,
@@ -581,18 +697,32 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         else:
             entry_params["type"] = "MARKET"
 
+        def send_entry() -> Any:
+            if report_submission is not None:
+                report_submission({
+                    "symbol": sym, "side": s_upper, "client_order_id": entry_cid,
+                    "requested_price": limit_price, "requested_quantity": qty_f,
+                    "sent_cid": entry_params["newClientOrderId"], "quantity": float(qty_str),
+                    "price": float(entry_params["price"]) if otype == "LIMIT" else None,
+                })
+            return self._signed_request("POST", "/fapi/v1/order", entry_params, **guard)
+
+        if pre_submit_check is not None:
+            guard["pre_submit_check"] = lambda: position_baseline() == 0.0 and pre_submit_check() is True
         try:
-            entry_res = self._signed_request("POST", "/fapi/v1/order", entry_params)
+            entry_res = send_entry()
         except BrokerError as err:
-            if post_only and otype == "LIMIT" and ("-5022" in str(err) or "post only" in str(err).lower()):
+            if err.category == "rejected" and post_only and otype == "LIMIT" and "-5022" in str(err):
                 nudge_tick = tick_sz if tick_sz > 0 else max(1e-6, float(limit_price) * 0.0002)
                 adj_px = float(limit_price) - 2.0 * nudge_tick if s_upper == "BUY" else float(limit_price) + 2.0 * nudge_tick
                 entry_params["price"] = format_step_value(adj_px, tick_sz, rounding=px_round) if tick_sz > 0 else _fmt_decimal(adj_px, 6)
                 entry_params["newClientOrderId"] = f"{entry_cid[:33]}_R1"
-                entry_res = self._signed_request("POST", "/fapi/v1/order", entry_params)
+                entry_res = send_entry()
             else:
                 raise
         active_cid = str(entry_params["newClientOrderId"])
+        if isinstance(entry_res, dict) and str(entry_res.get("status", "")).upper() == "REJECTED":
+            raise BrokerError("rejected", "交易所拒绝开仓")
         close_side = "SELL" if s_upper == "BUY" else "BUY"
         entry_sign = 1.0 if s_upper == "BUY" else -1.0
 
@@ -614,15 +744,21 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 # 基线未知或已有持仓时绝不发 closePosition=true，防止误平既有仓位或触发反向 -2022。
                 if not (
                     otype == "LIMIT"
+                    and s_err.category == "rejected"
                     and "-2022" in str(s_err)
-                    and baseline_signed_amt is not None
-                    and abs(baseline_signed_amt) <= 1e-9
+                    and baseline_signed_amt == 0.0
+                    and position_baseline() == 0.0
                 ):
                     raise
                 cp_params = {k: v for k, v in stop_params.items() if k not in {"quantity", "reduceOnly"}}
                 cp_params.update(closePosition="true", newClientOrderId=generate_client_order_id("PQSL"))
-                stop_res = self._signed_request("POST", "/fapi/v1/order", cp_params)
+                stop_res = self._signed_request("POST", "/fapi/v1/order", cp_params, **guard)
+            if not confirmed_stop_id(stop_res, sym, close_side, quantity=float(qty_str), stop_price=float(stop_str)):
+                raise BrokerError("rejected", "未确认有效的服务端止损")
         except Exception as stop_err:  # noqa: BLE001
+            if pre_submit_check is not None:
+                # 自动执行由持久化意图统一撤单和减仓，不能在适配器内先发一次无记录的回滚。
+                raise BrokerError("unknown", "止损结果未核实，须按原开仓意图对账") from stop_err
             rollback_res: Any = None
             try:
                 if otype == "LIMIT":
@@ -776,8 +912,11 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             "margin_mode": "ISOLATED",
             "leverage": int(leverage),
             "client_order_id": entry_params["newClientOrderId"],
+            "submitted_entry_price": float(entry_params["price"]) if otype == "LIMIT" else None,
+            "price_tick": tick_sz or 0.000001,
             "entry_order": entry_res,
             "stop_order": stop_res,
+            "submitted_stop_price": float(stop_str),
             "take_profit_order": tp_res,
         }
 
@@ -813,7 +952,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
         res = self._signed_request(
             "POST",
             "/fapi/v1/order",
-            {"symbol": sym, "side": close_side, "type": "MARKET", "quantity": qty_str, "reduceOnly": "true", "newClientOrderId": cid},
+            {"symbol": sym, "side": close_side, "type": "MARKET", "quantity": qty_str, "reduceOnly": "true", "newClientOrderId": cid, "newOrderRespType": "RESULT"},
         )
         return {"symbol": sym, "side": close_side, "quantity": qty_str, "client_order_id": cid, "order": res}
 
@@ -838,7 +977,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                     symbol=_norm_fapi_symbol(str(item.get("symbol") or symbol or "")),
                     side=item.get("side"),
                     order_type=item.get("type") or item.get("origType"),
-                    status=item.get("status") or "NEW",
+                    status=item.get("status") or "UNKNOWN",
                     reduce_only=parse_bool_flag(item.get("reduceOnly")),
                     close_position=parse_bool_flag(item.get("closePosition")),
                     price=_safe_float(item.get("price"), 0.0),
@@ -846,6 +985,7 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                     filled_quantity=_safe_float(item.get("executedQty"), 0.0),
                 )
             )
+            out[-1]["stop_price"] = to_float(item.get("stopPrice"), -1.0)
         return out
 
     def cancel_open_entry_order(
@@ -882,12 +1022,17 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
             raise
         return {
             "symbol": sym,
-            "order_id": str((res or {}).get("orderId") or order_id or "") if isinstance(res, dict) else str(order_id or ""),
+            "order_id": str(res.get("orderId") or "") if isinstance(res, dict) else "",
             "client_order_id": str((res or {}).get("clientOrderId") or norm_cid or client_order_id or "") if isinstance(res, dict) else (norm_cid or str(client_order_id or "")),
-            "status": str((res or {}).get("status") or "CANCELED").upper() if isinstance(res, dict) else "CANCELED",
+            "status": str(res.get("status") or "UNKNOWN").upper() if isinstance(res, dict) else "UNKNOWN",
             "executed_qty": _safe_float((res or {}).get("executedQty") if isinstance(res, dict) else 0.0, 0.0),
             "raw": res,
         }
+
+    def stop_price_text(self, symbol: str, price: float) -> str:
+        """发送和核对止损共用本地价格档位，不从回执倒推请求价格。"""
+        tick = float(self._meta_cache.get(_norm_fapi_symbol(symbol), {}).get("tick_size") or 0.)
+        return format_step_value(price, tick, rounding="nearest") if tick > 0 else _fmt_decimal(price, 6)
 
     def place_stop_market_order(
         self,
@@ -917,13 +1062,12 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 pass
         meta = self._meta_cache.get(sym)
         step_sz = float(meta.get("step_size") or 0.0) if meta else 0.0
-        tick_sz = float(meta.get("tick_size") or 0.0) if meta else 0.0
         qty_str = format_step_value(qty_f, step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(qty_f, 6)
-        stop_str = format_step_value(stop_f, tick_sz, rounding="nearest") if tick_sz > 0 else _fmt_decimal(stop_f, 6)
-        if to_float(qty_str, 0.0) <= 0.0:
-            raise BrokerError("rejected", f"{sym} 规整后止损数量为 0")
+        stop_str = self.stop_price_text(sym, stop_f)
+        if to_float(qty_str, 0.0) != qty_f or to_float(stop_str, 0.0) <= 0.0:
+            raise BrokerError("rejected", f"{sym} 取整后止损数量不能完整覆盖持仓或价格无效")
         cid = normalize_perp_client_order_id(client_order_id, prefix="PQSL", max_len=36, alnum_only=False)
-        return self._signed_request(
+        report = self._signed_request(
             "POST",
             "/fapi/v1/order",
             {
@@ -937,6 +1081,9 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
                 "newClientOrderId": cid,
             },
         )
+        if not isinstance(report, dict):
+            raise BrokerError("unknown", "止损回报异常")
+        return {**report, "submitted_stop_price": float(stop_str)}
 
     def cancel_order(self, symbol: str, order_id: str) -> dict[str, Any]:
         """按 orderId 精确撤销单笔订单（兼容 PrivateExecutionSyncManager）。"""
@@ -1002,27 +1149,52 @@ class BinanceFuturesClient(BaseOmniPerpAdapter):
     def flatten_position(self, symbol: str) -> dict[str, Any]:
         """先查仓并提交 reduceOnly 市价平仓单，全部平仓成功后才撤销残留保护单（严防平仓失败致止损被撤光裸奔）。"""
         sym = _norm_fapi_symbol(symbol)
-        risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
+        def amounts() -> list[float]:
+            risks = self._signed_request("GET", "/fapi/v2/positionRisk", {"symbol": sym})
+            if not isinstance(risks, list) or not risks or any(
+                not isinstance(row, dict) or row.get("symbol") != sym
+                or isinstance(row.get("positionAmt"), bool)
+                or not math.isfinite(to_float(row.get("positionAmt"), math.nan)) for row in risks
+            ):
+                raise BrokerError("unknown", "平仓数量无法核实，保留保护单")
+            return [float(row["positionAmt"]) for row in risks]
+
         step_sz = float((self._meta_cache.get(sym) or {}).get("step_size") or 0.0)
         closed = []
-        for r in (risks if isinstance(risks, list) else []):
-            if not isinstance(r, dict):
-                continue
-            amt = _safe_float(r.get("positionAmt"), 0.0)
-            if abs(amt) <= 1e-9:
+        for amt in amounts():
+            if amt == 0:
                 continue
             close_side = "SELL" if amt > 0 else "BUY"
             qty_str = format_step_value(abs(amt), step_sz, rounding="down") if step_sz > 0 else _fmt_decimal(abs(amt), 8)
-            if to_float(qty_str, 0.0) <= 0.0:
-                continue
+            if to_float(qty_str, 0.0) != abs(amt):
+                raise BrokerError("unknown", "无法按最小单位完整平仓，保留保护单")
             res = self._signed_request(
                 "POST",
                 "/fapi/v1/order",
-                {"symbol": sym, "side": close_side, "type": "MARKET", "quantity": qty_str, "reduceOnly": "true", "newClientOrderId": generate_client_order_id("PQFL")},
+                {"symbol": sym, "side": close_side, "type": "MARKET", "quantity": qty_str, "reduceOnly": "true", "newClientOrderId": generate_client_order_id("PQFL"), "newOrderRespType": "RESULT"},
             )
+            if (not isinstance(res, dict) or res.get("status") != "FILLED" or not res.get("orderId")
+                    or res.get("symbol") != sym or res.get("side") != close_side
+                    or isinstance(res.get("executedQty"), bool)
+                    or to_float(res.get("executedQty"), -1) != abs(amt)):
+                raise BrokerError("unknown", "平仓未全成，保留保护单")
             closed.append(res)
-        self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
-        return {"symbol": sym, "closed_orders": closed}
+        # 未结入场单可能在末次查仓与撤单之间成交。先核对挂单，再复查仓位。
+        pending = self._signed_request("GET", "/fapi/v1/openOrders", {"symbol": sym})
+        if not isinstance(pending, list) or any(
+            not isinstance(row, dict) or row.get("symbol") != sym
+            or not any(str(row.get(k)).lower() == "true" for k in ("reduceOnly", "closePosition"))
+            for row in pending
+        ):
+            raise BrokerError("unknown", "入场挂单未排除，保留保护单")
+        if any(amounts()):
+            raise BrokerError("unknown", "仍有仓位，保留保护单")
+        cancel = self._signed_request("DELETE", "/fapi/v1/allOpenOrders", {"symbol": sym})
+        if not isinstance(cancel, dict) or str(cancel.get("code")) != "200":
+            raise BrokerError("unknown", "平仓后挂单清理未确认")
+        if any(amounts()):
+            raise BrokerError("unknown", "清理后发现仓位，必须立即对账")
+        return {"symbol": sym, "closed_orders": closed, "flat_confirmed": True}
 
 
 class BinanceOptionsAndAlphaClient(BaseOmniPerpAdapter):
@@ -1192,6 +1364,14 @@ class BinanceOmniAdapter:
     def premium_index(self, symbol: str | None = None) -> dict[str, dict[str, Any]]:
         return self.futures.premium_index(symbol)
 
+    def settled_funding_4h(
+        self, symbol: str, closes_ms: list[int], as_of_ms: int, interval_sec: int | None,
+    ) -> list[float] | None:
+        return self.futures.settled_funding_4h(symbol, closes_ms, as_of_ms, interval_sec)
+
+    def funding_settlement(self, symbol: str, start_ms: int, end_ms: int) -> tuple[float, float] | None:
+        return self.futures.funding_settlement(symbol, start_ms, end_ms)
+
     def ticker_24hr(self, symbol: str | None = None) -> dict[str, dict[str, Any]]:
         return self.futures.ticker_24hr(symbol)
 
@@ -1232,8 +1412,16 @@ class BinanceOmniAdapter:
         stop_price: float,
         take_profit_price: float | None = None,
         client_order_id: str | None = None,
+        pre_submit_check: Callable[[], bool] | None = None,
+        report_submission: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         new_cid = str(client_order_id or generate_client_order_id("PQBF"))
+
+        def remember(terms: dict[str, Any]) -> None:
+            if report_submission is not None:
+                report_submission(terms)
+            self.last_entry_submission = terms
+
         return self.futures.place_protected_entry(
             symbol=symbol,
             side=side,
@@ -1245,6 +1433,8 @@ class BinanceOmniAdapter:
             take_profit_price=take_profit_price,
             post_only=True,
             client_order_id=new_cid,
+            pre_submit_check=pre_submit_check,
+            report_submission=remember,
         )
 
     def reduce_position(

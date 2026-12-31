@@ -502,6 +502,23 @@ def _compute_cvar5_std_ratio(ls_returns: np.ndarray) -> tuple[float, float, floa
     return med, cvar_5, float(ratio)
 
 
+def _long_short_path(
+    factor: np.ndarray, tradable: np.ndarray, returns: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, int]:
+    """当期先定权再计价。缺价腿保留原权重，仅汇总能计价的贡献并单列缺口。"""
+    valid = tradable & np.isfinite(factor)
+    count = valid.sum(axis=1, keepdims=True)
+    mean = np.where(valid, factor, 0.0).sum(axis=1, keepdims=True) / np.maximum(count, 1)
+    centered = np.where(valid & (count >= 4), factor - mean, 0.0)
+    norm = np.abs(centered).sum(axis=1, keepdims=True)
+    weights = np.divide(centered, norm, out=np.zeros_like(centered), where=norm > 1e-12)
+    turnover = np.abs(np.diff(weights, axis=0, prepend=0.0)).sum(axis=1)
+    priced = np.isfinite(returns)
+    unpriced = int(np.count_nonzero((weights != 0.0) & ~priced))
+    gross = (weights * np.where(priced, returns, 0.0)).sum(axis=1)
+    return gross, turnover, unpriced
+
+
 def diagnose_factor_autopsy(
     formula: str,
     factor_mat_is: np.ndarray,
@@ -575,7 +592,7 @@ def diagnose_factor_autopsy(
         mask = np.zeros((t_eff, n_assets), dtype=bool)
         mask[:t_m, :n_m] = raw_mask[:t_m, :n_m]
     else:
-        mask = np.isfinite(f_slice) & np.isfinite(r_slice)
+        mask = np.isfinite(f_slice)
 
     f_is = np.where(mask, f_slice, np.nan)
     r_is = np.where(mask, r_slice, np.nan)
@@ -615,47 +632,12 @@ def diagnose_factor_autopsy(
     ar1 = float(ar1_info["rho_1"])
 
     # 3) 截面美元中性多空组合：计算扣费净夏普与左尾 5% CVaR/std 比值
-    dir_sign = 1.0 if gross_ic_mean >= 0.0 else -1.0
+    # 按公式本身的方向记账，不能用全段相关性反转早期仓位。
     ret_for_ls = ret1_is if ret1_is is not None else r_is
     step_scale = 1.0 if (ret1_is is not None or h == 1) else (1.0 / float(h))
-
-    ls_raw_list: list[float] = []
-    ls_net_list: list[float] = []
-    prev_w_dir = np.zeros(n_assets, dtype=np.float64)
-
-    for t in range(t_eff):
-        row_m = mask[t] & np.isfinite(f_is[t]) & np.isfinite(ret_for_ls[t])
-        if int(np.sum(row_m)) < 4:
-            # 不可交易或截面不足时清空持仓并计入同频平仓换手费
-            if float(np.sum(np.abs(prev_w_dir))) > 0.0:
-                close_cost = float(np.sum(np.abs(prev_w_dir))) * fee_rate * step_scale
-                ls_raw_list.append(0.0)
-                ls_net_list.append(-close_cost)
-                prev_w_dir = np.zeros(n_assets, dtype=np.float64)
-            continue
-        vals = f_is[t, row_m]
-        centered = vals - float(np.mean(vals))
-        l1 = float(np.sum(np.abs(centered)))
-        if l1 <= 1e-12:
-            continue
-        w_raw = np.zeros(n_assets, dtype=np.float64)
-        w_raw[row_m] = centered / l1
-        w_dir = dir_sign * w_raw
-
-        rets_t = ret_for_ls[t]
-        raw_ret_t = float(np.dot(w_raw[row_m], rets_t[row_m])) * step_scale
-        gross_dir_t = float(np.dot(w_dir[row_m], rets_t[row_m])) * step_scale
-        turnover_t = float(np.sum(np.abs(w_dir - prev_w_dir)))
-        net_dir_t = gross_dir_t - turnover_t * fee_rate * step_scale
-        prev_w_dir = w_dir
-
-        if math.isfinite(raw_ret_t):
-            ls_raw_list.append(raw_ret_t)
-        if math.isfinite(net_dir_t):
-            ls_net_list.append(net_dir_t)
-
-    ls_raw_arr = np.asarray(ls_raw_list, dtype=np.float64)
-    ls_net_arr = np.asarray(ls_net_list, dtype=np.float64)
+    gross, turnover, unpriced = _long_short_path(f_is, mask, ret_for_ls)
+    ls_raw_arr = gross * step_scale
+    ls_net_arr = (gross - turnover * fee_rate) * step_scale
 
     if ls_net_arr.size >= 5:
         net_mu = float(np.mean(ls_net_arr))
@@ -749,7 +731,12 @@ def diagnose_factor_autopsy(
     gp_details: dict[str, Any] | None = None
     gp_tau: int | None = None
 
-    if abs(gross_hac_t) >= 2.0 and sign_consistency >= 0.60 and ar1 < 0.70 and net_sharpe_is <= 0.15:
+    if unpriced:
+        cause = "INCOMPLETE_MARKS"
+        bury_in_graveyard = False
+        summary_cn = f"有 {unpriced} 个非零仓位缺少后续估值，暂停归因、修复和晋级。"
+    elif (gross_hac_t >= 2.0 and sign_consistency >= 0.60 and ar1 < 0.70 and net_sharpe_is <= 0.15
+          and float(np.mean(ls_raw_arr)) > 0 and fee_rate > 0):
         cause = "FRICTION_KILLED"
         gp_details = derive_gp2013_closed_form_tau(f_is, fee_bps=fee_bps)
         gp_tau = int(gp_details["tau_gp"])
@@ -805,7 +792,8 @@ def diagnose_factor_autopsy(
         "formula": clean_formula,
         "gross_ic_mean": round(float(gross_ic_mean), 6),
         "gross_hac_t": round(float(gross_hac_t), 4),
-        "net_sharpe_is": round(float(net_sharpe_is), 4),
+        "unpriced_positions": unpriced,
+        "net_sharpe_is": None if unpriced else round(float(net_sharpe_is), 4),
         "ar1": round(float(ar1), 4),
         "sign_consistency": round(float(sign_consistency), 4),
         "cvar_5_std_ratio": round(float(cvar_5_std_ratio), 4),

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import threading
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -349,15 +350,24 @@ def test_maker_post_only_and_twap_vwap_slicer_saves_friction() -> None:
     assert sum(s["notional_usd"] for s in p_vwap["slices"]) == pytest.approx(8_000.0, abs=0.05)
 
 
-def test_dispatcher_cumulative_trials_dsr_and_cross_market_gate(tmp_path: Path) -> None:
+@pytest.mark.parametrize("receipt_fraction_ns", [0, 941_992_401])
+def test_dispatcher_cumulative_trials_dsr_and_cross_market_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, receipt_fraction_ns: int,
+) -> None:
+    from quant_system.research_os import data_warehouse as wh
+
     base = tmp_path / "ros"
     db_path = base / "market_warehouse.duckdb"
     tradfi_panel = generate_correlated_universe_benchmark(["SPY", "QQQ", "NVDA", "AAPL", "MSFT", "AMZN"], interval="15m", count=320)
+    # 固定两次检查的时钟，分别覆盖已可见和下一秒才可见的收据。
+    t0 = 1796000000
+    last = max(t0 + 320 * 900, tradfi_panel["SPY"][-1]["t"] + 900)
+    now_ns = (last + 3600) * 10**9 + receipt_fraction_ns
+    monkeypatch.setattr(wh, "_receipt_ns", lambda: now_ns)
     for sym, bars in tradfi_panel.items():
         upsert_rich_bars("tradfi", sym, "15m", bars, db_path=db_path, source="yahoo_5m_bvc")
 
     # 在 DuckDB 对侧写入剧烈反趋势撕扯崩盘加密仓，检验跨市场门禁是否会当场枪毙晋升
-    t0 = 1796000000
     for idx, sym in enumerate(["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"]):
         px = 100.0 * (idx + 1)
         bad_bars: list[dict[str, Any]] = []
@@ -390,7 +400,15 @@ def test_dispatcher_cumulative_trials_dsr_and_cross_market_gate(tmp_path: Path) 
     assert r1["evolution"]["promoted"] is False
     assert "跨市场空间盲测失败" in str(r1["evolution"]["verdict_cn"])
 
+    now_ns += 10**9
     r2 = disp.run_cycle_sync(market="tradfi", interval="15m", force_sync=False, use_llm=False, trigger="evo_trials_inc")
+    assert r2["evolution"]["promoted"] is False
+    if receipt_fraction_ns:
+        assert r2["idle"] and r2["requires_revalidation"]
+        assert r2["evolution"]["scientific_gate_reasons"] == ["VALIDATION_INPUT_CHANGED"]
+        assert r2["evolution"]["cumulative_trials"] == r1["evolution"]["cumulative_trials"]
+        return
+    assert r2["diagnostic_only"] is True
     assert r2["evolution"]["cumulative_trials"] > r1["evolution"]["cumulative_trials"]
 
 
@@ -428,11 +446,12 @@ def test_shadow_paper_backtest_parity_auditor_detects_clean_and_poisoned_drift(t
     # 1) 同代码重放应完全干净对齐
     clean_audit = bridge.audit_paper_backtest_parity(panel_override=panel)
     assert clean_audit["ok"] is True
-    assert clean_audit["verdict"] == "VERIFIED_CLEAN"
+    assert clean_audit["verdict"] == "DIAGNOSTIC_ONLY"
+    assert not clean_audit["timing_verified"]
     assert clean_audit["signal_agreement_pct"] >= 95.0
     assert clean_audit["weight_l1_drift"] < 0.05
     promo_ok = bridge.promote_to_live_candidate(note="clean parity check", force=False)
-    assert promo_ok["ok"] is True
+    assert not promo_ok["ok"] and not bridge.list_live_candidates()
 
     # 2) 人为注入信号漂移/重绘毒素（模拟模拟盘实际建仓与回测重跑结果背道而驰）
     bridge._state["parity_history"][-1]["target_weights"] = {"TSLA": 0.90}
@@ -495,6 +514,15 @@ def test_red_team_llm_auditor_and_http_endpoints(tmp_path: Path) -> None:
     assert by_id["cross_market_spatial_blind"]["status"] == "KILL"
     assert by_id["paper_parity_and_execution"]["status"] == "KILL"
 
+    # 仅在隔离仓给这批合成分钟线设置截至当时的接收时间。
+    from quant_system.research_os.data_warehouse import warehouse_connection
+    db_path = tmp_path / "research_os" / "market_warehouse.duckdb"
+    bars = [dict(b, t=1577836800 + i * 900, source="yahoo_5m_bvc")
+            for i, b in enumerate(_make_panel(("SPY",), count=320, interval_sec=900)["SPY"])]
+    upsert_rich_bars("tradfi", "SPY", "15m", bars, db_path=db_path, source="yahoo_5m_bvc")
+    with warehouse_connection(db_path) as con:
+        con.execute("UPDATE rich_bar_versions SET available_ts=ts+901, received_ns=(ts+901)*1000000000")
+
     # HTTP 端点联调验证
     srv = create_server(
         "127.0.0.1",
@@ -532,15 +560,22 @@ def test_red_team_llm_auditor_and_http_endpoints(tmp_path: Path) -> None:
         st2, step_res = _post("/api/research/shadow/step", {})
         assert st2 == 200 and step_res["ok"] is True
 
-        st3, parity_res = _post("/api/research/shadow/parity-audit", {})
-        assert st3 == 200 and parity_res["ok"] is True
-        assert parity_res["verdict"] in {"VERIFIED_CLEAN", "DRIFT_WARNING", "POISON_DETECTED_BLOCK"}
+        # 接收时点被改到决策之后，原影跑必须返回明确的未验证结果。
+        with warehouse_connection(db_path) as con:
+            con.execute("UPDATE rich_bar_versions SET available_ts=4102444800, received_ns=4102444800000000000")
+        with pytest.raises(urllib.error.HTTPError) as failure:
+            _post("/api/research/shadow/parity-audit", {})
+        with failure.value as response:
+            assert response.code == 400
+            parity_res = json.loads(response.read())
+        assert not parity_res["ok"] and parity_res["verdict"] == "UNVERIFIED"
+        assert not parity_res["timing_verified"]
     finally:
         srv.shutdown()
         srv.server_close()
 
 
-def test_fast_backtest_custom_date_range_and_three_tier_cache_speed(tmp_path: Path) -> None:
+def test_fast_backtest_custom_date_range_and_three_tier_cache_speed(tmp_path: Path, monkeypatch) -> None:
     """验证快速回测自定义日期区间（DuckDB SQL 索引直切 + 边界校验）与三级缓存极速命中。"""
     from quant_system.research_os.data_warehouse import get_symbol_date_range
     from quant_system.research_os.service import run_two_stage_simulation_service
@@ -564,7 +599,18 @@ def test_fast_backtest_custom_date_range_and_three_tier_cache_speed(tmp_path: Pa
             "tbv": 1350.0 if (i % 5 < 3) else 1150.0,
             "tbqv": (1350.0 if (i % 5 < 3) else 1150.0) * px,
         })
-    upsert_rich_bars("crypto", "BTCUSDT", "1h", bars, db_path=db_path, source="binance_rich")
+    # 截至 19 日最后一秒，最后一根小时线仍未闭合。次日收齐后再补其余行。
+    from quant_system.research_os import data_warehouse as wh
+    cutoff = t0 + 19 * 86400 - 1
+    monkeypatch.setattr(wh, "_receipt_ns", lambda: cutoff * 10**9)
+    upsert_rich_bars("crypto", "BTCUSDT", "1h", bars[:19*24-1], db_path=db_path, source="binance_rich")
+    monkeypatch.setattr(wh, "_receipt_ns", lambda: (cutoff+1) * 10**9)
+    upsert_rich_bars("crypto", "BTCUSDT", "1h", bars[19*24-1:19*24], db_path=db_path, source="binance_rich")
+    monkeypatch.setattr(wh, "_receipt_ns", lambda: (t0+40*86400) * 10**9)
+    upsert_rich_bars("crypto", "BTCUSDT", "1h", bars[19*24:], db_path=db_path, source="binance_rich")
+    complete = wh.load_rich_bars_from_warehouse("crypto", "BTCUSDT", "1h", start_ts=t0+9*86400,
+                                                end_ts=cutoff, as_of_ts=cutoff+1, db_path=db_path)
+    assert len(complete) == 240
 
     # 1) 毫秒级仓内日期边界查询
     bounds = get_symbol_date_range("crypto", "BTCUSDT", "1h", db_path=db_path)
@@ -600,7 +646,7 @@ def test_fast_backtest_custom_date_range_and_three_tier_cache_speed(tmp_path: Pa
     assert cold["date_range"]["start_date"] == "2026-01-10"
     assert cold["date_range"]["end_date"] == "2026-01-19"
     assert cold["date_range"]["short_window_caution"] is True
-    assert cold["sample_bars"] == 240
+    assert cold["sample_bars"] == 239
     assert cold["data_meta"]["available_range"]["min_date"] == "2026-01-01"
     assert cold["data_meta"]["applied_range"]["custom_filtered"] is True
 

@@ -584,9 +584,11 @@ def test_get_altdata_warehouse_summary_aggregates_all_tables(tmp_path: Path) -> 
     summary = get_altdata_warehouse_summary(db_path=db)
     assert summary["ok"] is True
     assert summary["db_exists"] is True
-    assert summary["opra_days"] == 2
+    assert summary["opra_stored_days"] == 2
     assert summary["opra_rows"] == 3
-    assert summary["opra_latest_date"] == "2026-07-15"
+    assert summary["opra_stored_latest_date"] == "2026-07-15"
+    assert summary["opra_days"] == 0
+    assert summary["opra_latest_date"] is None
     assert summary["shadow_perp_days"] == 2
     assert summary["shadow_perp_rows"] == 2
     assert summary["shadow_perp_latest_utc"] == "2026-07-15T21:00:00+00:00"

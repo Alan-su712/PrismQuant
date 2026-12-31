@@ -1,4 +1,4 @@
-using System.Text.Json;
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -8,12 +8,7 @@ using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Controls;
 
-/// <summary>
-/// Lumen Time-Machine · 60fps 策略逐帧复盘影院：
-/// - 载入任意美股/加密真实历史 K 线，支持 1× / 5× / 20× 倍速播放、暂停、单根步进与时间轴拖拽
-/// - 同步动态推演 K 线走势、双均线趋势信号、当前体制与累计策略模拟净值曲线
-/// </summary>
-public sealed class LumenTimeMachineControl : UserControl
+public sealed class LumenTimeMachineControl : UserControl, IDisposable
 {
     private readonly WorkstationHost _host;
     private readonly ComboBox _cmbMarket;
@@ -21,14 +16,22 @@ public sealed class LumenTimeMachineControl : UserControl
     private readonly ComboBox _cmbInterval;
     private readonly Button _btnPlay;
     private readonly Slider _timelineSlider;
-    private readonly TextBlock _txtHud = new() { Text = "点击「载入历史」开启逐帧复盘影院", FontSize = 11.5, Classes = { "mono", "muted" }, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _txtRegime = new() { Text = "体制：--", FontSize = 11.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _txtStats = new() { Text = "累计收益 -- · 最大回撤 -- · 交易 0 笔", FontSize = 11.5, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly MarketChannelPicker _source;
+    private readonly TextBlock _txtHud = new() { FontSize = UiScale.Caption, Classes = { "muted" }, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _txtRegime = new() { FontSize = UiScale.Caption, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _txtStats = new() { FontSize = UiScale.Caption, Classes = { "mono" }, VerticalAlignment = VerticalAlignment.Center };
     private readonly KlineChartControl _kline = new() { ShowMa20 = true, ShowEma50 = true, ShowMacd = true, ShowRsi = false };
-    private readonly LineChartControl _eqChart = new() { EmptyText = "播放后同步推进策略逐帧净值轨迹" };
+    private readonly LineChartControl _eqChart = new() { EmptyText = "载入历史后查看示例策略净值" };
     private readonly Dictionary<int, Button> _speedBtns = new();
 
-    private readonly DispatcherTimer _playTimer = new() { Interval = TimeSpan.FromMilliseconds(160) };
+    private readonly DispatcherTimer _playTimer = new() { Interval = TimeSpan.FromMilliseconds(25) };
+    private readonly long _session = DesktopCacheService.SessionVersion;
+    private readonly Stopwatch _clock = new();
+    private readonly List<bool> _positions = [];
+    private int _start, _revision;
+    private bool _disposed, _loading;
+    private string _sourceName = "";
+    private string Market => UiFactory.GetComboTag(_cmbMarket, "tradfi");
     private List<CandleBar> _allBars = [];
     private List<double> _simEq = [];
     private List<string> _simLabels = [];
@@ -41,85 +44,91 @@ public sealed class LumenTimeMachineControl : UserControl
     {
         _host = host;
 
-        _cmbMarket = UiFactory.MakeCombo([("美股 TradFi", "tradfi"), ("加密永续 Crypto", "crypto")], 136, 0);
-        _txtSymbol = UiFactory.MakeInput("NVDA / BTCUSDT", 112, mono: true);
+        _cmbMarket = UiFactory.MakeCombo([("美股", "tradfi"), ("加密", "crypto")], 84, 0);
+        _source = new MarketChannelPicker(host, Market);
+        _txtSymbol = UiFactory.MakeSearch("标的代码", 136);
         _txtSymbol.Text = "NVDA";
-        _cmbInterval = UiFactory.MakeCombo([("1d 日线", "1d"), ("1h 小时", "1h"), ("15m 分钟", "15m")], 96, 1);
+        _cmbInterval = UiFactory.MakeCombo([("日线", "1d"), ("1 小时", "1h"), ("15 分钟", "15m")], 98, 1);
 
-        var bLoad = new Button { Content = "载入历史", Classes = { "primary" }, Padding = new Thickness(11, 4), FontSize = 11.5 };
+        var bLoad = new Button { Content = "载入历史", Classes = { "primary" }, Padding = new Thickness(12, 5) };
         bLoad.Click += async (_, _) => await LoadHistoryAsync();
-
-        var bReset = new Button { Content = "⏮", Classes = { "ghost" }, Padding = new Thickness(8, 3), FontSize = 12 };
-        bReset.Click += (_, _) => { StopPlay(); SetFrame(Math.Min(30, _allBars.Count)); };
-        var bPrev = new Button { Content = "◀", Classes = { "ghost" }, Padding = new Thickness(8, 3), FontSize = 11 };
+        var bReset = new Button { Content = "起点", Classes = { "ghost" } };
+        bReset.Click += (_, _) => { StopPlay(); SetFrame(1); };
+        var bPrev = new Button { Content = "上一根", Classes = { "ghost" } };
         bPrev.Click += (_, _) => { StopPlay(); SetFrame(_cursor - 1); };
-        _btnPlay = new Button { Content = "▶ 播放", Classes = { "success" }, Padding = new Thickness(12, 4), FontSize = 11.5, MinWidth = 74 };
+        _btnPlay = new Button { Content = "播放", Classes = { "seg-active" }, MinWidth = 62 };
         _btnPlay.Click += (_, _) => TogglePlay();
-        var bNext = new Button { Content = "▶", Classes = { "ghost" }, Padding = new Thickness(8, 3), FontSize = 11 };
+        var bNext = new Button { Content = "下一根", Classes = { "ghost" } };
         bNext.Click += (_, _) => { StopPlay(); SetFrame(_cursor + 1); };
 
-        var speedSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+        var speedSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit, VerticalAlignment = VerticalAlignment.Center };
         foreach (int sp in new[] { 1, 5, 20 })
         {
             int cap = sp;
-            var sb = new Button { Content = $"{sp}×", Classes = { sp == _speed ? "seg-active" : "seg" }, Padding = new Thickness(7, 2.5), FontSize = 11 };
+            var sb = new Button { Content = $"{sp}×", Classes = { sp == _speed ? "seg-active" : "seg" }, Padding = new Thickness(7, 2.5), FontSize = UiScale.Caption };
             sb.Click += (_, _) => SetSpeed(cap);
             _speedBtns[sp] = sb;
             speedSp.Children.Add(sb);
         }
 
-        var topSp = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        foreach (Control c in new Control[] { _cmbMarket, _txtSymbol, _cmbInterval, bLoad, bReset, bPrev, _btnPlay, bNext, speedSp })
+        var tools = new WrapPanel { Margin = new Thickness(10, 4, 8, 0) };
+        foreach (Control c in new Control[] { _cmbMarket, _source, _txtSymbol, _cmbInterval, bLoad, bReset, bPrev, _btnPlay, bNext, speedSp })
         {
-            c.Margin = new Thickness(0, 0, 6, 2);
-            topSp.Children.Add(c);
+            c.Margin = new Thickness(0, 0, 5, 4);
+            tools.Children.Add(c);
         }
 
-        var hudBar = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), ColumnSpacing = 12, Margin = new Thickness(10, 4, 10, 4) };
-        Grid.SetColumn(_txtHud, 0); Grid.SetColumn(_txtRegime, 1); Grid.SetColumn(_txtStats, 2);
-        hudBar.Children.Add(_txtHud); hudBar.Children.Add(_txtRegime); hudBar.Children.Add(_txtStats);
-
-        _timelineSlider = new Slider { Minimum = 20, Maximum = 240, Value = 20, Margin = new Thickness(12, 0, 12, 4) };
+        _timelineSlider = new Slider { Minimum = 1, Maximum = 2, Value = 1, IsEnabled = false, Margin = new Thickness(10, 0) };
         _timelineSlider.PropertyChanged += (_, e) =>
         {
-            if (!_suppressSlider && e.Property == Slider.ValueProperty && _allBars.Count > 20)
-                SetFrame((int)Math.Round(_timelineSlider.Value));
+            if (_suppressSlider || e.Property != Slider.ValueProperty || _allBars.Count == 0) return;
+            StopPlay();
+            SetFrame((int)Math.Round(_timelineSlider.Value));
         };
-
-        var topCard = new Border { Classes = { "bento-pane" }, Padding = new Thickness(10, 7), Margin = new Thickness(10, 8, 10, 6), Child = topSp };
-        var scrubberStack = new StackPanel();
-        scrubberStack.Children.Add(hudBar);
-        scrubberStack.Children.Add(_timelineSlider);
-        var scrubCard = new Border { Classes = { "bento-pane" }, Padding = new Thickness(4, 3), Margin = new Thickness(10, 0, 10, 8), Child = scrubberStack };
-
-        var chartsGrid = new Grid
+        var price = UiFactory.BentoPane("历史行情", _txtHud, _kline);
+        var summary = new StackPanel
         {
-            RowDefinitions = { UiFactory.RowStar(1.55, 280), UiFactory.RowFixed(8), UiFactory.RowStar(0.85, 165) },
-            Margin = new Thickness(10, 0, 10, 10),
+            Orientation = Orientation.Horizontal, Spacing = UiScale.Section, Children = { _txtRegime, _txtStats },
         };
-        var pK = UiFactory.BentoPane("Lumen Time-Machine · 逐帧 K 线与 MA20/EMA50/MACD 回放", null, _kline);
-        var pE = UiFactory.BentoPane("同步策略净值与最大回撤演进轨迹", null, _eqChart);
-        var spH = UiFactory.BentoSplitRow();
-        Grid.SetRow(pK, 0); Grid.SetRow(spH, 1); Grid.SetRow(pE, 2);
-        chartsGrid.Children.Add(pK); chartsGrid.Children.Add(spH); chartsGrid.Children.Add(pE);
-
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
-        Grid.SetRow(topCard, 0); Grid.SetRow(scrubCard, 1); Grid.SetRow(chartsGrid, 2);
-        root.Children.Add(topCard); root.Children.Add(scrubCard); root.Children.Add(chartsGrid);
+        var equity = UiFactory.BentoPane("示例净值", summary, _eqChart);
+        var note = new TextBlock
+        {
+            Text = "仅回放已完成的周期。满 50 根后，MA20 高于 EMA50 持有多头，否则空仓。次根开盘成交，每次买卖扣 0.04%，不会下单。",
+            FontSize = UiScale.Caption, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12, 3, 10, 6),
+        };
+        var root = new Grid { RowDefinitions = { new RowDefinition(GridLength.Auto), UiFactory.RowStar(2, 168), new RowDefinition(GridLength.Auto),
+            UiFactory.RowStar(1, 110), new RowDefinition(GridLength.Auto) } };
+        foreach (var c in new Control[] { tools, price, _timelineSlider, equity, note })
+        {
+            Grid.SetRow(c, root.Children.Count);
+            root.Children.Add(c);
+        }
         Content = root;
 
+        _cmbMarket.SelectionChanged += (_, _) =>
+        {
+            _source.Sync(Market);
+            _txtSymbol.Text = Market == "crypto" ? "BTCUSDT" : "NVDA";
+            Clear();
+        };
+        _txtSymbol.TextChanging += (_, _) => Clear();
+        _txtSymbol.KeyDown += async (_, e) =>
+        {
+            if (e.Key != Avalonia.Input.Key.Enter) return;
+            e.Handled = true;
+            await LoadHistoryAsync();
+        };
+        _cmbInterval.SelectionChanged += (_, _) => Clear();
+        _host.ChannelChanged += SourceChanged;
         _playTimer.Tick += (_, _) =>
         {
-            if (!_playing || _allBars.Count == 0) return;
-            int step = _speed >= 20 ? 3 : 1;
-            if (_cursor + step >= _allBars.Count)
-            {
-                SetFrame(_allBars.Count);
-                StopPlay();
-            }
-            else SetFrame(_cursor + step);
+            if (!_playing || !IsEffectivelyVisible || _session != DesktopCacheService.SessionVersion) { StopPlay(); return; }
+            int next = _start + (int)(_clock.Elapsed.TotalMilliseconds * _speed / 160);
+            if (next > _cursor) SetFrame(next);
+            if (_cursor >= _allBars.Count) StopPlay();
         };
-        DetachedFromVisualTree += (_, _) => StopPlay();
+        DetachedFromVisualTree += (_, _) => Deactivate();
+        Clear();
     }
 
     public void ApplyTheme(bool isLight, bool isGlass = true)
@@ -130,138 +139,149 @@ public sealed class LumenTimeMachineControl : UserControl
         _eqChart.IsLightTheme = isLight;
     }
 
-    private void SetSpeed(int sp)
+    private void SourceChanged(string market)
     {
-        _speed = sp;
-        foreach (var (k, b) in _speedBtns) UiFactory.SetExclusiveClass(b, "seg-active", "seg", k == sp);
-        _playTimer.Interval = TimeSpan.FromMilliseconds(sp switch { 20 => 28, 5 => 45, _ => 160 });
+        if (market != Market) return;
+        _source.Sync(market);
+        Clear();
+        if (IsEffectivelyVisible) _ = LoadHistoryAsync();
+    }
+
+    internal void Deactivate()
+    {
+        StopPlay();
+        if (_loading) Clear();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _host.ChannelChanged -= SourceChanged;
+        Deactivate();
+    }
+
+    private void SetSpeed(int speed)
+    {
+        _speed = speed;
+        foreach (var (k, b) in _speedBtns) UiFactory.SetExclusiveClass(b, "seg-active", "seg", k == speed);
+        _start = _cursor;
+        if (_playing) _clock.Restart();
     }
 
     private void TogglePlay()
     {
-        if (_allBars.Count < 25) { _ = LoadHistoryAsync(autoPlay: true); return; }
-        if (_playing) StopPlay();
-        else
-        {
-            if (_cursor >= _allBars.Count) _cursor = Math.Min(30, _allBars.Count);
-            _playing = true;
-            _btnPlay.Content = "⏸ 暂停";
-            UiFactory.SetExclusiveClass(_btnPlay, "danger", "success", true);
-            _playTimer.Start();
-        }
+        if (_playing) { StopPlay(); return; }
+        if (_loading || _disposed || _session != DesktopCacheService.SessionVersion) return;
+        if (_allBars.Count == 0) { _ = LoadHistoryAsync(autoPlay: true); return; }
+        if (_cursor >= _allBars.Count) SetFrame(1);
+        _playing = true;
+        _btnPlay.Content = "暂停";
+        _start = _cursor;
+        _clock.Restart();
+        _playTimer.Start();
     }
 
     private void StopPlay()
     {
         _playing = false;
+        _clock.Stop();
         _playTimer.Stop();
-        _btnPlay.Content = "▶ 播放";
-        UiFactory.SetExclusiveClass(_btnPlay, "success", "danger", true);
+        _btnPlay.Content = "播放";
     }
+
+    private void Clear()
+    {
+        ++_revision;
+        StopPlay();
+        _loading = false;
+        _cursor = 0;
+        _allBars = [];
+        _simEq.Clear();
+        _positions.Clear();
+        _simLabels.Clear();
+        _timelineSlider.IsEnabled = false;
+        _timelineSlider.Value = 1;
+        _txtHud.Text = "输入标的并载入历史";
+        _txtRegime.Text = _txtStats.Text = "";
+        _kline.SetCandles([]);
+        _eqChart.SetData([]);
+    }
+
+    internal Task ResumeAsync(bool force) =>
+        force || (!_loading && _allBars.Count == 0) ? LoadHistoryAsync() : Task.CompletedTask;
 
     public async Task LoadHistoryAsync(bool autoPlay = false)
     {
-        StopPlay();
-        string mkt = UiFactory.GetComboTag(_cmbMarket, "tradfi");
-        string sym = (_txtSymbol.Text ?? "NVDA").Trim().ToUpperInvariant();
+        if (_disposed || _session != DesktopCacheService.SessionVersion) return;
+        Clear();
+        string symbol = _txtSymbol.Text?.Trim().ToUpperInvariant() ?? "";
+        if (symbol.Length == 0) return;
+        int revision = _revision;
+        var feed = _host.Channel(Market);
         string iv = UiFactory.GetComboTag(_cmbInterval, "1h");
-        _kline.SetLoading(true, $"载入 {sym} ({iv}) 历史复盘数据…");
-
-        var res = await _host.Api.GetAsync($"/api/terminal/klines?market={mkt}&symbol={Uri.EscapeDataString(sym)}&interval={iv}&limit=1000", suppressAuthEvent: true, timeoutSec: 20);
+        _loading = true;
+        _txtHud.Text = $"{feed.Label}   {symbol}";
+        _kline.SetLoading(true, "载入历史行情…");
+        var history = await ResearchHistory.LoadAsync(_host, feed, symbol, iv, 1000, true);
+        if (_disposed || _session != DesktopCacheService.SessionVersion || revision != _revision) return;
+        _loading = false;
         _kline.SetLoading(false);
-        if (!res.Ok)
+        if (history == null || history.Bars.Count < 25)
         {
-            _host.Notify($"载入复盘数据失败：{res.Error}", true);
-            return;
-        }
-        var raw = res.Data.GetObj("klines").GetArr("candles");
-        _allBars = raw.Select(c => new CandleBar(
-            (long)(c.GetDouble("t", "ts", "time") ?? 0),
-            c.GetDouble("o", "open") ?? 0,
-            c.GetDouble("h", "high") ?? 0,
-            c.GetDouble("l", "low") ?? 0,
-            c.GetDouble("c", "close") ?? 0,
-            c.GetDouble("v", "volume") ?? 0)).Where(b => b.Close > 0).ToList();
-
-        if (_allBars.Count < 25)
-        {
-            _txtHud.Text = $"样本不足（仅 {_allBars.Count} 根）";
+            _txtHud.Text = history == null ? $"{feed.Label}   {symbol} 暂无可核实的历史行情"
+                : $"仅有 {history.Bars.Count} 根完整数据，回放至少需 25 根";
             return;
         }
 
-        PrecomputeReplayEquity();
-        _suppressSlider = true;
-        _timelineSlider.Minimum = 25;
-        _timelineSlider.Maximum = _allBars.Count;
-        _suppressSlider = false;
+        _sourceName = $"{history.Source}   {symbol}";
+        _allBars = history.Bars;
         _kline.IntervalLabel = iv;
-        SetFrame(Math.Min(40, _allBars.Count));
-        if (autoPlay) TogglePlay();
+        PrecomputeReplayEquity();
+        _timelineSlider.Maximum = _allBars.Count;
+        _timelineSlider.IsEnabled = true;
+        SetFrame(Math.Min(50, _allBars.Count / 2));
+        if (autoPlay && IsEffectivelyVisible) TogglePlay();
     }
 
     private void PrecomputeReplayEquity()
     {
-        _simEq = [];
-        _simLabels = [];
-        double eq = 10000.0;
-        bool inLong = false;
+        double eq = 10000, sum20 = 0, ema50 = _allBars[0].Close;
+        bool holding = false, next = false;
         for (int i = 0; i < _allBars.Count; i++)
         {
-            double maFast = AvgClose(i, 10);
-            double maSlow = AvgClose(i, 25);
-            if (i > 0 && inLong && _allBars[i - 1].Close > 0)
-            {
-                double ret = (_allBars[i].Close - _allBars[i - 1].Close) / _allBars[i - 1].Close;
-                eq *= 1.0 + ret;
-            }
-            bool wantLong = i >= 25 && maFast > maSlow;
-            if (wantLong != inLong)
-            {
-                eq *= 0.9996; // 4 bps fee+slippage friction
-                inLong = wantLong;
-            }
+            var bar = _allBars[i];
+            // 开盘前的跳空只计入上一根持仓，收盘信号延至下一根开盘处理。
+            if (holding) eq *= bar.Open / _allBars[i - 1].Close;
+            if (holding != next) eq *= .9996;
+            holding = next;
+            if (holding) eq *= bar.Close / bar.Open;
+            _positions.Add(holding);
             _simEq.Add(eq);
-            var dt = _allBars[i].Ts > 1_000_000_000
-                ? DateTimeOffset.FromUnixTimeSeconds(_allBars[i].Ts).ToLocalTime().ToString("MM-dd HH:mm")
-                : $"#{i}";
-            _simLabels.Add(dt);
-        }
-    }
+            _simLabels.Add(KlineChartControl.FmtTsFull(bar.Ts, _kline.IntervalLabel));
 
-    private double AvgClose(int idx, int win)
-    {
-        int start = Math.Max(0, idx - win + 1);
-        double s = 0;
-        for (int k = start; k <= idx; k++) s += _allBars[k].Close;
-        return s / (idx - start + 1);
+            sum20 += bar.Close;
+            if (i >= 20) sum20 -= _allBars[i - 20].Close;
+            ema50 += (bar.Close - ema50) * (2.0 / 51.0);
+            next = i >= 49 && sum20 / 20 > ema50;
+        }
     }
 
     private void SetFrame(int frame)
     {
-        if (_allBars.Count < 25) return;
-        _cursor = Math.Clamp(frame, 25, _allBars.Count);
+        if (_allBars.Count == 0) return;
+        _cursor = Math.Clamp(frame, 1, _allBars.Count);
         _suppressSlider = true;
         _timelineSlider.Value = _cursor;
         _suppressSlider = false;
 
-        var slice = _allBars.Take(_cursor).ToList();
-        _kline.SetCandles(slice, resetViewport: true);
-
-        var eqSlice = _simEq.Take(_cursor).ToList();
-        var lblSlice = _simLabels.Take(_cursor).ToList();
-        double curEq = eqSlice[^1];
-        double peak = eqSlice.Max();
-        double ddPct = peak > 0 ? (peak - curEq) / peak * 100.0 : 0;
-        double retPct = (curEq - 10000.0) / 100.0;
-        _eqChart.SetData([new ChartSeries("复盘策略净值", Color.Parse(retPct >= 0 ? "#22C55E" : "#EF4444"), eqSlice, FillArea: true)], lblSlice, prefix: "$");
-
-        var last = slice[^1];
-        double ma10 = AvgClose(_cursor - 1, 10);
-        double ma25 = AvgClose(_cursor - 1, 25);
-        bool bull = ma10 > ma25;
-        _txtHud.Text = $"帧 {_cursor}/{_allBars.Count} · {lblSlice[^1]} · O {last.Open:N2} H {last.High:N2} L {last.Low:N2} C {last.Close:N2}";
-        _txtRegime.Text = bull ? "体制：多头趋势持仓" : "体制：空仓观望防御";
-        _txtRegime.Foreground = new SolidColorBrush(Color.Parse(bull ? "#22C55E" : "#F59E0B"));
-        _txtStats.Text = $"模拟收益 {retPct:+0.00;-0.00;0.00}% · 当前回撤 {ddPct:F2}% · 净值 ${curEq:N2}";
+        _kline.SetCandles(_allBars.GetRange(0, _cursor));
+        var equity = _simEq.GetRange(0, _cursor);
+        var labels = _simLabels.GetRange(0, _cursor);
+        double current = equity[^1], drawdown = (1 - current / equity.Max()) * 100;
+        double change = current / 100 - 100;
+        _eqChart.SetData([new ChartSeries("示例净值", Color.Parse("#4285E8"), equity, FillArea: true)], labels);
+        _txtHud.Text = $"{_sourceName}     {labels[^1]}     {_cursor} / {_allBars.Count}";
+        _txtRegime.Text = _cursor < 50 ? $"均线预热 {_cursor} / 50" : _positions[_cursor - 1] ? "持有多头" : "空仓";
+        _txtStats.Text = $"收益 {change:+0.00;-0.00;0.00}%     当前回撤 {drawdown:F2}%     净值 {current:N2} {(Market == "crypto" ? "计价币" : "美元")}";
     }
 }

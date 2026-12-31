@@ -878,7 +878,7 @@
     "vault_badge_unset": "Cifrado Estándar",
     "vault_badge_locked": "Bóveda · Bloqueada",
     "vault_badge_sealed": "Bóveda · Sellada",
-    "vault_badge_unsealed": "Real · Listo",
+    "vault_badge_unsealed": "Bóveda abierta",
     "nav_security_vault": "Bóveda de seguridad y MFA",
     "sv_title": "Bóveda de seguridad y MFA",
     "sv_sub": "Bóveda criptográfica de 4 factores confianza cero: MFA QR sin conexión + envoltura de claves en 3 ranuras (Contraseña maestra / Preguntas / archivo .pqkey), borrado de memoria al sellar, recuperación MFA y cadena de auditoría.",

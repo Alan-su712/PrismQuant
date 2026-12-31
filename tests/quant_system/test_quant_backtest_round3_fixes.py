@@ -226,3 +226,16 @@ def test_round3_p1_2_sparse_regime_sharpe_tradfi_1h_and_crypto_1h() -> None:
     lo = math.sqrt(max(0.50, 1.0 + 2.0 * max(-0.25, min(0.65, rho1))))
     exp_full = (float(np.mean(r_full)) / float(np.std(r_full, ddof=1))) * math.sqrt(1638.0) / lo
     assert up_full["sharpe"] == pytest.approx(round(exp_full, 2), abs=0.02)
+
+
+@pytest.mark.parametrize("timestamps", [None, 1_700_000_000 + np.arange(16) * 86400])
+@pytest.mark.parametrize("active", [0, -1])
+def test_constant_lag_keeps_zero_autocorrelation_fallback(timestamps, active):
+    values = np.zeros(16)
+    values[active] = 0.01
+    with np.errstate(invalid="raise", divide="raise"):
+        result = decompose_strategy_by_regime(
+            values, ["trend_up"] * 16, interval="1d", market="tradfi", timestamps=timestamps,
+        )
+    up = next(item for item in result if item["regime"] == "trend_up")
+    assert up["sharpe"] == round(math.sqrt(252 / 16), 2)

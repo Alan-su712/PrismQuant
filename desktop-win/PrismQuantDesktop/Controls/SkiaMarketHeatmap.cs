@@ -1,4 +1,3 @@
-using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -12,7 +11,10 @@ using SkiaSharp;
 
 namespace PrismQuantDesktop.Controls;
 
-public sealed record HeatmapTile(string Symbol, string Name, double Price, double ChangePct, string SubHint = "");
+public sealed record HeatmapTile(string Symbol, string Name, double Price, double ChangePct, string SubHint = "", bool HasChange = true)
+{
+    internal HeatmapTile[] Members { get; init; } = [];
+}
 
 /// <summary>
 /// 120fps 纯 Skia GPU 真亚克力交互式行业板块热力图（支持紧凑 3×4 与全幅 4×3 两种布局）：
@@ -25,20 +27,10 @@ public sealed class SkiaMarketHeatmap : Control
     private static SKTypeface UiSemiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
     private static event Action? GlobalFontChanged;
 
-    public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath)
+    internal static void SetGlobalFont(SKTypeface? reg, SKTypeface? bold)
     {
-        try
-        {
-            SKTypeface? reg = (!string.IsNullOrEmpty(regularTtfPath) && System.IO.File.Exists(regularTtfPath))
-                ? SKTypeface.FromFile(regularTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            SKTypeface? bold = (!string.IsNullOrEmpty(boldTtfPath) && System.IO.File.Exists(boldTtfPath))
-                ? SKTypeface.FromFile(boldTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            if (reg != null) UiRegular = reg;
-            if (bold != null) UiSemiBold = bold;
-        }
-        catch { }
+        if (reg != null) UiRegular = reg;
+        if (bold != null) UiSemiBold = bold;
         GlobalFontChanged?.Invoke();
     }
 
@@ -50,6 +42,7 @@ public sealed class SkiaMarketHeatmap : Control
 
     public int Columns { get; set; } = 4;
     public bool CompactMode { get; set; }
+    internal bool SectorMode { get; init; }
     public bool IsLightTheme { get => _isLight; set { _isLight = value; InvalidateVisual(); } }
     public bool IsGlassBackdrop { get => _isGlass; set { _isGlass = value; InvalidateVisual(); } }
 
@@ -73,6 +66,12 @@ public sealed class SkiaMarketHeatmap : Control
     public void SetTiles(IEnumerable<HeatmapTile> tiles)
     {
         _tiles = tiles?.ToList() ?? [];
+        if (SectorMode || CompactMode)
+        {
+            _hitRects = [];
+            _hoverIdx = -1;
+            ToolTip.SetTip(this, null);
+        }
         InvalidateVisual();
     }
 
@@ -84,6 +83,13 @@ public sealed class SkiaMarketHeatmap : Control
         if (hit != _hoverIdx)
         {
             _hoverIdx = hit;
+            if (SectorMode || CompactMode)
+            {
+                var tile = hit < 0 ? null : _hitRects[hit].Tile;
+                string? tip = tile == null ? null : $"{tile.Symbol}  {LocaleService.Tr(tile.Name)}";
+                if (tile?.Price > 0) tip += $"   {QuoteDisplay.Price(tile.Price)}";
+                ToolTip.SetTip(this, tip);
+            }
             InvalidateVisual();
         }
     }
@@ -134,8 +140,8 @@ public sealed class SkiaMarketHeatmap : Control
         {
             int cols = Math.Max(1, Columns);
             int rows = Math.Max(1, (int)Math.Ceiling(count / (double)cols));
-            float gap = CompactMode ? 5f : 7f;
-            float pad = CompactMode ? 2f : 4f;
+            float gap = SectorMode || CompactMode ? UiScale.Fine : UiScale.Unit;
+            float pad = gap;
             float cellW = Math.Max(20f, (w - pad * 2f - gap * (cols - 1)) / cols);
             float cellH = Math.Max(22f, (h - pad * 2f - gap * (rows - 1)) / rows);
 
@@ -145,11 +151,22 @@ public sealed class SkiaMarketHeatmap : Control
                 int c = i % cols;
                 float x = pad + c * (cellW + gap);
                 float y = pad + r * (cellH + gap);
-                rects.Add((new SKRect(x, y, x + cellW, y + cellH), _tiles[i]));
+                var tile = _tiles[i];
+                if (tile.Members.Length > 0 && cellH >= UiScale.TitleBar + UiScale.Section && cellW >= UiScale.Rail * tile.Members.Length)
+                {
+                    float memberWidth = (cellW + 1) / tile.Members.Length;
+                    rects.Add((new SKRect(x, y, x + cellW, y + (float)UiScale.CompactControl), tile));
+                    for (int j = 0; j < tile.Members.Length; j++)
+                    {
+                        float left = x + j * memberWidth;
+                        rects.Add((new SKRect(left, y + (float)UiScale.CompactControl + 1, left + memberWidth - 1, y + cellH), tile.Members[j]));
+                    }
+                }
+                else rects.Add((new SKRect(x, y, x + cellW, y + cellH), tile));
             }
         }
         _hitRects = rects;
-        context.Custom(new HeatmapDrawOp(new Rect(0, 0, Bounds.Width, Bounds.Height), rects, _hoverIdx, _isLight, _isGlass, CompactMode));
+        context.Custom(new HeatmapDrawOp(new Rect(0, 0, Bounds.Width, Bounds.Height), rects, _hoverIdx, _isLight, _isGlass, CompactMode, SectorMode));
     }
 
     private sealed class HeatmapDrawOp(
@@ -158,7 +175,7 @@ public sealed class SkiaMarketHeatmap : Control
         int hoverIdx,
         bool isLight,
         bool isGlass,
-        bool compact) : ICustomDrawOperation
+        bool compact, bool sector) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public void Dispose() { }
@@ -201,7 +218,7 @@ public sealed class SkiaMarketHeatmap : Control
             if (items.Count == 0)
             {
                 using var emp = KlineChartControl.MakeTextPaint(UiRegular, 11.5f, isLight ? new SKColor(0x64, 0x74, 0x8B) : new SKColor(0x88, 0x92, 0xA2), SKTextAlign.Center);
-                c.DrawText(LocaleService.Tr("正在同步美股 12 大板块实时行情…"), (float)bounds.Width * 0.5f, (float)bounds.Height * 0.5f + 4f, emp);
+                c.DrawText(LocaleService.Tr("暂无板块行情"), (float)bounds.Width * 0.5f, (float)bounds.Height * 0.5f + 4f, emp);
                 return;
             }
 
@@ -209,6 +226,7 @@ public sealed class SkiaMarketHeatmap : Control
             using var nameP = KlineChartControl.MakeTextPaint(LocaleService.ResolveSkiaTypeface(false, UiRegular), compact ? 10.0f : 11.5f, isLight ? new SKColor(0x1E, 0x29, 0x3B) : new SKColor(0xE2, 0xE8, 0xF0));
             using var pctP = KlineChartControl.MakeTextPaint(LocaleService.ResolveSkiaTypeface(true, UiSemiBold), compact ? 10.8f : 14f, SKColors.White);
             using var subP = KlineChartControl.MakeTextPaint(LocaleService.ResolveSkiaTypeface(false, UiRegular), 10.0f, isLight ? new SKColor(0x47, 0x55, 0x69) : new SKColor(0xCB, 0xD5, 0xE1));
+            using var bgPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
 
             for (int i = 0; i < items.Count; i++)
             {
@@ -217,62 +235,54 @@ public sealed class SkiaMarketHeatmap : Control
 
                 bool hover = i == hoverIdx;
                 bool live = tile.Price > 0;
-                double pct = tile.ChangePct;
+                bool usdt = tile.Symbol.EndsWith("USDT", StringComparison.Ordinal);
+                string code = usdt ? tile.Symbol[..^4] : tile.Symbol;
+                double pct = tile.HasChange ? tile.ChangePct : 0;
 
                 var (fillCol, bdCol, accentCol) = ResolveTilePalette(pct, live, isLight, isGlass, hover);
-                float radius = compact ? 7f : 11f;
-
-                using var bgPaint = new SKPaint { Style = SKPaintStyle.Fill, IsAntialias = true };
-                if (!compact)
+                bgPaint.Color = fillCol;
+                if (sector || compact) c.DrawRect(rect, bgPaint);
+                else c.DrawRoundRect(rect, UiScale.Unit, UiScale.Unit, bgPaint);
+                if (hover)
                 {
-                    // Apple Pro 磨砂玻璃斜向层次微渐变（通透立体、绝不死灰）
-                    var topCol = new SKColor(
-                        (byte)Math.Min(255, fillCol.Red + (hover ? 26 : 16)),
-                        (byte)Math.Min(255, fillCol.Green + (hover ? 26 : 16)),
-                        (byte)Math.Min(255, fillCol.Blue + (hover ? 26 : 16)),
-                        (byte)Math.Min(245, fillCol.Alpha + (hover ? 24 : 12)));
-                    var botCol = new SKColor(
-                        (byte)Math.Max(0, fillCol.Red - 10),
-                        (byte)Math.Max(0, fillCol.Green - 10),
-                        (byte)Math.Max(0, fillCol.Blue - 10),
-                        (byte)Math.Max(30, fillCol.Alpha - 12));
-                    bgPaint.Shader = SKShader.CreateLinearGradient(
-                        new SKPoint(rect.Left, rect.Top),
-                        new SKPoint(rect.Right, rect.Bottom),
-                        [topCol, botCol],
-                        [0f, 1f],
-                        SKShaderTileMode.Clamp);
+                    using var outline = new SKPaint { Color = bdCol, Style = SKPaintStyle.Stroke, StrokeWidth = UiScale.Fine, IsAntialias = true };
+                    c.DrawRoundRect(rect, UiScale.Unit, UiScale.Unit, outline);
                 }
-                else
-                {
-                    bgPaint.Color = fillCol;
-                }
-                using var bdPaint = new SKPaint { Color = bdCol, Style = SKPaintStyle.Stroke, StrokeWidth = hover ? 1.5f : 1f, IsAntialias = true };
-                c.DrawRoundRect(rect, radius, radius, bgPaint);
-                if (!compact)
-                {
-                    // 顶部 1px Apple 玻璃漫反射微高光内边
-                    using var sheen = new SKPaint
-                    {
-                        IsAntialias = true,
-                        Style = SKPaintStyle.Stroke,
-                        StrokeWidth = 1f,
-                        Color = new SKColor(0xFF, 0xFF, 0xFF, hover ? (byte)0x42 : (byte)0x1E),
-                    };
-                    c.DrawLine(rect.Left + radius, rect.Top + 1f, rect.Right - radius, rect.Top + 1f, sheen);
-                }
-                c.DrawRoundRect(rect, radius, radius, bdPaint);
 
                 float padX = compact ? MathF.Min(7f, rect.Width * 0.08f) : 12f;
                 float padY = compact ? MathF.Min(5f, rect.Height * 0.14f) : 10f;
-                string pctStr = live ? $"{(pct >= 0 ? "+" : "")}{pct:0.00}%" : "--";
+                string pctStr = live && tile.HasChange ? QuoteDisplay.Change(pct) : "—";
                 string tileName = LocaleService.Tr(tile.Name);
+                if (tileName == code) code = "";
 
                 c.Save();
-                using var clipRr = new SKRoundRect(rect, radius, radius);
-                c.ClipRoundRect(clipRr, SKClipOperation.Intersect, true);
+                c.ClipRect(rect);
 
-                if (compact || rect.Height < 56f)
+                if (sector || compact)
+                {
+                    float width = rect.Width - UiScale.Gap;
+                    symP.TextSize = (float)(rect.Height >= UiScale.Field ? UiScale.Caption : UiScale.Micro);
+                    pctP.TextSize = symP.TextSize;
+                    symP.Color = pctP.Color = WorkstationTheme.Text.Ink(isLight);
+                    if (rect.Height >= UiScale.Tab)
+                    {
+                        string title = symP.MeasureText(tileName) <= width || code.Length == 0 ? tileName : code;
+                        symP.TextAlign = pctP.TextAlign = SKTextAlign.Center;
+                        c.DrawText(FitText(title, symP, width), rect.MidX, rect.MidY - UiScale.Fine, symP);
+                        c.DrawText(FitText(pctStr, pctP, width), rect.MidX, rect.MidY + (float)UiScale.Body, pctP);
+                    }
+                    else
+                    {
+                        float baseY = rect.MidY + UiScale.Unit;
+                        symP.TextAlign = SKTextAlign.Left;
+                        pctP.TextAlign = SKTextAlign.Right;
+                        float space = width - pctP.MeasureText(pctStr) - UiScale.Unit;
+                        string title = symP.MeasureText(tileName) <= space || code.Length == 0 ? tileName : code;
+                        c.DrawText(FitText(title, symP, space), rect.Left + UiScale.Unit, baseY, symP);
+                        c.DrawText(pctStr, rect.Right - UiScale.Unit, baseY, pctP);
+                    }
+                }
+                else if (rect.Height < 56f)
                 {
                     // 自适应字号，确保任何合法窗口尺寸下绝无文字重叠
                     float dynSize = Math.Clamp(MathF.Min(rect.Height * 0.34f, rect.Width * 0.135f), 8.8f, 11.4f);
@@ -294,7 +304,8 @@ public sealed class SkiaMarketHeatmap : Control
                         {
                             symP.Color = isLight ? new SKColor(0x0F, 0x17, 0x2A) : new SKColor(0xF8, 0xFA, 0xFC);
                             symP.TextAlign = SKTextAlign.Left;
-                            c.DrawText(FitText(tileName, symP, availNameW), rect.Left + padX, midY, symP);
+                            string display = usdt && code.Length > 0 && symP.MeasureText(tileName) > availNameW ? code : tileName;
+                            c.DrawText(FitText(display, symP, availNameW), rect.Left + padX, midY, symP);
                         }
                     }
                     else
@@ -306,8 +317,8 @@ public sealed class SkiaMarketHeatmap : Control
                         if (rect.Width >= 96f)
                         {
                             subP.TextAlign = SKTextAlign.Right;
-                            symW = subP.MeasureText(tile.Symbol) + 6f;
-                            c.DrawText(tile.Symbol, rect.Right - padX, topBase, subP);
+                            symW = subP.MeasureText(code) + 6f;
+                            c.DrawText(code, rect.Right - padX, topBase, subP);
                         }
                         symP.Color = isLight ? new SKColor(0x0F, 0x17, 0x2A) : new SKColor(0xF8, 0xFA, 0xFC);
                         symP.TextAlign = SKTextAlign.Left;
@@ -330,20 +341,14 @@ public sealed class SkiaMarketHeatmap : Control
                     float padFullX = Math.Clamp(rect.Width * 0.065f, 11f, 18f);
                     float padFullY = Math.Clamp(rect.Height * 0.11f, 10f, 16f);
 
-                    // 右上代码玻璃徽标胶囊
-                    float symTxtW = subP.MeasureText(tile.Symbol);
-                    float pillW = symTxtW + 12f;
-                    float pillH = subP.TextSize + 7f;
-                    var pillRect = new SKRect(rect.Right - padFullX - pillW, rect.Top + padFullY - 1f, rect.Right - padFullX, rect.Top + padFullY - 1f + pillH);
-                    using var pillBg = new SKPaint { IsAntialias = true, Color = isLight ? new SKColor(0x0F, 0x17, 0x2A, 0x14) : new SKColor(0xFF, 0xFF, 0xFF, 0x1A) };
-                    c.DrawRoundRect(pillRect, 5f, 5f, pillBg);
-                    subP.TextAlign = SKTextAlign.Center;
+                    float codeWidth = subP.MeasureText(code);
+                    subP.TextAlign = SKTextAlign.Right;
                     subP.Color = isLight ? new SKColor(0x1E, 0x29, 0x3B) : new SKColor(0xE8, 0xEE, 0xF7);
-                    c.DrawText(tile.Symbol, pillRect.MidX, pillRect.MidY + subP.TextSize * 0.35f, subP);
+                    c.DrawText(code, rect.Right - padFullX, rect.Top + padFullY + symP.TextSize * 0.92f, subP);
 
                     symP.Color = isLight ? new SKColor(0x0F, 0x17, 0x2A) : new SKColor(0xFA, 0xFC, 0xFF);
                     symP.TextAlign = SKTextAlign.Left;
-                    c.DrawText(FitText(tileName, symP, rect.Width - padFullX * 2f - pillW - 8f), rect.Left + padFullX, rect.Top + padFullY + symP.TextSize * 0.92f, symP);
+                    c.DrawText(FitText(tileName, symP, rect.Width - padFullX * 2f - codeWidth - 8f), rect.Left + padFullX, rect.Top + padFullY + symP.TextSize * 0.92f, symP);
 
                     pctP.Color = accentCol;
                     pctP.TextAlign = SKTextAlign.Left;
@@ -353,8 +358,8 @@ public sealed class SkiaMarketHeatmap : Control
                     if (rect.Height >= 76f)
                     {
                         string botLeft = live
-                            ? (tile.Price >= 1000 ? $"${tile.Price:N1}" : $"${tile.Price.ToString("0.00", CultureInfo.InvariantCulture)}")
-                            : LocaleService.Tr("同步中…");
+                            ? (usdt ? "" : "$") + QuoteDisplay.Price(tile.Price)
+                            : LocaleService.Tr("暂无报价");
                         nameP.TextAlign = SKTextAlign.Left;
                         nameP.Color = isLight ? new SKColor(0x1E, 0x29, 0x3B) : new SKColor(0xEA, 0xF0, 0xF8);
                         c.DrawText(botLeft, rect.Left + padFullX, rect.Bottom - padFullY, nameP);
@@ -374,35 +379,30 @@ public sealed class SkiaMarketHeatmap : Control
 
         private static (SKColor Fill, SKColor Border, SKColor Accent) ResolveTilePalette(double pct, bool live, bool light, bool glass, bool hover)
         {
-            if (!live || Math.Abs(pct) < 0.02)
+            if (!live || pct == 0)
             {
-                var f = light
-                    ? new SKColor(0xE2, 0xE8, 0xF0, glass ? (byte)0x88 : (byte)0xDD)
-                    : new SKColor(0x3F, 0x3F, 0x46, glass ? (byte)0x55 : (byte)0xCC);
-                var b = hover
-                    ? new SKColor(0x60, 0xA5, 0xFA, 0xCC)
-                    : (light ? new SKColor(0x0F, 0x17, 0x2A, 0x1C) : new SKColor(0xFF, 0xFF, 0xFF, 0x1C));
-                var a = light ? new SKColor(0x47, 0x55, 0x69) : new SKColor(0xA1, 0xA1, 0xAA);
-                return (f, b, a);
+                var fill = WorkstationTheme.Text.Ink(light).WithAlpha(glass ? (byte)14 : (byte)18);
+                var edge = hover ? WorkstationTheme.Highlight.Ink(light) : WorkstationTheme.Text.Ink(light).WithAlpha(28);
+                return (fill, edge, WorkstationTheme.Muted.Ink(light));
             }
 
             float intensity = (float)Math.Clamp(Math.Abs(pct) / 2.2, 0.25, 1.0);
             if (pct > 0)
             {
-                byte alpha = (byte)(glass ? (48 + intensity * 92) : (70 + intensity * 116));
+                byte alpha = (byte)(glass ? (32 + intensity * 72) : (42 + intensity * 95));
                 if (hover) alpha = (byte)Math.Min(235, alpha + 28);
-                var f = light ? new SKColor(0x16, 0xA3, 0x4A, alpha) : new SKColor(0x28, 0xC7, 0x6F, alpha);
+                var f = light ? new SKColor(0x16, 0xA3, 0x4A, alpha) : new SKColor(0x10, 0xAF, 0x83, alpha);
                 var b = new SKColor(0x30, 0xD1, 0x58, hover ? (byte)0xF0 : (byte)0x78);
-                var a = light ? new SKColor(0x14, 0x53, 0x2D) : new SKColor(0x7C, 0xF5, 0xA8);
+                var a = light ? new SKColor(0x14, 0x53, 0x2D) : new SKColor(0x90, 0xFF, 0xDA);
                 return (f, b, a);
             }
             else
             {
-                byte alpha = (byte)(glass ? (48 + intensity * 92) : (70 + intensity * 116));
+                byte alpha = (byte)(glass ? (32 + intensity * 72) : (42 + intensity * 95));
                 if (hover) alpha = (byte)Math.Min(235, alpha + 28);
-                var f = light ? new SKColor(0xDC, 0x26, 0x26, alpha) : new SKColor(0xF0, 0x3E, 0x3E, alpha);
+                var f = light ? new SKColor(0xDC, 0x26, 0x26, alpha) : new SKColor(0xD0, 0x3A, 0x56, alpha);
                 var b = new SKColor(0xFF, 0x5A, 0x52, hover ? (byte)0xF0 : (byte)0x78);
-                var a = light ? new SKColor(0x7F, 0x1D, 0x1D) : new SKColor(0xFF, 0xA8, 0xA8);
+                var a = light ? new SKColor(0x7F, 0x1D, 0x1D) : new SKColor(0xFF, 0xBB, 0xC2);
                 return (f, b, a);
             }
         }

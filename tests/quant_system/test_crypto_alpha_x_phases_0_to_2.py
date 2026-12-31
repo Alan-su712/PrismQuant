@@ -492,6 +492,12 @@ def test_g2_pit_snapshot_universe_delisted_zip_and_cta_pit_mask(tmp_path: Path) 
     panel = _make_synthetic_panel(syms, n_bars=220, start_ts=start_ts)
     windows = build_pit_active_windows(snap_rows, include_delisted_registry=True)
     # LUNAUSDT 在 2022-05-12 已下架，2024 年全部 bar 都应被 pit_mask 屏蔽
+    insufficient = run_pure_math_cta_pipeline(
+        panel, interval="1h", rebalance_bars=12, pit_active_windows=windows, fast_mode=True,
+    )
+    assert not insufficient["ok"] and "4 个有效标的" in insufficient["error"]
+    # 退市合约不能凑齐最低样本数。再补一个有效标的，验证实际持仓。
+    panel = _make_synthetic_panel([*syms, "SOLUSDT"], n_bars=220, start_ts=start_ts)
     res = run_pure_math_cta_pipeline(
         panel,
         interval="1h",

@@ -22,12 +22,12 @@ class _DummyAdapter:
 
     def cancel_order(self, symbol: str, order_id: str) -> dict:
         self.canceled.append((symbol, order_id))
-        return {"ok": True}
+        return {"orderId": order_id, "status": "CANCELED"}
 
     def place_stop_market_order(self, **kwargs) -> dict:
         self._seq += 1
         self.placed.append(kwargs)
-        return {"orderId": f"stop-{self._seq}"}
+        return {"orderId": f"stop-{self._seq}", "status": "NEW"}
 
 
 def test_parse_private_ws_events_across_binance_bybit_okx() -> None:

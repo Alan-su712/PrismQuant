@@ -132,9 +132,14 @@ class HardwareBudgetGovernor:
     def apply_cpu_thread_cap(self) -> int:
         """为当前进程的 OpenMP / OpenBLAS / MKL 设置硬线程天花板，防止 BLAS 抢占 100% CPU。"""
         threads = self.resolved_cpu_threads()
-        s = str(threads)
         for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
-            os.environ[var] = s
+            # 任务预算只能收紧已有上限，避免抬高启动器或用户设置的线程数。
+            try:
+                current = int(os.environ.get(var, "0"))
+            except ValueError:
+                current = 0
+            if not 0 < current <= threads:
+                os.environ[var] = str(threads)
         return threads
 
     def create_thread_pool(self) -> concurrent.futures.ThreadPoolExecutor:

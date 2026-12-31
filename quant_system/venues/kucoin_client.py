@@ -6,6 +6,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import time
 import urllib.parse
 import uuid
@@ -16,6 +17,8 @@ from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
 from quant_system.io_utils import ensure_utc
 from quant_system.venues.base import (
+    confirmed_fill,
+    SpotPosition,
     TransportFn,
     VenueCapabilities,
     decode_transport_result,
@@ -25,6 +28,11 @@ from quant_system.venues.base import (
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
+    spot_limit_terms,
+    spot_available,
+    verified_spot_order,
+    verified_spot_submission,
+    verify_order_terms,
     unpack_place_limit_args,
 )
 
@@ -60,6 +68,17 @@ def _unwrap_kucoin(payload: Any, label: str = "KuCoin") -> Any:
         cat = "auth" if code.startswith("40000") else "rejected"
         raise BrokerError(cat, f"{label} API 错误 ({code}): {msg}")
     return payload.get("data")
+
+
+def _confirmed_order_status(data: dict[str, Any]) -> tuple[str, float]:
+    """不能将缺失的活动标记或字符串形式的假值解释成已撤单。"""
+    active, canceled = data.get("isActive"), data.get("cancelExist")
+    if not isinstance(active, bool) or not isinstance(canceled, bool):
+        raise BrokerError("other", "KuCoin 订单缺少明确的活动或撤单标记")
+    filled = confirmed_fill(data.get("dealSize"))
+    if active:
+        return ("PARTIALLY_FILLED" if filled > 0 else "OPEN"), filled
+    return ("CANCELED" if canceled else "FILLED"), filled
 
 
 class KuCoinSpotClient:
@@ -196,35 +215,56 @@ class KuCoinSpotClient:
         return self._fetch_candles(symbol, "1min", limit=200)
 
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
-        rows = self._signed_request("GET", "/api/v1/accounts", params={"type": "trade"}) or []
+        rows = self._signed_request("GET", "/api/v1/accounts", params={"type": "trade"})
+        if not isinstance(rows, list):
+            raise BrokerError("blocked", "KuCoin 交易账户余额明细无效")
         cash = 0.0
         positions: dict[str, Position] = {}
+        seen: set[str] = set()
         for row in rows:
-            if not isinstance(row, dict):
-                continue
-            coin = str(row.get("currency") or "").strip().upper()
-            bal = to_float(row.get("balance"), 0.0)
-            if coin in {"USDT", "USDC", "USD"}:
-                cash += bal
-            elif bal > 1e-10 and coin:
+            if (not isinstance(row, dict) or row.get("type", "trade") != "trade"
+                    or not isinstance(row.get("currency"), str)):
+                raise BrokerError("blocked", "KuCoin 交易账户类型或资产明细无效")
+            coin = row["currency"].strip().upper()
+            if not coin or coin in seen:
+                raise BrokerError("blocked", "KuCoin 资产币种缺失或重复")
+            seen.add(coin)
+            bal = to_float(row.get("balance"), -1.0)
+            available = to_float(row.get("available"), -1.0)
+            held = to_float(row.get("holds"), -1.0)
+            if (not 0 <= available <= bal or not 0 <= held <= bal
+                    or not math.isclose(available + held, bal, rel_tol=1e-15)):
+                raise BrokerError("blocked", "KuCoin 交易账户余额与可用、冻结数量不符")
+            available = min(spot_available(row["available"]), spot_available(row["balance"], row["holds"]))
+            if coin == "USDT":
+                cash = available
+            elif bal > 0:
                 sym = f"{coin}USDT"
-                positions[sym] = Position(symbol=sym, quantity=bal, avg_price=0.0, market_value=0.0)
+                positions[sym] = SpotPosition(symbol=sym, quantity=bal, available_quantity=available, avg_price=0.0, market_value=0.0)
         return str(account_id or "kucoin_spot"), cash, positions
 
     def open_orders(self, account_id: str | None = None, *, now: datetime | None = None) -> list[OpenOrder]:
         del account_id
         now_dt = ensure_utc(now) if now is not None else ensure_utc(self._clock())
         data = self._signed_request("GET", "/api/v1/orders", params={"status": "active"})
-        items = data.get("items") if isinstance(data, dict) else []
+        items = data.get("items") if isinstance(data, dict) else None
+        if (
+            not isinstance(items, list)
+            or str(data.get("currentPage")) != "1"
+            or str(data.get("totalPage")) not in ({"1"} if items else {"0", "1"})
+            or str(data.get("totalNum")) != str(len(items))
+        ):
+            raise BrokerError("blocked", "KuCoin 现货挂单快照不完整")
         out: list[OpenOrder] = []
-        for row in items or []:
-            if not isinstance(row, dict):
-                continue
+        for row in items:
+            if (not isinstance(row, dict) or not str(row.get("id") or "").strip() or not str(row.get("symbol") or "").strip()
+                    or str(row.get("side")).upper() not in {"BUY", "SELL"} or to_float(row.get("size")) <= 0):
+                raise BrokerError("blocked", "KuCoin 现货挂单记录异常")
             out.append(
                 OpenOrder(
                     order_id=str(row.get("id") or ""),
                     symbol=from_venue_symbol(str(row.get("symbol") or ""), "kucoin"),
-                    side=str(row.get("side") or "buy").upper(),
+                    side=str(row["side"]).upper(),
                     quantity=to_float(row.get("size"), 0.0),
                     filled_quantity=to_float(row.get("dealSize"), 0.0),
                     limit_price=to_float(row.get("price"), 0.0),
@@ -236,26 +276,27 @@ class KuCoinSpotClient:
 
     supports_native_client_order_id = True
 
-    def place_limit(self, *args: Any, **kwargs: Any) -> str:
+    def place_limit(self, *args: Any, report_submission: Any = None, **kwargs: Any) -> str:
         client_order_id = kwargs.pop("client_order_id", None) or kwargs.pop("clientOid", None)
         _acct, sym, side, qty, limit_price = unpack_place_limit_args(*args, **kwargs)
         clean_side = str(side or "").strip().lower()
         if clean_side not in {"buy", "sell"}:
             raise BrokerError("rejected", f"KuCoin 不支持的下单方向: {side}")
+        size, price = spot_limit_terms(self, sym, clean_side, qty, limit_price, report_submission)
         cid = str(client_order_id).strip()[:40] if (client_order_id is not None and str(client_order_id).strip()) else f"pq-{uuid.uuid4().hex[:16]}"
         body = {
             "clientOid": cid,
             "side": clean_side,
             "symbol": to_venue_symbol(sym, "kucoin"),
             "type": "limit",
-            "price": f"{limit_price:.6f}".rstrip("0").rstrip("."),
-            "size": f"{qty:.6f}".rstrip("0").rstrip("."),
+            "price": price,
+            "size": size,
         }
         data = self._signed_request("POST", "/api/v1/orders", body=body)
-        oid = str(data.get("orderId") or "") if isinstance(data, dict) else ""
-        if not oid:
-            raise BrokerError("rejected", f"KuCoin 下单未返回 orderId: {data}")
-        return oid
+        return verified_spot_submission(
+            data, body["symbol"], clean_side, float(size), cid, quantity_key="size",
+            client_key="clientOid", fill_key="dealSize", report=report_submission, price=float(price),
+        )
 
     def cancel(self, *args: Any, **kwargs: Any) -> None:
         _acct, order_id, _sym = unpack_order_ref_args(*args, **kwargs)
@@ -282,19 +323,13 @@ class KuCoinSpotClient:
             raise
         if not isinstance(data, dict) or not str(data.get("id") or "").strip():
             return None
-        is_active = bool(data.get("isActive", False))
-        cancel_exist = bool(data.get("cancelExist", False))
-        deal_sz = to_float(data.get("dealSize"), 0.0)
-        if is_active:
-            status = "PARTIALLY_FILLED" if deal_sz > 0 else "OPEN"
-        elif cancel_exist:
-            status = "CANCELED"
-        else:
-            status = "FILLED"
+        data = verified_spot_order(data, to_venue_symbol(symbol or "", self.venue_id), id_key="id",
+                                   client_ref=("clientOid", cid))
+        status, deal_sz = _confirmed_order_status(data)
         return {
             "order_id": str(data.get("id") or "").strip(),
-            "client_order_id": str(data.get("clientOid") or cid),
-            "symbol": from_venue_symbol(str(data.get("symbol") or symbol or ""), "kucoin"),
+            "client_order_id": data["clientOid"],
+            "symbol": from_venue_symbol(data["symbol"], "kucoin"),
             "side": str(data.get("side") or "").strip().upper(),
             "quantity": to_float(data.get("size"), 0.0),
             "filled_quantity": deal_sz,
@@ -302,21 +337,14 @@ class KuCoinSpotClient:
             "status": status,
         }
 
-    def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
-        _acct, order_id, _sym = unpack_order_ref_args(*args, **kwargs)
+    def get_order_status(self, *args: Any, expected_order: dict | None = None, **kwargs: Any) -> tuple[str, float]:
+        _acct, order_id, sym = unpack_order_ref_args(*args, **kwargs)
         data = self._signed_request("GET", f"/api/v1/orders/{urllib.parse.quote(order_id, safe='')}")
         if not isinstance(data, dict):
             return "UNKNOWN", 0.0
-        is_active = bool(data.get("isActive", False))
-        cancel_exist = bool(data.get("cancelExist", False))
-        deal_sz = to_float(data.get("dealSize"), 0.0)
-        if is_active:
-            status = "PARTIALLY_FILLED" if deal_sz > 0 else "OPEN"
-        elif cancel_exist:
-            status = "CANCELED"
-        else:
-            status = "FILLED"
-        return status, deal_sz
+        verified_spot_order(data, to_venue_symbol(sym or "", self.venue_id), order_id, id_key="id")
+        verify_order_terms(data, expected_order, "size", "clientOid")
+        return _confirmed_order_status(data)
 
     def test_connection(self) -> dict[str, Any]:
         t0 = time.monotonic()

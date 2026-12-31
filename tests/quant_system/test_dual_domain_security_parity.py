@@ -239,6 +239,7 @@ def test_cli_resume_and_live_with_valid_mfa_and_health_check(tmp_path: Path, mon
     assert not is_kill_switch_active(ks_path)
 
     # C. pquant live 门禁测试：mock check_live_gate 与 run
+    save_runtime_config(UserRuntimeConfig(execution_mode="live", live_auto_trade_enabled=True), cfg_path)
     run_calls: list[tuple] = []
     monkeypatch.setattr("quant_system.__main__.check_live_gate", lambda **_kw: (True, "实盘闸门校验通过"))
     monkeypatch.setattr("quant_system.__main__.run", lambda *a, **kw: run_calls.append((a, kw)) or 0)
@@ -333,7 +334,7 @@ def test_console_repl_resume_protection(tmp_path: Path, monkeypatch) -> None:
     assert any(e["event"] == "VAULT_BRUTE_FORCE_LOCKED" for e in chain.recent_entries())
 
 
-def test_tradfi_runner_live_vault_seal_and_velocity_breaker(tmp_path: Path, monkeypatch) -> None:
+def test_tradfi_runner_live_vault_seal_and_velocity_breaker(tmp_path: Path, monkeypatch, automatic_history) -> None:
     sec_path, ks_path, _cfg_path, audit_path = _isolate_global_security_paths(monkeypatch, tmp_path)
     market_open_dt = datetime(2026, 11, 19, 10, 30, tzinfo=ET)
     base_ts = float(int(market_open_dt.timestamp() // 30) * 30 + 5)
@@ -354,10 +355,12 @@ def test_tradfi_runner_live_vault_seal_and_velocity_breaker(tmp_path: Path, monk
             return f"ord-{len(self.submitted)}"
 
     class _MockMarket:
+        venue_id = "schwab"
+
         pass
 
     broker = _MockLiveBroker()
-    cfg = Settings(mode="live", universe=("SPY",), capital_usd=100.0, max_order_notional_usd=50.0)
+    cfg = Settings(mode="live", universe=("SPY",), strategy_mode="core_index", capital_usd=100.0, max_order_notional_usd=50.0)
     breaker = OrderVelocityBreaker(
         venue="tradfi",
         max_orders_per_minute=3,
@@ -445,7 +448,7 @@ def test_tradfi_runner_live_vault_seal_and_velocity_breaker(tmp_path: Path, monk
     assert len(paper_broker.submitted) == 1
 
 
-def test_transport_layer_hardened_tlsv12_parity(monkeypatch) -> None:
+def test_transport_layer_hardened_tlsv12_parity(monkeypatch, tmp_path) -> None:
     # 1. 三所适配器默认构造均绑定 TLSv1.2+ 且启用证书与主机名校验
     bnc_f = BinanceFuturesClient()
     bnc_o = BinanceOptionsAndAlphaClient()
@@ -479,8 +482,10 @@ def test_transport_layer_hardened_tlsv12_parity(monkeypatch) -> None:
         built_handlers.append(list(handlers))
         return _FakeOpener()
 
-    # 触发 venues.base.open_url_live urllib 分支（保持与代理 ProxyHandler 兼容）
-    monkeypatch.setattr("quant_system.venues.base._resolve_live_proxies", lambda _u="": {"https": "http://127.0.0.1:7890"})
+    pin = tmp_path / "market.pin"
+    pin.write_text("http://127.0.0.1:7890")
+    monkeypatch.setenv("PRISMQUANT_MARKET_PROXY_FILE", str(pin))
+    # 验证代理隧道和证书检查。
     monkeypatch.setattr("urllib.request.build_opener", _fake_build_opener)
     from quant_system.venues.base import open_url_live
 
@@ -503,6 +508,12 @@ def test_transport_layer_hardened_tlsv12_parity(monkeypatch) -> None:
     wrapped_ctxs: list[ssl.SSLContext] = []
 
     class _DummyRawSock:
+        def sendall(self, data):
+            assert data.startswith(b"CONNECT fstream.binance.com:443 HTTP/")
+
+        def recv(self, size):
+            return b"HTTP/1.1 200 OK\r\n\r\n"
+
         def close(self):
             pass
 
@@ -516,7 +527,11 @@ def test_transport_layer_hardened_tlsv12_parity(monkeypatch) -> None:
 
     monkeypatch.setattr("quant_system.runtime_config.load_runtime_config", lambda: SimpleNamespace(http_proxy_url=""))
     monkeypatch.setattr("urllib.request.getproxies", lambda: {})
-    monkeypatch.setattr("socket.create_connection", lambda *_a, **_kw: _DummyRawSock())
+    def connect(address, **kwargs):
+        assert address == ("127.0.0.1", 7890)
+        return _DummyRawSock()
+
+    monkeypatch.setattr("socket.create_connection", connect)
     monkeypatch.setattr("ssl.SSLContext.wrap_socket", _fake_wrap_socket)
 
     feed = CryptoRealtimeFeed("binance", ["BTCUSDT"])

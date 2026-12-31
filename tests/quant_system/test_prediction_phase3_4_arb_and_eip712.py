@@ -6,9 +6,11 @@ import json
 import threading
 import urllib.error
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from tests.quant_system.prediction_evidence import official_evidence
 from quant_system.dashboard.server import create_server
 from quant_system.prediction.clob_live_executor import (
     POLYGON_CHAIN_ID,
@@ -27,7 +29,7 @@ from quant_system.secrets_store import LIVE_TRADING_SECRET_KEYS
 
 
 def test_complete_set_dutch_book_long_yes_and_short_no_detection() -> None:
-    """官方 NegRisk 3 候选互斥盘当 ΣAsk(Yes) < 1 或 ΣAsk(No) < 2 时应精准识别无风险套利并算准容量。"""
+    """合成单胜者事件的三腿、两种方向在证据完整且显式允许模拟时，验证费用与可见容量。"""
     ev_neg = {
         "id": "ev-fed-rate",
         "slug": "fed-rate-cut",
@@ -76,12 +78,23 @@ def test_complete_set_dutch_book_long_yes_and_short_no_detection() -> None:
         "t2n": {"asks": [{"price": 0.52, "size": 500.0}], "bids": [{"price": 0.50, "size": 500.0}]},
         "t3n": {"asks": [{"price": 0.68, "size": 500.0}], "bids": [{"price": 0.66, "size": 500.0}]},
     }
-    arbs = scan_complete_set_arbs([ev_neg], clob_books=books, target_stake_usd=100.0, fee_bps=40.0)
+    now = datetime.now(timezone.utc)
+    expiry = (now + timedelta(days=7)).isoformat()
+    ev_neg.update(active=True, complete_event_verified=True, event_verified=True,
+                  negRiskMarketID="fixture", endDate=expiry, resolutionSource="合成裁决源", event_received_ts=now.timestamp() - 1)
+    for i, market in enumerate(ev_neg["markets"], 1):
+        market.update(active=True, closed=False, acceptingOrders=True, negRisk=True, negRiskMarketID="fixture",
+                      conditionId=f"c{i}", endDate=expiry, outcomes=["Yes", "No"])
+        for token in json.loads(market["clobTokenIds"]):
+            books[token].update(book_verified=True, token_id=token, market=f"c{i}", book_source="CLOB_L2",
+                                book_ts=now.timestamp() - .5, book_received_ts=now.timestamp() - .25)
+    arbs = scan_complete_set_arbs([ev_neg], clob_books=books, target_stake_usd=100.0,
+                                  fee_bps=40.0, observe_only=False, now=now)
     yes_arb = next(a for a in arbs if a["arb_type"] == "COMPLETE_SET_YES")
     no_arb = next(a for a in arbs if a["arb_type"] == "COMPLETE_SET_NO")
     assert yes_arb["executable"] is True
     assert abs(yes_arb["cost_per_unit"] - 0.94) < 1e-4
-    # 统一真实 Taker 费率 0.0625*p*(1-p) 扣费后仍具正净收益且低于 6% 毛利
+    # 每份按压力假设 0.0625*p*(1-p) 扣费，净收益低于 6% 毛利。
     assert 1.5 < yes_arb["guaranteed_roi_pct"] < 6.0
     assert yes_arb["clob_leg_count"] == 3
     assert yes_arb["capacity_usd"] > 400.0
@@ -91,7 +104,7 @@ def test_complete_set_dutch_book_long_yes_and_short_no_detection() -> None:
 
 
 def test_strike_and_calendar_monotonicity_violation_detection() -> None:
-    """高行权价贵于低行权价、或近月贵于远月时，应精准捕获零下行风险单调倒挂套利对。"""
+    """跨行权价和跨期限的倒挂保留为研究线索，禁止将文本推断视为确定兑付。"""
     events = [
         {
             "id": "ev-btc-targets",
@@ -137,12 +150,13 @@ def test_strike_and_calendar_monotonicity_violation_detection() -> None:
     # 1) 行权价倒挂：NO($120k) = 0.39 + YES($100k) = 0.52 => 成本 0.91 < 1.00
     # 2) 跨期限倒挂：NO($100k Jun) = 0.49 + YES($100k Sep) = 0.44 => 成本 0.93 < 1.00
     arbs = scan_monotonicity_arbs(events, clob_books={}, target_stake_usd=100.0, fee_bps=40.0)
-    types = {a["arb_type"] for a in arbs if a["executable"]}
+    types = {a["arb_type"] for a in arbs}
+    assert all(not a["executable"] and a["observe_only"] for a in arbs)
     assert "STRIKE_MONOTONICITY" in types
     assert "CALENDAR_MONOTONICITY" in types
     strike_a = next(a for a in arbs if a["arb_type"] == "STRIKE_MONOTONICITY")
     assert strike_a["cost_per_unit"] < 0.95
-    assert strike_a["guaranteed_roi_pct"] > 5.0
+    assert strike_a["guaranteed_roi_pct"] is None and strike_a["hypothetical_roi_pct"] > 5.0
 
 
 def test_paper_arb_basket_atomic_execution_and_rollback(tmp_path: Path) -> None:
@@ -276,13 +290,23 @@ def test_eip712_maker_post_only_pricing_and_five_layer_live_gate(tmp_path: Path,
             return {"sealed": False, "masked_keys": {"polymarket_private_key": "0x11...11"}}
 
     monkeypatch.setattr("quant_system.prediction.clob_live_executor.get_vault_for_secrets_path", lambda _p=None: _FakeVault())
-    settled_100 = [{"model_brier": 0.14, "market_brier": 0.22, "pnl_usd": 5.0} for _ in range(100)]
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    settled_100 = [
+        {"model_brier": 0.1296 if i % 2 else 0.1521, "market_brier": 0.2209, "pnl_usd": 5.0,
+         "calibrated_prob_side": 0.64 if i % 2 else 0.61, "mid_market_prob_side": 0.53,
+         **official_evidence(i, start + timedelta(days=i), price=.54)}
+        for i in range(100)
+    ]
     gate_ok = evaluate_prediction_live_gate(
         ledger_state={
             "settled": settled_100,
+            "venue": "polymarket_paper",
+            "updated_utc": settled_100[-1]["settled_utc"],
+            "initial_capital_usd": 1000.0,
+            "unrealized_pnl_usd": 0.0,
             "brier_score": 0.14,
             "market_baseline_brier": 0.22,
-            "realized_pnl_usd": 500.0,
+            "realized_pnl_usd": round(sum(r["pnl_usd"] for r in settled_100), 2),
         },
         auto_status={"daily_loss_halted": False},
         runtime_config_path=cfg_p,
@@ -353,7 +377,8 @@ def test_dashboard_arb_scan_and_clob_preview_endpoints_csrf_protected(tmp_path: 
         with urllib.request.urlopen(urllib.request.Request(f"{base}/api/prediction/arb-scan", data=b'{"max_events":10}', headers=hdr, method="POST"), timeout=10) as resp:
             d_arb = json.loads(resp.read().decode("utf-8"))
         assert d_arb["ok"] is True
-        assert d_arb["executable_count"] >= 1
+        assert d_arb["executable_count"] == 0
+        assert d_arb["opportunities"] and all(r["observe_only"] for r in d_arb["opportunities"])
 
         with urllib.request.urlopen(
             urllib.request.Request(

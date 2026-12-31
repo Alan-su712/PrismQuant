@@ -8,6 +8,9 @@
 
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -67,3 +70,18 @@ def test_kernels_are_lazy_and_reusable():
     assert set(kernels) == {"forward", "backward", "xi_sum", "viterbi"}
     # 第二次取用应命中缓存，不重复初始化
     assert hr._get_numba_kernels() is kernels
+
+
+def test_cold_start_without_writable_cache_matches_second_call(monkeypatch):
+    def denied(**kwargs):
+        assert kwargs["cache"] is True
+        raise RuntimeError("cannot cache function: no locator available")
+
+    monkeypatch.setitem(sys.modules, "numba", SimpleNamespace(njit=denied))
+    monkeypatch.setattr(hr, "_NUMBA_TRIED", False)
+    monkeypatch.setattr(hr, "_NUMBA_KERNELS", None)
+    obs = _make_obs(n=80)
+    first = hr._baum_welch_diag(obs, n_iter=2)
+    second = hr._baum_welch_diag(obs, n_iter=2)
+    for a, b in zip(first, second, strict=True):
+        np.testing.assert_array_equal(a, b)

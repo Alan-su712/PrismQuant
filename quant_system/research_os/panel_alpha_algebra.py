@@ -355,6 +355,7 @@ def build_aligned_feature_panel(
     *,
     market: str = "tradfi",
     interval: str = "1h",
+    include_buy_duration: bool = False,
     pit_active_windows: Mapping[str, tuple[int, int | None]] | Sequence[Mapping[str, Any]] | None = None,
 ) -> PanelFeatureBundle:
     """将多标的 K 线字典严格按时间戳并集因果对齐为 (T, N) `PanelFeatureBundle`。
@@ -431,6 +432,8 @@ def build_aligned_feature_panel(
     notional_mat = np.full((t_len, n_assets), np.nan, dtype=np.float64)
 
     field_names: list[str] = list(STANDARD_PANEL_FIELDS) + list(CROSS_MODAL_COMMON_FIELDS)
+    if include_buy_duration:
+        field_names.append("buy_notional_duration")
     if crypto_domain:
         field_names.extend(sorted(CRYPTO_ONLY_PANEL_FIELDS))
 
@@ -520,6 +523,9 @@ def build_aligned_feature_panel(
 
         # 停牌/零成交量 bar 上严禁伪造收益/订单流/成交笔数/非流动性/衍生品读数
         non_tradable_col = ~tradable_mask[:, j]
+        if include_buy_duration:
+            fields["buy_notional_duration"][idx_arr, j] = ex_fields["buy_notional_duration"]
+            fields["buy_notional_duration"][non_tradable_col, j] = np.nan
         for fn in ("ret_1", "ret_5", "orderflow_imbalance", "buy_ratio", "trade_count", "amihud_illiq"):
             fields[fn][non_tradable_col, j] = np.nan
         if crypto_domain:

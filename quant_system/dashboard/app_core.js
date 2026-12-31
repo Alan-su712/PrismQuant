@@ -3,6 +3,7 @@ const CSRF_TOKEN = (typeof window !== 'undefined' && window.__PQ_BOOTSTRAP_CSRF_
   ? window.__PQ_BOOTSTRAP_CSRF__
   : (document.querySelector('meta[name="aiq-csrf"]')?.getAttribute('content') || '');
 let CSRF = CSRF_TOKEN;
+function $(id) { return document.getElementById(id); }
 
 const DEFAULT_SYMBOL_NAMES = {
   SPY: '标普500 ETF', QQQ: '纳指100 ETF', SHY: '1-3年美债', IWM: '罗素2000', DIA: '道琼斯 ETF',
@@ -47,7 +48,8 @@ let _lastData = null;
 let _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES);
 let _h19Mode = 'top20';
 let _eventFilter = 'all';
-let _refreshInFlight = false;
+let _refreshInFlight = null;
+let _venueVersion = 0;
 let _lastStatusEtag = '';
 let _lastStatusUrl = '';
 let _lastVisibleRefreshAt = 0;
@@ -75,6 +77,13 @@ let _tabPinnedVenue = (() => {
 function setTabPinnedVenue(vid, updateUrl) {
   const clean = String(vid || '').trim().toLowerCase();
   if (!clean || !_KNOWN_VENUES.includes(clean)) return;
+  if (_tabPinnedVenue !== clean) {
+    ++_venueVersion;
+    _lastStatusEtag = '';
+    _sigLightFilter = 'all';
+    _lastUsSectorsMtm = _lastUsSectorsFeed = null;
+    _lastUsTickAt = 0;
+  }
   _tabPinnedVenue = clean;
   try { sessionStorage.setItem('pq-tab-venue', clean); } catch (_) {}
   if (updateUrl !== false && window.history && typeof window.history.replaceState === 'function') {
@@ -97,21 +106,13 @@ function openVenueInNewTab(vid) {
 async function switchTabVenueOnly(vid) {
   const clean = String(vid || _selectedVenue || 'schwab').trim().toLowerCase();
   if (!_KNOWN_VENUES.includes(clean)) return;
-  setTabPinnedVenue(clean, true);
-  if (typeof _cryptoOmniCache !== 'undefined') _cryptoOmniCache = null;
-  if (typeof _subTabUserPinned !== 'undefined') _subTabUserPinned = false;
-  if (typeof _poolUserPinned !== 'undefined') _poolUserPinned = false;
+  const changed = await refresh(true, clean);
+  if (changed === undefined) return;
   if (typeof setFeedback === 'function') {
-    setFeedback(
-      'venueFeedback',
-      true,
-      loc(
-        `当前标签页已独立切换至 ${clean.toUpperCase()}（不会影响其他已打开的浏览器标签页）。`,
-        `This tab is now pinned to ${clean.toUpperCase()} without affecting other browser tabs.`
-      )
-    );
+    setFeedback('venueFeedback', changed === true, changed
+      ? loc(`当前标签页已切换至 ${clean.toUpperCase()}。`, `This tab now shows ${clean.toUpperCase()}.`)
+      : loc('渠道切换未完成，仍显示原渠道。', 'Switch failed. The previous venue is still displayed.'));
   }
-  await refresh();
 }
 window.setTabPinnedVenue = setTabPinnedVenue;
 window.openVenueInNewTab = openVenueInNewTab;
@@ -220,8 +221,8 @@ function applyTheme(theme, persist = false) {
   document.documentElement.setAttribute('data-theme', t);
   const metaScheme = document.querySelector('meta[name="color-scheme"]');
   if (metaScheme) metaScheme.setAttribute('content', t);
-  document.getElementById('btnLight')?.classList.toggle('active', t === 'light');
-  document.getElementById('btnDark')?.classList.toggle('active', t === 'dark');
+  $('btnLight')?.classList.toggle('active', t === 'light');
+  $('btnDark')?.classList.toggle('active', t === 'dark');
   try { localStorage.setItem('aiq-theme', t); } catch (_) {}
   if (typeof _pqSelectState !== 'undefined' && _pqSelectState['pqTheme']) {
     pqSelectSetValue('pqTheme', t, false);
@@ -369,6 +370,7 @@ async function readJsonSafe(res) {
 async function toggleKill(endpoint) {
   if (endpoint === '/api/resume') {
     const sys = (_lastData && _lastData.system) || {};
+    if (sys.view_only || (_tabPinnedVenue && sys.venue !== _tabPinnedVenue)) return;
     const sv = sys.security_vault || {};
     const killActive = Boolean(_lastData && _lastData.kill_switch);
     if (sv.enrolled && (sv.emergency_locked || killActive)) {
@@ -392,16 +394,22 @@ async function toggleKill(endpoint) {
 }
 
 async function refreshRadar() {
-  const btn = document.getElementById('btnRefreshRadar');
-  const icon = document.getElementById('radarSpinIcon');
-  const txt = document.getElementById('radarBtnText');
+  const version = _venueVersion;
+  const { venue, market_track } = _lastData?.system || {};
+  if (!venue || !market_track || venue !== _activeVenueId || (_tabPinnedVenue && venue !== _tabPinnedVenue)) return;
+  const btn = $('btnRefreshRadar');
+  const icon = $('radarSpinIcon');
+  const txt = $('radarBtnText');
   btn.disabled = true;
   icon.classList.add('spin');
   txt.textContent = loc('正在只读拉取…', 'Fetching read-only...');
   try {
-    const { res, data } = await postJsonApi('/api/refresh-radar', {});
-    if (!res.ok || !data.ok) alert(localizeBackendText(data.error || loc('刷新风控雷达失败', 'Failed to refresh risk radar')));
-    await refresh();
+    const { res, data } = await postJsonApi('/api/refresh-radar', { venue, market_track });
+    if (version !== _venueVersion) return;
+    if (!res.ok || !data.ok || data.risk_radar?.venue !== venue || data.risk_radar.market_track !== market_track) {
+      throw new Error(localizeBackendText(data.error || loc('雷达来源未核实', 'Radar source unconfirmed')));
+    }
+    await refresh(true);
   } catch (err) {
     alert(loc('请求失败：', 'Request failed: ') + err);
   } finally {
@@ -412,12 +420,13 @@ async function refreshRadar() {
 }
 
 function buildRingChart(positions, nEff) {
+  if (positions.some(p => !Number.isFinite(p.weight_pct))) return '<span class="muted">-</span>';
   const r = 52, cx = 66, cy = 66, circ = 2 * Math.PI * r;
   const top = positions.slice(0, 5);
-  const restPct = positions.slice(5).reduce((a, p) => a + Number(p.weight_pct || 0), 0);
+  const restPct = positions.slice(5).reduce((a, p) => a + p.weight_pct, 0);
   const slices = top.map((p, idx) => ({
     label: p.symbol,
-    pct: Number(p.weight_pct || 0),
+    pct: p.weight_pct,
     color: p.weight_pct >= 50 ? 'var(--loss)' : RING_PALETTE[idx % RING_PALETTE.length],
   }));
   const restKey = '__REST__';
@@ -455,9 +464,12 @@ function renderRiskRadar(radar, sysInfo) {
   const box = document.getElementById('radarBox');
   const venuePill = document.getElementById('radarVenuePill');
   const sysVenue = String((sysInfo && sysInfo.venue) || '').toLowerCase();
-  const radarVenue = radar ? String(radar.venue || 'schwab').toLowerCase() : '';
+  const radarVenue = radar ? String(radar.venue || '').toLowerCase() : '';
   // 前端二次跨渠道隔离防线：若快照所属渠道与当前激活渠道不一致，绝不张冠李戴展示旧券商数据
-  const effectiveRadar = (radar && sysVenue && radarVenue !== sysVenue) ? null : radar;
+  const effectiveRadar = radarVenue && sysVenue === radarVenue && radar.market_track === sysInfo.market_track
+    && (['schwab', 'ibkr'].includes(radarVenue) ? radar.market_track === 'us_equity'
+      : ['binance', 'bybit', 'okx', 'bitget', 'gateio', 'kucoin'].includes(radarVenue) && radar.market_track === 'crypto_spot')
+    ? radar : null;
   const activeVenue = sysVenue || radarVenue || 'schwab';
   const isCryptoTrack = Boolean(
     (effectiveRadar && effectiveRadar.market_track === 'crypto_spot')
@@ -486,35 +498,30 @@ function renderRiskRadar(radar, sysInfo) {
   const acc = radar.account;
   const pos = radar.positions || [];
 
-  const totalPnl = typeof acc.total_open_pnl_usd === 'number'
-    ? acc.total_open_pnl_usd
-    : pos.reduce((s, p) => s + Number(p.open_pnl_usd || 0), 0);
-  const totalCost = typeof acc.total_cost_basis_usd === 'number'
-    ? acc.total_cost_basis_usd
-    : pos.reduce((s, p) => s + Number(p.cost_basis_usd || 0), 0);
-  const totalPnlPct = typeof acc.total_open_pnl_pct === 'number'
-    ? acc.total_open_pnl_pct
-    : (totalCost > 0 ? (totalPnl / totalCost) * 100 : null);
-  const pnlPill = totalPnlPct !== null
+  const totalPnl = acc.total_open_pnl_usd;
+  const totalCost = acc.total_cost_basis_usd;
+  const totalPnlPct = acc.total_open_pnl_pct;
+  const percent = (v, d = 1) => Number.isFinite(v) ? v.toFixed(d) + '%' : '-';
+  const pnlPill = Number.isFinite(totalPnlPct) && Number.isFinite(totalPnl)
     ? `<span class="pill ${totalPnl >= 0 ? 'pill-gain' : 'pill-loss'}">${totalPnlPct >= 0 ? '+' : ''}${totalPnlPct.toFixed(2)}%</span>`
     : '';
 
   let html = '<div class="radar-top m3-radar-bento">';
-  html += `<div class="m3-radar-ring-surface">${buildRingChart(pos, Number(acc.effective_holdings_n || 0))}</div>`;
+  html += `<div class="m3-radar-ring-surface">${buildRingChart(pos, acc.effective_holdings_n)}</div>`;
   html += '<div class="radar-kpis m3-radar-kpis">';
   if (isCryptoTrack) {
     html += `<div class="sub-kpi"><div class="k">${loc('真实账户净资产 (USDT)', 'Live Net Equity (USDT)')}</div><div class="v">${fmtUsd(acc.liquidation_value_usd)}</div><div class="s">${loc('现货持仓估值', 'Spot Holdings')} ${fmtUsd(acc.total_market_value_usd)}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('可用稳定币现金', 'Available Stablecoins')}</div><div class="v ${acc.cash_balance_usd > 0 ? 'gain' : 'warn-c'}">${fmtUsd(acc.cash_balance_usd)}</div><div class="s">${loc('USDT / USDC / FDUSD 现货', 'USDT / USDC / FDUSD Spot')}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('杠杆 / 借币状态', 'Margin / Borrow Status')}</div><div class="v gain">$0.00</div><div class="s"><span class="pill pill-gain">${loc('硬锁纯现货 · 0 杠杆', 'Spot-Only · 0x Leverage')}</span></div></div>`;
-    html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${fmtNum(acc.top1_weight_pct, 1)}% / ${fmtNum(acc.top3_weight_pct, 1)}%</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 个持仓币种`, `${escapeHtml(acc.n_positions)} spot assets`)}</div></div>`;
-    html += `<div class="sub-kpi"><div class="k">${loc('实盘当前挂单', 'Live Open Orders')}</div><div class="v">${escapeHtml(acc.open_orders_count ?? 0)}${loc(' 笔', '')}</div><div class="s">${loc('只读监控 · 绝不自动发单', 'Read-Only · Zero Auto Orders')}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${percent(acc.top1_weight_pct)} / ${percent(acc.top3_weight_pct)}</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 个持仓币种`, `${escapeHtml(acc.n_positions)} spot assets`)}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('实盘当前挂单', 'Live Open Orders')}</div><div class="v">${escapeHtml(acc.open_orders_count ?? '-')}${loc(' 笔', '')}</div><div class="s">${loc('只读监控 · 绝不自动发单', 'Read-Only · Zero Auto Orders')}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('交易时段与规则', 'Session & Rules')}</div><div class="v gain">7×24</div><div class="s"><span class="pill pill-gain">${loc('全天候 · 无休市', '24/7 Continuous')}</span></div></div>`;
   } else {
     html += `<div class="sub-kpi"><div class="k">${loc('真实账户净资产', 'Live Net Liquidation')}</div><div class="v">${fmtUsd(acc.liquidation_value_usd)}</div><div class="s">${loc('持仓市值', 'Holdings MV')} ${fmtUsd(acc.total_market_value_usd)}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('账户总浮动盈亏', 'Total Open PnL')}</div><div class="v ${pnlClass(totalPnl)}">${fmtSignedUsd(totalPnl)}</div><div class="s">${pnlPill} <span>${loc('成本', 'Cost')} ${fmtUsd(totalCost)}</span></div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('自有现金 / 融资余额', 'Own Cash / Margin')}</div><div class="v ${acc.cash_balance_usd < 100 ? 'warn-c' : 'gain'}">${fmtUsd(acc.cash_balance_usd)}</div><div class="s"><span class="pill ${acc.is_borrowing_margin ? 'pill-loss' : 'pill-gain'}">${loc('融资', 'Margin')} ${fmtUsd(acc.margin_balance_usd)}</span></div></div>`;
-    html += `<div class="sub-kpi"><div class="k">${loc('可用融资额度（勿借）', 'Margin Buying Power (Do Not Borrow)')}</div><div class="v muted">$${Number(acc.available_funds_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})}</div><div class="s">${loc('购买力', 'Buying Power')} $${Number(acc.buying_power_margin_usd || 0).toLocaleString('en-US', {maximumFractionDigits:0})} · ${loc('年化约 12%', '~12% APR')}</div></div>`;
-    html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${fmtNum(acc.top1_weight_pct, 1)}% / ${fmtNum(acc.top3_weight_pct, 1)}%</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 只持仓`, `${escapeHtml(acc.n_positions)} positions`)}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('可用融资额度（勿借）', 'Margin Buying Power (Do Not Borrow)')}</div><div class="v muted">${fmtUsd(acc.available_funds_margin_usd)}</div><div class="s">${loc('购买力', 'Buying Power')} ${fmtUsd(acc.buying_power_margin_usd)}</div></div>`;
+    html += `<div class="sub-kpi"><div class="k">${loc('集中度 Top1 / Top3', 'Concentration Top1 / Top3')}</div><div class="v ${acc.top1_weight_pct >= 50 ? 'loss' : ''}">${percent(acc.top1_weight_pct)} / ${percent(acc.top3_weight_pct)}</div><div class="s">${loc(`共 ${escapeHtml(acc.n_positions)} 只持仓`, `${escapeHtml(acc.n_positions)} positions`)}</div></div>`;
     html += `<div class="sub-kpi"><div class="k">${loc('5日日内往返', '5-Day Round Trips')}</div><div class="v gain">${escapeHtml(acc.round_trips)}${loc(' 次', 'x')}</div><div class="s"><span class="pill pill-gain">${loc('不限日内交易', 'Unlimited Intraday')}</span></div></div>`;
   }
   html += '</div></div>';
@@ -536,15 +543,15 @@ function renderRiskRadar(radar, sysInfo) {
       </colgroup>
       <thead><tr>
         <th>${loc('现货交易对', 'Spot Pair')}</th><th class="num">${loc('权重', 'Weight')}</th><th class="num">${loc('持仓数量', 'Quantity')}</th>
-        <th class="num">${loc('最新现价 (USDT)', 'Last Price')}</th><th class="num">${loc('估算市值', 'Est. Value')}</th><th>${loc('资产模式', 'Asset Mode')}</th>
+        <th class="num">${loc('现货参考价 (USDT)', 'Reference Price')}</th><th class="num">${loc('估算市值', 'Est. Value')}</th><th>${loc('资产模式', 'Asset Mode')}</th>
       </tr></thead><tbody>`;
     pos.forEach((p, idx) => {
       const swColor = p.weight_pct >= 50 ? 'var(--loss)' : RING_PALETTE[idx % RING_PALETTE.length];
       html += `<tr>
         <td>${symHtml(p.symbol, swColor)}</td>
-        <td class="num ${p.weight_pct >= 50 ? 'loss' : (p.weight_pct >= 25 ? 'warn-c' : '')}" style="font-weight:${p.weight_pct >= 25 ? 700 : 500}">${fmtNum(p.weight_pct, 1)}%</td>
-        <td class="num">${fmtNum(p.quantity, 6)}</td>
-        <td class="num muted">$${fmtNum(p.last_price || p.avg_price, 4)}</td>
+        <td class="num ${p.weight_pct >= 50 ? 'loss' : (p.weight_pct >= 25 ? 'warn-c' : '')}" style="font-weight:${p.weight_pct >= 25 ? 700 : 500}">${percent(p.weight_pct)}</td>
+        <td class="num">${Number.isFinite(p.quantity) && p.quantity > 0 && p.quantity < 1e-6 ? String(p.quantity) : fmtNum(p.quantity, 6)}</td>
+        <td class="num muted">${Number.isFinite(p.last_price) ? '$' + (p.last_price < 1e-4 ? String(p.last_price) : fmtNum(p.last_price, 4)) : '-'}</td>
         <td class="num" style="font-weight:600">${fmtUsd(p.market_value_usd)}</td>
         <td><span class="pill pill-info">${loc('纯现货', 'Spot')}</span></td>
       </tr>`;
@@ -564,7 +571,9 @@ function renderRiskRadar(radar, sysInfo) {
       </tr></thead><tbody>`;
     pos.forEach((p, idx) => {
       const s = p.surface || {};
-      const pnl = Number(p.open_pnl_usd || 0);
+      const pnl = p.open_pnl_usd;
+      const pnlRate = Number.isFinite(p.open_pnl_pct) && Number.isFinite(pnl)
+        ? '(' + (p.open_pnl_pct >= 0 ? '+' : '') + percent(p.open_pnl_pct) + ')' : '';
       const tr = s.term_ratio_30_90;
       const trHtml = (typeof tr === 'number' && tr > 1.0)
         ? `<span class="pill pill-loss">${tr.toFixed(2)} ${loc('倒挂', 'Inverted')}</span>`
@@ -582,11 +591,11 @@ function renderRiskRadar(radar, sysInfo) {
       const swColor = p.weight_pct >= 50 ? 'var(--loss)' : RING_PALETTE[idx % RING_PALETTE.length];
       html += `<tr>
         <td>${symHtml(p.symbol, swColor)}</td>
-        <td class="num ${p.weight_pct >= 50 ? 'loss' : (p.weight_pct >= 25 ? 'warn-c' : '')}" style="font-weight:${p.weight_pct >= 25 ? 700 : 500}">${fmtNum(p.weight_pct, 1)}%</td>
+        <td class="num ${p.weight_pct >= 50 ? 'loss' : (p.weight_pct >= 25 ? 'warn-c' : '')}" style="font-weight:${p.weight_pct >= 25 ? 700 : 500}">${percent(p.weight_pct)}</td>
         <td class="num">${fmtNum(p.quantity, 2)}</td>
-        <td class="num muted">$${fmtNum(p.avg_price, 2)}</td>
+        <td class="num muted">${fmtUsd(p.avg_price)}</td>
         <td class="num" style="font-weight:600">${fmtUsd(p.market_value_usd)}</td>
-        <td class="num ${pnlClass(pnl)}" style="font-weight:600">${fmtSignedUsd(pnl)} <span style="opacity:0.8">(${p.open_pnl_pct >= 0 ? '+' : ''}${fmtNum(p.open_pnl_pct, 1)}%)</span></td>
+        <td class="num ${pnlClass(pnl)}" style="font-weight:600">${fmtSignedUsd(pnl)} <span style="opacity:0.8">${pnlRate}</span></td>
         <td class="num">${ivHtml}</td>
         <td class="num">${trHtml}</td>
         <td class="num">${typeof s.skew_25d === 'number' ? ((s.skew_25d >= 0 ? '+' : '') + (s.skew_25d * 100).toFixed(1) + '%') : '-'}</td>
@@ -623,10 +632,11 @@ function renderRiskRadar(radar, sysInfo) {
   const futAcc = radar.futures_account;
   if (futAcc && typeof futAcc === 'object') {
     const fStatus = String(futAcc.status || 'unconfigured');
-    const fPos = futAcc.positions || [];
-    const fBal = Number(futAcc.margin_balance_usd || 0);
-    const fUpnl = Number(futAcc.unrealized_pnl_usd || 0);
-    const fMr = Number(futAcc.margin_ratio_pct || 0);
+    const ready = fStatus === 'ready';
+    const fPos = ready ? futAcc.positions || [] : [];
+    const fBal = ready ? futAcc.margin_balance_usd : null;
+    const fUpnl = ready ? futAcc.unrealized_pnl_usd : null;
+    const fMr = ready ? futAcc.margin_ratio_pct : null;
     const exDisp = String((sysInfo && sysInfo.exchange_profile && sysInfo.exchange_profile.display_name) || activeVenue.toUpperCase());
     html += `<div class="card-foot" style="border-top:1px solid var(--divider);margin-top:8px;padding-top:10px;">
       <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:${fPos.length ? '8px' : '0'};">
@@ -637,8 +647,8 @@ function renderRiskRadar(radar, sysInfo) {
         <div style="font-family:var(--font-num);font-size:12px;">
           ${loc('合约权益', 'Margin Bal')}: <b>${fmtUsd(fBal)}</b> ·
           ${loc('未实现盈亏', 'uPnL')}: <b class="${pnlClass(fUpnl)}">${fmtSignedUsd(fUpnl)}</b> ·
-          ${loc('维持保证金率', 'Maint Ratio')}: <b>${fmtNum(fMr, 2)}%</b> ·
-          ${loc('合约挂单', 'Open Orders')}: <b>${escapeHtml(futAcc.open_orders_count || 0)}</b>
+          ${loc('维持保证金率', 'Maint Ratio')}: <b>${percent(fMr, 2)}</b> ·
+          ${loc('合约挂单', 'Open Orders')}: <b>${escapeHtml(ready ? futAcc.open_orders_count ?? '-' : '-')}</b>
         </div>
       </div>`;
     if (fStatus !== 'ready' && futAcc.message) {
@@ -650,14 +660,14 @@ function renderRiskRadar(radar, sysInfo) {
         <th class="num">${loc('强平距离', 'Liq Buffer')}</th><th class="num">${loc('未实现盈亏', 'uPnL')}</th>
       </tr></thead><tbody>`;
       for (const fp of fPos) {
-        const buf = Number(fp.liq_buffer_pct || 0);
-        const bufCls = buf < 5 ? 'loss' : (buf < 12 ? 'warn-c' : 'gain');
+        const buf = fp.liq_buffer_pct;
+        const bufCls = !Number.isFinite(buf) ? '' : buf < 5 ? 'loss' : (buf < 12 ? 'warn-c' : 'gain');
         html += `<tr>
           <td><b>${escapeHtml(fp.symbol)}</b></td>
           <td class="ctr"><span class="pill ${fp.side === 'LONG' ? 'pill-gain' : 'pill-loss'}">${escapeHtml(fp.side)} ${escapeHtml(fp.leverage)}x ${escapeHtml(fp.margin_mode)}</span></td>
           <td class="num">${fmtUsd(fp.notional_usd)}</td>
           <td class="num muted">${fmtNum(fp.entry_price, 4)} / ${fmtNum(fp.mark_price, 4)}</td>
-          <td class="num ${bufCls}" style="font-weight:700">${fp.liquidation_price ? (fmtNum(buf, 2) + '% @ ' + fmtNum(fp.liquidation_price, 4)) : '-'}</td>
+          <td class="num ${bufCls}" style="font-weight:700">${fp.liquidation_price && Number.isFinite(buf) ? (fmtNum(buf, 2) + '% @ ' + fmtNum(fp.liquidation_price, 4)) : '-'}</td>
           <td class="num ${pnlClass(fp.unrealized_pnl_usd)}" style="font-weight:600">${fmtSignedUsd(fp.unrealized_pnl_usd)}</td>
         </tr>`;
       }
@@ -677,8 +687,8 @@ function scoreBarHtml(score) {
 }
 
 function renderH19Watchlist(wl, radar) {
-  const metaEl = document.getElementById('h19Meta');
-  const box = document.getElementById('h19Box');
+  const metaEl = $('h19Meta');
+  const box = $('h19Box');
   if (!wl || !(wl.holdings || []).length) {
     metaEl.textContent = '';
     box.innerHTML = `<div class="empty">${t('empty_h19')}</div>`;
@@ -730,8 +740,8 @@ function renderH19Watchlist(wl, radar) {
 }
 
 function renderOptionsSnapshots(opt) {
-  const metaEl = document.getElementById('optMeta');
-  const box = document.getElementById('optBox');
+  const metaEl = $('optMeta');
+  const box = $('optBox');
   if (!opt || !(opt.symbols || []).length) {
     metaEl.className = 'pill pill-mute';
     metaEl.textContent = loc('0 天', '0 days');
@@ -784,10 +794,10 @@ function safeNum(v, fallback = 0) {
 }
 
 function renderCurves(curves) {
-  const eqMeta = document.getElementById('equityCurveMeta');
-  const eqBox = document.getElementById('equityCurveBox');
-  const raceMeta = document.getElementById('csevoRaceMeta');
-  const raceBox = document.getElementById('csevoRaceBox');
+  const eqMeta = $('equityCurveMeta');
+  const eqBox = $('equityCurveBox');
+  const raceMeta = $('csevoRaceMeta');
+  const raceBox = $('csevoRaceBox');
   if (!eqBox || !raceBox) return;
 
   const series = (curves && Array.isArray(curves.paper_equity)) ? curves.paper_equity : [];
@@ -970,10 +980,10 @@ function renderCurves(curves) {
           </div>
         </div>`;
 
-      const svgEl = document.getElementById('eqCurveSvg');
-      const crossV = document.getElementById('eqCrossV');
-      const crossDot = document.getElementById('eqCrossDot');
-      const readoutEl = document.getElementById('eqHoverReadout');
+      const svgEl = $('eqCurveSvg');
+      const crossV = $('eqCrossV');
+      const crossDot = $('eqCrossDot');
+      const readoutEl = $('eqHoverReadout');
       if (svgEl && crossV && crossDot && readoutEl) {
         svgEl.onmousemove = (evt) => {
           const rect = svgEl.getBoundingClientRect();
@@ -1141,8 +1151,8 @@ function renderCurves(curves) {
 }
 
 function renderEvolutionReport(evo, liveRisk) {
-  const metaEl = document.getElementById('evoMeta');
-  const box = document.getElementById('evoBox');
+  const metaEl = $('evoMeta');
+  const box = $('evoBox');
   const evoRm = (evo && typeof evo === 'object' && evo.risk_metrics && typeof evo.risk_metrics === 'object') ? evo.risk_metrics : null;
   // 优先展示实时风控指标（避免与顶部权益曲线卡片口径冲突）；若离线复盘包含更多样本则合并
   const rm = (liveRisk && typeof liveRisk === 'object')
@@ -1324,7 +1334,7 @@ function formatEventDetail(ev) {
 }
 
 function renderEvents(rawEvents) {
-  const box = document.getElementById('eventsBox');
+  const box = $('eventsBox');
   const rev = rawEvents.toReversed();
   const filtered = rev.filter(ev => {
     const e = String(ev.event || '');
@@ -1408,7 +1418,19 @@ function renderDashboard(d) {
   }
 }
 
+function engineModeText(s, kill) {
+  if (kill || s.safe_paused) return loc('已暂停', 'Paused');
+  const heartbeatAge = Date.now() - Date.parse(s.heartbeat_utc);
+  const recent = heartbeatAge >= 0 && heartbeatAge <= (s.session_open ? 180000 : 360000);
+  return s.mode === 'live'
+    ? (recent ? loc('实盘运行中', 'Live Running') : loc('实盘快照', 'Live snapshot'))
+    : s.mode === 'paper'
+      ? (recent ? loc('模拟盘运行中', 'Paper Running') : loc('模拟盘快照', 'Paper snapshot'))
+      : loc('运行状态未核实', 'Status unconfirmed');
+}
+
 function _renderDashboardInner(d) {
+  if (_tabPinnedVenue && d.system?.venue && d.system.venue !== _tabPinnedVenue) return;
   _symbolNames = Object.assign({}, DEFAULT_SYMBOL_NAMES, d.symbol_names || {});
   const s = d.status || {};
   const sys = d.system || {};
@@ -1421,8 +1443,8 @@ function _renderDashboardInner(d) {
     resetPollTimer(sys.dashboard_poll_seconds);
   }
   const kill = Boolean(d.kill_switch);
-  document.getElementById('killBanner').style.display = kill ? 'block' : 'none';
-  const pauseEl = document.getElementById('pauseBanner');
+  $('killBanner').style.display = kill ? 'block' : 'none';
+  const pauseEl = $('pauseBanner');
   if (s.safe_paused) {
     const lastErrEv = (d.events || []).findLast(e => e.event === 'error' || e.event === 'crash');
     const rawMsg = s.last_error || (lastErrEv && lastErrEv.data && lastErrEv.data.message) || '';
@@ -1436,7 +1458,7 @@ function _renderDashboardInner(d) {
     pauseEl.style.display = 'none';
   }
 
-  const dot = document.getElementById('liveDot');
+  const dot = $('liveDot');
   dot.className = 'dot ' + ((kill || s.safe_paused) ? 'stop' : (s.session_open ? '' : 'idle'));
   let syncText = loc(
     `模拟盘待启动 · 看板每 ${_pollSec} 秒自动刷新`,
@@ -1447,16 +1469,16 @@ function _renderDashboardInner(d) {
     if (typeof updateTopbarSyncTime === 'function') {
       updateTopbarSyncTime(pickIso, Boolean(s.safe_paused));
     } else {
-      document.getElementById('updatedAt').textContent =
+      $('updatedAt').textContent =
         _formatTopbarSyncText(pickIso) + (s.safe_paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
     }
   } else if (s.updated_et) {
     if (!_lastTopbarSyncMs) {
-      document.getElementById('updatedAt').textContent =
+      $('updatedAt').textContent =
         `${s.updated_et}` + (s.safe_paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
     }
   } else if (!_lastTopbarSyncMs) {
-    document.getElementById('updatedAt').textContent =
+    $('updatedAt').textContent =
       syncText + (s.safe_paused ? loc(' · 连续异常已暂停', ' · Safe-Paused') : '');
   }
 
@@ -1515,9 +1537,7 @@ function _renderDashboardInner(d) {
   }
 
   const isCryptoTrack = sys.market_track === 'crypto_spot';
-  const modeName = s.mode === 'live'
-    ? loc('实盘运行中', 'Live Running')
-    : (s.mode === 'paper' ? loc('模拟盘运行中', 'Paper Running') : loc('模拟盘未启动', 'Paper Idle'));
+  const modeName = engineModeText(s, kill);
   const usPhase = String(s.session_phase || (sys.session_info && sys.session_info.session_phase) || '').toLowerCase();
   const usPhaseOpenPill = (ph) => {
     if (ph === 'pre_market') return `<span class="pill pill-info">${loc('美股盘前 (23h)', 'US Pre-Market (23h)')}</span>`;
@@ -1527,7 +1547,9 @@ function _renderDashboardInner(d) {
   };
   const sess = isCryptoTrack
     ? `<span class="pill pill-info">${loc('7×24 加密现货', '24/7 Spot Crypto')}</span>`
-    : (s.session_open
+    : typeof (s.session_open ?? sys.session_info?.session_open) !== 'boolean'
+      ? loc('交易时段待核实', 'Session unconfirmed')
+      : ((s.session_open ?? sys.session_info?.session_open)
       ? usPhaseOpenPill(usPhase)
       : (usPhase === 'maintenance'
         ? `<span class="pill pill-warn">${loc('清算维护 (20–21 ET)', 'Maintenance (20–21 ET)')}</span>`
@@ -1557,11 +1579,11 @@ function _renderDashboardInner(d) {
     turboBadge = ` <span class="pill ${tCls}" title="${escapeHtml(turboTitle)}">${escapeHtml(turboLabel)}</span>`;
     turboSysPill = `<span class="sys-item">${loc('仓位档位', 'Leverage')} <span class="pill ${tCls}" title="${escapeHtml(turboTitle)}">${escapeHtml(turboLabel)}${escapeHtml(ratioHint)}</span></span>`;
   }
-  document.getElementById('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}${turboBadge}`;
+  $('modeBadge').innerHTML = `<span class="pill ${s.mode ? 'pill-info' : 'pill-mute'}">${escapeHtml(modeName)}</span> ${sess}${regimePill}${turboBadge}`;
   const stratDescMap = isNonZhLang() ? STRATEGY_NAMES_EN : STRATEGY_NAMES;
-  const rawStratDesc = stratDescMap[s.strategy_mode] || loc('默认核心指数 SPY/QQQ 各 50%', 'Core Index SPY/QQQ 50/50');
+  const rawStratDesc = stratDescMap[s.strategy_mode] || loc('策略待核实', 'Strategy unavailable');
   const stratDesc = _curLang === 'zh-TW' ? toZhTW(rawStratDesc) : rawStratDesc;
-  document.getElementById('modeSub').textContent = `${stratDesc} · ${loc(`每 ${_pollSec} 秒同步`, `Sync ${_pollSec}s`)}`;
+  $('modeSub').textContent = `${stratDesc} · ${loc(`每 ${_pollSec} 秒同步`, `Sync ${_pollSec}s`)}`;
 
   const si = sys.session_info || {};
   const usage = ((s.llm || {}).usage) || {};
@@ -1667,7 +1689,7 @@ function _renderDashboardInner(d) {
     }
   }
 
-  document.getElementById('sysBar').innerHTML = `
+  $('sysBar').innerHTML = `
     <div class="sys-group">
       <span class="sys-item sys-link" onclick="openSettingsDrawer('venue')" title="${escapeHtml(loc('点击切换当前标签页渠道或配置密钥', 'Switch venue for this tab or configure credentials'))}">${loc('渠道', 'Venue')} <b>${escapeHtml(venueShort)}</b> <span class="pill ${venueOk ? 'pill-gain' : 'pill-loss'}">${venueStateTxt}</span></span>
       ${schwabTokTag}
@@ -1692,7 +1714,7 @@ function _renderDashboardInner(d) {
     </div>`;
 
   const alerts = isCryptoDomain ? [] : (si.upcoming_alerts || []);
-  const ab = document.getElementById('alertBanner');
+  const ab = $('alertBanner');
   ab.style.display = alerts.length ? 'block' : 'none';
   ab.textContent = alerts.length
     ? loc('近期美股休市提醒：', 'Upcoming US Market Holidays: ') + alerts.map(a => localizeBackendText(a)).join(loc('；', '; '))
@@ -1720,14 +1742,17 @@ function _renderDashboardInner(d) {
   _usDomRenderDirty = false;
 
   const ledger = d.paper_ledger || {};
-  const initCap = typeof ledger.initial_capital === 'number' ? ledger.initial_capital : 10000;
-  document.getElementById('paperCapPill').textContent = loc('本金 $', 'Cap $') + Number(initCap).toLocaleString('en-US', { maximumFractionDigits: 0 });
-  const eq = s.equity ?? ledger.cash ?? null;
-  const cash = s.cash ?? ledger.cash ?? null;
-  const pnl = Number(s.daily_pnl ?? 0);
-  document.getElementById('equityVal').textContent = typeof eq === 'number' ? fmtUsd(eq) : '-';
+  const paperCap = $('paperCapPill');
+  paperCap.textContent = typeof ledger.initial_capital === 'number'
+    ? loc('本金 $', 'Cap $') + ledger.initial_capital.toLocaleString('en-US', { maximumFractionDigits: 0 })
+    : loc('本金待核实', 'Initial capital unknown');
+  const paper = s.mode === 'paper' ? s : {};
+  const cash = paper.cash ?? ledger.cash ?? null;
+  const eq = paper.equity ?? ledger.equity ?? (ledger.positions && !Object.keys(ledger.positions).length ? cash : null);
+  const pnl = paper.daily_pnl;
+  $('equityVal').textContent = typeof eq === 'number' ? fmtUsd(eq) : '-';
 
-  const marginBorrowed = typeof d.margin_borrowed_usd === 'number'
+  const marginBorrowed = s.mode !== 'live' && typeof d.margin_borrowed_usd === 'number'
     ? d.margin_borrowed_usd
     : (turbo && typeof turbo.margin_borrowed_usd === 'number'
       ? turbo.margin_borrowed_usd
@@ -1737,7 +1762,7 @@ function _renderDashboardInner(d) {
     : (turbo && typeof turbo.margin_interest_paid === 'number'
       ? turbo.margin_interest_paid
       : Number(ledger.margin_interest_paid || 0));
-  const cashFootEl = document.getElementById('cashFoot');
+  const cashFootEl = $('cashFoot');
   if ((typeof cash === 'number' && cash < -1e-6) || marginBorrowed > 0.005) {
     const borrowedVal = marginBorrowed > 0.005 ? marginBorrowed : Math.abs(Number(cash || 0));
     cashFootEl.innerHTML = `<span class="pill pill-turbo">${loc(`融资借入 ${fmtUsd(borrowedVal)} · 累计计息 ${fmtUsd(marginInterest)}`, `Margin ${fmtUsd(borrowedVal)} · Int ${fmtUsd(marginInterest)}`)}</span>`;
@@ -1746,34 +1771,33 @@ function _renderDashboardInner(d) {
     cashFootEl.innerHTML = `${loc('可用现金', 'Available Cash')} <b id="cashVal" style="color:var(--ink)">${typeof cash === 'number' ? fmtUsd(cash) : '-'}</b>${intSuffix}`;
   }
 
-  const ruleFootEl = document.getElementById('paperRuleFoot');
+  const ruleFootEl = $('paperRuleFoot');
   if (ruleFootEl) {
     ruleFootEl.textContent = (turbo && turbo.enabled)
       ? loc('模拟盘专属 1.35× 顺风加速 · 年化 6.5% 计息 · 实盘零融资', 'Paper 1.35x Calm-Bull Turbo · 6.5% APR · Zero-Margin Live')
       : t('kpi_rule_default');
   }
 
-  const pnlEl = document.getElementById('pnlVal');
-  pnlEl.textContent = fmtSignedUsd(pnl);
-  pnlEl.className = 'kpi-num ' + pnlClass(pnl);
+  const pnlEl = $('pnlVal');
+  pnlEl.textContent = Number.isFinite(pnl) ? fmtSignedUsd(pnl) : '—';
+  pnlEl.className = 'kpi-num ' + (Number.isFinite(pnl) ? pnlClass(pnl) : '');
 
-  const posMap = s.positions || ledger.positions || {};
+  const posMap = paper.positions || ledger.positions || {};
   const posKeys = Object.keys(posMap);
-  const orders = s.open_orders || ledger.open_orders || [];
+  const orders = paper.open_orders || ledger.open_orders || [];
 
-  let pCost = 0, pMv = 0, hasVal = false;
+  let pCost = 0, pMv = 0, hasVal = posKeys.length > 0;
   for (const sym of posKeys) {
     const p = posMap[sym];
     const q = Number(p.quantity || 0), ap = Number(p.avg_price || 0), mv = Number(p.market_value || 0);
     if (q > 0 && ap > 0 && mv > 0) {
       pCost += q * ap;
       pMv += mv;
-      hasVal = true;
-    }
+    } else hasVal = false;
   }
-  const pOpenEl = document.getElementById('paperOpenPnlVal');
-  const pPctPill = document.getElementById('paperOpenPctPill');
-  const pOpenSub = document.getElementById('paperOpenSub');
+  const pOpenEl = $('paperOpenPnlVal');
+  const pPctPill = $('paperOpenPctPill');
+  const pOpenSub = $('paperOpenSub');
   if (hasVal && pCost > 0) {
     const diff = pMv - pCost;
     const pct = (diff / pCost) * 100;
@@ -1783,26 +1807,32 @@ function _renderDashboardInner(d) {
     pPctPill.className = 'pill ' + (diff >= 0 ? 'pill-gain' : 'pill-loss');
     pOpenSub.textContent = loc(`持仓总成本 ${fmtUsd(pCost)} · 市值 ${fmtUsd(pMv)}`, `Cost ${fmtUsd(pCost)} · MV ${fmtUsd(pMv)}`);
   } else {
-    pOpenEl.textContent = posKeys.length ? '-' : '$0.00';
+    const knownFlat = !posKeys.length && Boolean(paper.positions || ledger.positions);
+    pOpenEl.textContent = knownFlat ? '$0.00' : '—';
     pOpenEl.className = 'kpi-num';
-    pPctPill.textContent = posKeys.length ? loc('待估值', 'Pending') : loc('空仓', 'Flat');
+    pPctPill.textContent = knownFlat ? loc('空仓', 'Flat') : loc('待估值', 'Pending');
     pPctPill.className = 'pill pill-mute';
-    pOpenSub.textContent = posKeys.length ? loc('等待实时报价计算浮盈亏', 'Waiting for live quote valuation') : t('kpi_open_sub_empty');
+    pOpenSub.textContent = !knownFlat ? loc('等待实时报价计算浮盈亏', 'Waiting for live quote valuation') : t('kpi_open_sub_empty');
   }
 
   const val = d.paper_validation || {};
   const pg = d.paper_progress || {};
   const cDay = Number(pg.calendar_days ?? 0), cMin = Number(pg.min_calendar_days ?? 90);
   const tDay = Number(pg.trading_days ?? 0), tMin = Number(pg.min_trading_days ?? 60);
-  document.getElementById('valBadge').innerHTML = val.pass
+  $('valBadge').innerHTML = val.pass
     ? `<span class="pill pill-gain">${loc('已达标', 'Passed')}</span>`
     : `<span class="pill pill-warn">${loc('验收中', 'Validating')}</span>`;
-  document.getElementById('valNums').textContent = loc(
+  $('valNums').textContent = loc(
     `日历 ${cDay}/${cMin} 天 · 交易日 ${tDay}/${tMin} 天`,
     `Cal ${cDay}/${cMin}d · Trad ${tDay}/${tMin}d`
   );
   const pctDone = Math.min(100, Math.round(Math.min(cDay / Math.max(cMin, 1), tDay / Math.max(tMin, 1)) * 100));
-  document.getElementById('valProgBar').style.width = pctDone + '%';
+  $('valProgBar').style.width = pctDone + '%';
+
+  if (!pg.paper_id && d.system?.view_only) {
+    $('valBadge').textContent = loc('待核实', 'Unverified');
+    $('valNums').textContent = loc('历史账本归属未核实', 'Ledger origin unconfirmed');
+  }
 
   const lights = ((s.llm || {}).lights) || {};
   const signals = s.signals || {};
@@ -1811,12 +1841,15 @@ function _renderDashboardInner(d) {
   const quotaStr = ordMax > 0
     ? ` · ${loc(`今日开仓 ${ordToday}/${ordMax}`, `Entries ${ordToday}/${ordMax}`)}`
     : (ordToday > 0 ? ` · ${loc(`今日开仓 ${ordToday} 笔`, `Entries ${ordToday}`)}` : '');
-  document.getElementById('posCountMeta').textContent = loc(
+  $('posCountMeta').textContent = loc(
     `${posKeys.length} 持仓 · ${orders.length} 挂单${quotaStr}`,
     `${posKeys.length} pos · ${orders.length} ord${quotaStr}`
   );
   let posHtml = '';
-  if (posKeys.length === 0) {
+  if (!paper.positions && !ledger.positions) {
+    $('posCountMeta').textContent = loc('待核实', 'Unverified');
+    posHtml = `<div class="empty">${loc('尚未收到该渠道的模拟持仓。', 'Paper positions unavailable.')}</div>`;
+  } else if (posKeys.length === 0) {
     const rej = s.last_risk_reject && s.last_risk_reject.reason ? s.last_risk_reject : null;
     if (rej) {
       const rejSym = rej.symbol ? `[${escapeHtml(rej.symbol)}] ` : '';
@@ -1826,7 +1859,7 @@ function _renderDashboardInner(d) {
         + (ordMax > 0 ? ` <span style="opacity:.82;">(${loc(`今日开仓配额 ${ordToday}/${ordMax}`, `Daily entry quota ${ordToday}/${ordMax}`)})</span>` : '')
         + `</div>`;
     } else {
-      posHtml += `<div class="empty">${loc('当前空仓（引擎正在实时扫描 20 只高弹性美股抄底反转与强势突破机会）', 'No open positions (engine is scanning the universe for setups)')}</div>`;
+      posHtml += `<div class="empty">${loc('当前空仓', 'No open positions')}</div>`;
     }
   } else {
     posHtml += `<div class="table-box"><table>
@@ -1870,9 +1903,14 @@ function _renderDashboardInner(d) {
     }
     posHtml += '</tbody></table></div>';
   }
-  pqSetHtml(document.getElementById('positionsBox'), posHtml);
+  pqSetHtml($('positionsBox'), posHtml);
 
-  const syms = Array.from(new Set([...Object.keys(signals), ...Object.keys(lights)]));
+  const syms = Array.from(new Set([...Object.keys(signals), ...Object.keys(lights)])).filter(k => !k.startsWith('_'));
+  const reason = signals._swing?.reason;
+  const rejected = s.last_risk_reject;
+  const target = rejected?.time === s.updated_at && rejected?.reason === reason && rejected?.symbol;
+  const pauseText = reason && `${target ? target + ' · ' : ''}${localizeBackendText(reason)}`;
+  const paused = pauseText ? `<div class="muted">${escapeHtml(pauseText)}</div>` : '';
   const hasScores = syms.some(sym => typeof (signals[sym] || {}).score === 'number');
   syms.sort((a, b) => {
     if (hasScores) {
@@ -1892,292 +1930,16 @@ function _renderDashboardInner(d) {
     HOLDING: loc('持仓追踪', 'Holding'),
     WATCH: loc('盯盘', 'Watch'),
   };
-let _sigLightFilter = 'all';
-function setSignalLightFilter(flt) {
-  _sigLightFilter = ['all', 'green', 'yellow', 'red', 'held'].includes(flt) ? flt : 'all';
-  if (_lastData) renderDashboard(_lastData);
-}
-
-let _usSectorsSortMode = 'change';
-let _usSectorsCollapsed = false;
-let _lastUsSectorsMtm = null;
-let _lastUsSectorsFeed = null;
-try {
-  const savedSecSort = localStorage.getItem('pq-sec-sort');
-  if (savedSecSort === 'sector' || savedSecSort === 'change') _usSectorsSortMode = savedSecSort;
-  _usSectorsCollapsed = localStorage.getItem('pq-sec-collapsed') === '1';
-} catch (_) {}
-
-const _DEFAULT_US_SECTORS = [
-  { symbol: 'XLK', name_cn: '科技', name_en: 'Technology', i18n_key: 'sec_xlk' },
-  { symbol: 'SMH', name_cn: '半导体', name_en: 'Semiconductors', i18n_key: 'sec_smh' },
-  { symbol: 'XLF', name_cn: '金融', name_en: 'Financials', i18n_key: 'sec_xlf' },
-  { symbol: 'XLV', name_cn: '医疗保健', name_en: 'Health Care', i18n_key: 'sec_xlv' },
-  { symbol: 'XLY', name_cn: '可选消费', name_en: 'Cons. Discret.', i18n_key: 'sec_xly' },
-  { symbol: 'XLC', name_cn: '通信服务', name_en: 'Comm. Services', i18n_key: 'sec_xlc' },
-  { symbol: 'XLI', name_cn: '工业', name_en: 'Industrials', i18n_key: 'sec_xli' },
-  { symbol: 'XLE', name_cn: '能源', name_en: 'Energy', i18n_key: 'sec_xle' },
-  { symbol: 'XLP', name_cn: '必选消费', name_en: 'Cons. Staples', i18n_key: 'sec_xlp' },
-  { symbol: 'XLU', name_cn: '公用事业', name_en: 'Utilities', i18n_key: 'sec_xlu' },
-  { symbol: 'XLB', name_cn: '原材料', name_en: 'Materials', i18n_key: 'sec_xlb' },
-  { symbol: 'XLRE', name_cn: '房地产', name_en: 'Real Estate', i18n_key: 'sec_xlre' },
-];
-
-function _syncUsSectorsControlLabels() {
-  const sortBtn = document.getElementById('btnUsSectorsSort');
-  const colBtn = document.getElementById('btnUsSectorsToggle');
-  const gridEl = document.getElementById('usSectorsGrid');
-  if (sortBtn) {
-    sortBtn.textContent = _usSectorsSortMode === 'change' ? t('us_sectors_sort_grp') : t('us_sectors_sort_chg');
-    sortBtn.setAttribute('aria-pressed', _usSectorsSortMode === 'change' ? 'true' : 'false');
-  }
-  if (colBtn) {
-    colBtn.textContent = _usSectorsCollapsed ? t('us_sectors_expand') : t('us_sectors_collapse');
-    colBtn.setAttribute('aria-expanded', _usSectorsCollapsed ? 'false' : 'true');
-  }
-  if (gridEl) {
-    gridEl.style.display = _usSectorsCollapsed ? 'none' : '';
-  }
-}
-
-function renderUsSectorsFromMtm(mtm, feedStatus) {
-  _lastUsSectorsMtm = mtm || _lastUsSectorsMtm;
-  _lastUsSectorsFeed = feedStatus || _lastUsSectorsFeed;
-  _syncUsSectorsControlLabels();
-
-  const gridEl = document.getElementById('usSectorsGrid');
-  const sumEl = document.getElementById('usSectorsSummary');
-  if (!gridEl) return;
-
-  const rawSectors = (mtm && Array.isArray(mtm.sectors) && mtm.sectors.length) ? mtm.sectors : null;
-  const quotes = (mtm && mtm.quotes && typeof mtm.quotes === 'object') ? mtm.quotes : {};
-
-  const rows = _DEFAULT_US_SECTORS.map((def, idx) => {
-    const match = rawSectors ? rawSectors.find((s) => s && s.symbol === def.symbol) : null;
-    const q = quotes[def.symbol] || null;
-    const px = match && match.price > 0 ? Number(match.price) : (q && q.price > 0 ? Number(q.price) : 0);
-    const chgPct = match && match.price > 0 ? Number(match.change_pct || 0) : (q ? Number(q.change_pct || 0) : 0);
-    const netChg = match && match.price > 0 ? Number(match.net_change || 0) : 0;
-    const nameTxt = t(def.i18n_key) !== def.i18n_key ? t(def.i18n_key) : loc(def.name_cn, def.name_en);
-    return {
-      idx,
-      symbol: def.symbol,
-      name: nameTxt,
-      price: px,
-      change_pct: chgPct,
-      net_change: netChg,
-    };
-  });
-
-  const liveRows = rows.filter((r) => r.price > 0);
-  if (sumEl) {
-    if (!liveRows.length) {
-      sumEl.textContent = loc('正在同步 12 大板块实时行情…', 'Syncing 12 live sector quotes…');
-    } else {
-      const upCnt = liveRows.filter((r) => r.change_pct > 0.005).length;
-      const dnCnt = liveRows.filter((r) => r.change_pct < -0.005).length;
-      const sorted = liveRows.toSorted((a, b) => b.change_pct - a.change_pct);
-      const leadUp = sorted[0];
-      const leadDn = sorted[sorted.length - 1];
-      const upStr = leadUp ? `${leadUp.symbol} ${leadUp.change_pct >= 0 ? '+' : ''}${leadUp.change_pct.toFixed(2)}%` : '--';
-      const dnStr = leadDn ? `${leadDn.symbol} ${leadDn.change_pct >= 0 ? '+' : ''}${leadDn.change_pct.toFixed(2)}%` : '--';
-      sumEl.textContent = `${upCnt} ${loc('涨', 'Up')} / ${dnCnt} ${loc('跌', 'Down')} · ${loc('领涨', 'Lead')}: ${upStr} · ${loc('领跌', 'Lag')}: ${dnStr}`;
-    }
-  }
-
-  if (_usSectorsCollapsed) return;
-
-  const displayRows = (_usSectorsSortMode === 'change' && liveRows.length)
-    ? rows.toSorted((a, b) => (b.price > 0 ? b.change_pct : -999) - (a.price > 0 ? a.change_pct : -999))
-    : rows;
-
-  gridEl.innerHTML = displayRows.map((r) => {
-    let tone = 'tone-flat';
-    if (r.price > 0) {
-      if (r.change_pct >= 1.0) tone = 'tone-gain-hi';
-      else if (r.change_pct > 0.02) tone = 'tone-gain';
-      else if (r.change_pct <= -1.0) tone = 'tone-loss-hi';
-      else if (r.change_pct < -0.02) tone = 'tone-loss';
-    }
-    const pctStr = r.price > 0 ? `${r.change_pct >= 0 ? '+' : ''}${r.change_pct.toFixed(2)}%` : '--';
-    const pxStr = r.price > 0 ? `$${r.price.toFixed(2)}` : '--';
-    const pctCls = r.price <= 0 ? 'muted' : (r.change_pct > 0.02 ? 'gain' : (r.change_pct < -0.02 ? 'loss' : 'muted'));
-    return `
-      <div class="m3-sector-tile ${tone}" role="button" tabindex="0" onclick="openTradfiKline('${escapeHtml(r.symbol)}', true)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="${escapeHtml(r.name)} (${escapeHtml(r.symbol)})">
-        <div class="m3-sec-row-top">
-          <span class="m3-sec-sym">${escapeHtml(r.symbol)}</span>
-          <span class="m3-sec-pct ${pctCls}">${escapeHtml(pctStr)}</span>
-        </div>
-        <div class="m3-sec-row-bot">
-          <span class="m3-sec-name">${escapeHtml(r.name)}</span>
-          <span class="m3-sec-px">${escapeHtml(pxStr)}</span>
-        </div>
-      </div>`;
-  }).join('');
-}
-
-window.toggleUsSectorsSort = function toggleUsSectorsSort() {
-  _usSectorsSortMode = _usSectorsSortMode === 'change' ? 'sector' : 'change';
-  try { localStorage.setItem('pq-sec-sort', _usSectorsSortMode); } catch (_) {}
-  renderUsSectorsFromMtm(_lastUsSectorsMtm, _lastUsSectorsFeed);
-};
-
-window.toggleUsSectorsCollapse = function toggleUsSectorsCollapse() {
-  _usSectorsCollapsed = !_usSectorsCollapsed;
-  try { localStorage.setItem('pq-sec-collapsed', _usSectorsCollapsed ? '1' : '0'); } catch (_) {}
-  renderUsSectorsFromMtm(_lastUsSectorsMtm, _lastUsSectorsFeed);
-};
-
-function renderUsIndicesFromMtm(mtm, feedStatus) {
-  const indices = (mtm && Array.isArray(mtm.indices)) ? mtm.indices : [];
-  const quotes = (mtm && mtm.quotes && typeof mtm.quotes === 'object') ? mtm.quotes : {};
-  const fallbackSpecs = [
-    { id: 'nasdaq', etf_symbol: 'QQQ', pxDom: 'usIdxNasdaqPx', pctDom: 'usIdxNasdaqPct', chgDom: 'usIdxNasdaqChg', etfDom: 'usIdxNasdaqEtf' },
-    { id: 'sp500', etf_symbol: 'SPY', pxDom: 'usIdxSp500Px', pctDom: 'usIdxSp500Pct', chgDom: 'usIdxSp500Chg', etfDom: 'usIdxSp500Etf' },
-    { id: 'dow', etf_symbol: 'DIA', pxDom: 'usIdxDowPx', pctDom: 'usIdxDowPct', chgDom: 'usIdxDowChg', etfDom: 'usIdxDowEtf' },
-  ];
-  for (const sp of fallbackSpecs) {
-    const item = indices.find(x => x && x.id === sp.id) || null;
-    const qEtf = quotes[sp.etf_symbol] || null;
-    const px = item && item.price > 0 ? Number(item.price) : (qEtf && qEtf.price > 0 ? Number(qEtf.price) : 0);
-    const chgPct = item && item.price > 0 ? Number(item.change_pct || 0) : (qEtf ? Number(qEtf.change_pct || 0) : 0);
-    const netChg = item && item.price > 0 ? Number(item.net_change || 0) : 0;
-    const etfPx = item && item.etf_price > 0 ? Number(item.etf_price) : (qEtf && qEtf.price > 0 ? Number(qEtf.price) : 0);
-    const etfPct = item && item.etf_price > 0 ? Number(item.etf_change_pct || 0) : (qEtf ? Number(qEtf.change_pct || 0) : 0);
-
-    const cashFlatWithLiveEtf = Boolean(item && item.is_etf_proxy_change)
-      || (px > 0 && Math.abs(chgPct) <= 0.005 && Math.abs(netChg) <= 1e-6 && etfPx > 0 && Math.abs(etfPct) > 0.005);
-    const impliedNet = (item && typeof item.implied_net_change === 'number' && Math.abs(item.implied_net_change) > 1e-4)
-      ? Number(item.implied_net_change)
-      : (cashFlatWithLiveEtf ? (px * etfPct / 100.0) : netChg);
-
-    const pxEl = document.getElementById(sp.pxDom);
-    const pctEl = document.getElementById(sp.pctDom);
-    const chgEl = document.getElementById(sp.chgDom);
-    const etfEl = document.getElementById(sp.etfDom);
-    if (pxEl) {
-      pxEl.textContent = px > 0 ? px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--';
-    }
-    if (pctEl) {
-      if (cashFlatWithLiveEtf) {
-        pctEl.className = 'pill ' + (etfPct > 0.005 ? 'pill-gain' : 'pill-loss');
-        pctEl.textContent = `${sp.etf_symbol} ${etfPct >= 0 ? '+' : ''}${etfPct.toFixed(2)}%`;
-      } else if (px > 0) {
-        pctEl.className = 'pill ' + (chgPct > 0.005 ? 'pill-gain' : (chgPct < -0.005 ? 'pill-loss' : 'pill-mute'));
-        pctEl.textContent = `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
-      } else {
-        pctEl.className = 'pill pill-mute';
-        pctEl.textContent = '--';
-      }
-    }
-    if (chgEl) {
-      if (px > 0 && Math.abs(netChg) > 1e-6 && !cashFlatWithLiveEtf) {
-        chgEl.className = 'm3-idx-chg ' + (netChg >= 0 ? 'gain' : 'loss');
-        chgEl.textContent = `${netChg >= 0 ? '+' : ''}${netChg.toFixed(2)} pt`;
-      } else if (cashFlatWithLiveEtf) {
-        chgEl.className = 'm3-idx-chg ' + (etfPct >= 0 ? 'gain' : 'loss');
-        const impStr = Math.abs(impliedNet) >= 0.1 ? `${impliedNet >= 0 ? '+' : ''}${impliedNet.toFixed(1)} pt · ` : '';
-        chgEl.textContent = `${impStr}${loc('盘前/夜盘 ETF 代理', 'Extended ETF Proxy')}`;
-      } else {
-        chgEl.className = 'm3-idx-chg muted';
-        chgEl.textContent = px > 0 ? loc('实时报价已就绪', 'Live Quote') : loc('同步中…', 'Syncing…');
-      }
-    }
-    if (etfEl) {
-      const srcTag = (feedStatus && feedStatus.source === 'schwab_live')
-        ? 'Schwab'
-        : ((feedStatus && feedStatus.connected) ? 'Live' : '');
-      etfEl.textContent = etfPx > 0
-        ? `${sp.etf_symbol} $${etfPx.toFixed(2)} (${etfPct >= 0 ? '+' : ''}${etfPct.toFixed(2)}%)${srcTag ? ' · ' + srcTag : ''}`
-        : `ETF ${sp.etf_symbol} · --`;
-    }
-  }
-  renderUsSectorsFromMtm(mtm, feedStatus);
-}
-
-function renderUsIndicesStrip(d) {
-  const tr = (d && d.tradfi_realtime) || {};
-  renderUsIndicesFromMtm(tr.mtm || null, tr.status || null);
-}
-
-function renderGlobalFooter(d) {
-  const sys = (d && d.system) || {};
-  const tr = (d && d.tradfi_realtime && d.tradfi_realtime.status) || {};
-  const venueEl = document.getElementById('ftVenueName');
-  const dotEl = document.getElementById('ftVenueDot');
-  const srcEl = document.getElementById('ftDataSourceName');
-  const aiEl = document.getElementById('ftAiGatewayName');
-  const copyEl = document.getElementById('ftBrandCopy');
-
-  const isCrypto = _activeDomain === 'crypto' || sys.market_track === 'crypto_spot';
-  const venueId = String(sys.venue || (isCrypto ? 'binance' : 'schwab')).toLowerCase();
-  const vLabelMap = {
-    schwab: 'Charles Schwab (嘉信理财)',
-    ibkr: 'Interactive Brokers (盈透 IBKR)',
-    alpaca: 'Alpaca Securities',
-    tradier: 'Tradier Brokerage',
-    binance: 'Binance Omni (USDT-M & Spot)',
-    bybit: 'Bybit Unified (UTA)',
-    okx: 'OKX Omni (V5 Perps & Spot)',
-    bitget: 'Bitget Omni',
-    gateio: 'Gate.io Omni',
-    kucoin: 'KuCoin Futures',
-    hyperliquid: 'Hyperliquid L1 DEX',
-  };
-  const vOk = venueId === 'schwab' ? Boolean(sys.schwab_ready) : Boolean(sys.venue_ready ?? true);
-  if (venueEl) {
-    const rawV = vLabelMap[venueId] || sys.venue_label || venueId.toUpperCase();
-    venueEl.textContent = `${rawV} · ${vOk ? loc('已接入', 'Connected') : loc('待授权', 'Auth Req')}`;
-  }
-  if (dotEl) {
-    dotEl.className = 'm3-ft-dot ' + (vOk ? 'ok' : 'warn');
-  }
-  if (srcEl) {
-    if (isCrypto) {
-      const ws = (_cryptoOmniCache && _cryptoOmniCache.ws_realtime && _cryptoOmniCache.ws_realtime.status) || {};
-      const lat = typeof ws.avg_latency_ms === 'number' ? ` · ${Math.round(ws.avg_latency_ms)}ms` : '';
-      const kSrc = String(sys.crypto_kline_source || 'auto');
-      srcEl.textContent = ws.connected
-        ? loc(`${venueId.toUpperCase()} 1s WebSocket 实时流${lat} (K线: ${kSrc})`, `${venueId.toUpperCase()} 1s WebSocket Live${lat} (Bars: ${kSrc})`)
-        : loc(`${venueId.toUpperCase()} REST + Deribit 期权曲面 (K线: ${kSrc})`, `${venueId.toUpperCase()} REST + Deribit Surface (Bars: ${kSrc})`);
-    } else {
-      const lat = typeof tr.avg_latency_ms === 'number' ? ` · ${Math.round(tr.avg_latency_ms)}ms` : '';
-      const kSrc = String(sys.tradfi_kline_source || 'auto');
-      const feedDesc = tr.source === 'schwab_live'
-        ? loc('Schwab L1 NBBO + 5×23 扩展时段', 'Schwab L1 NBBO + 5x23 Extended')
-        : (tr.source === 'public_us_live'
-          ? loc('免密钥美股 Pre/Post 实时源', 'Public US Pre/Post Live')
-          : loc('本地行情同步待命', 'Local Feed Standby'));
-      srcEl.textContent = `${feedDesc}${lat} (${loc('K线', 'Bars')}: ${kSrc})`;
-    }
-  }
-  if (aiEl) {
-    const prov = sys.llm_provider || 'deepseek';
-    const model = sys.llm_model || '';
-    if (sys.llm_enabled === false) {
-      aiEl.textContent = loc('已关闭 · 纯量化数学规则 ($0)', 'Disabled · Pure Math Rules ($0)');
-    } else if (prov === 'ollama') {
-      const online = sys.llm_reachable !== false;
-      aiEl.textContent = `Ollama (${model}) · ${online ? loc('本机在线', 'Local Ready') : loc('本地未启动', 'Offline')}`;
-    } else {
-      aiEl.textContent = `${prov} (${model}) · ${sys.llm_configured ? loc('已配置', 'Ready') : loc('待配密钥', 'Missing Key')}`;
-    }
-  }
-  if (copyEl) {
-    copyEl.textContent = `© 2026 PrismQuant (Lumen OS ${sys.version_display || 'v0.13.0'})`;
-  }
-}
-
-  document.getElementById('sigCountMeta').textContent = syms.length ? loc(`共 ${syms.length} 只标的`, `${syms.length} symbols`) : t('pill_eval');
+  $('sigCountMeta').textContent = syms.length ? loc(`共 ${syms.length} 只标的`, `${syms.length} symbols`) : t('pill_eval');
   if (syms.length === 0) {
-    pqSetHtml(document.getElementById('signalsBox'), `<div class="empty">${loc('暂无 LLM大模型风险灯与策略信号', 'No LLM lights or strategy signals yet')}</div>`);
+    pqSetHtml($('signalsBox'), paused || `<div class="empty">${loc('暂无 LLM大模型风险灯与策略信号', 'No LLM lights or strategy signals yet')}</div>`);
   } else {
     const cnts = { all: syms.length, green: 0, yellow: 0, red: 0, held: 0 };
     syms.forEach((sym) => {
       const lt = String((lights[sym] || {}).light || '').toLowerCase();
       if (lt === 'green' || lt === 'yellow' || lt === 'red') cnts[lt] += 1;
       const sg = signals[sym] || {};
-      if (sg.entry_mode === 'HOLDING' || sg.entry_mode === 'TREND_LEADER' || sg.action === 'BUY') cnts.held += 1;
+      if (Object.hasOwn(posMap, sym) || sg.entry_mode === 'HOLDING' || sg.entry_mode === 'TREND_LEADER' || sg.action === 'BUY') cnts.held += 1;
     });
     const fltChip = (k, lbl, c) =>
       `<button type="button" class="m3-sig-chip${_sigLightFilter === k ? ' active' : ''}" onclick="setSignalLightFilter('${k}')">${escapeHtml(lbl)} <span>${c}</span></button>`;
@@ -2186,11 +1948,11 @@ function renderGlobalFooter(d) {
       const lt = String((lights[sym] || {}).light || '').toLowerCase();
       const sg = signals[sym] || {};
       if (_sigLightFilter === 'green' || _sigLightFilter === 'yellow' || _sigLightFilter === 'red') return lt === _sigLightFilter;
-      if (_sigLightFilter === 'held') return sg.entry_mode === 'HOLDING' || sg.entry_mode === 'TREND_LEADER' || sg.action === 'BUY';
+      if (_sigLightFilter === 'held') return Object.hasOwn(posMap, sym) || sg.entry_mode === 'HOLDING' || sg.entry_mode === 'TREND_LEADER' || sg.action === 'BUY';
       return true;
     });
 
-    let sigHtml = `<div class="m3-signal-filter-bar">
+    let sigHtml = paused + `<div class="m3-signal-filter-bar">
       ${fltChip('all', loc('全部标的', 'All'), cnts.all)}
       ${fltChip('held', loc('持仓与精选', 'Held & Leaders'), cnts.held)}
       ${fltChip('green', loc('绿灯放行', 'Green'), cnts.green)}
@@ -2206,7 +1968,7 @@ function renderGlobalFooter(d) {
         const rankIdx = syms.indexOf(sym) + 1;
         const l = lights[sym] || {};
         const sg = signals[sym] || {};
-        const act = sg.action || 'HOLD';
+        const act = sg.action || loc('无信号', 'No signal');
         const actCls = act === 'BUY' ? 'pill-gain' : (act === 'SELL' ? 'pill-loss' : 'pill-mute');
         const mTag = modeLabels[sg.entry_mode] || '';
         const mCls = (sg.entry_mode === 'ORB_BREAKOUT' || sg.entry_mode === 'TREND_LEADER')
@@ -2245,7 +2007,7 @@ function renderGlobalFooter(d) {
       });
       sigHtml += '</div>';
     }
-    pqSetHtml(document.getElementById('signalsBox'), sigHtml);
+    pqSetHtml($('signalsBox'), sigHtml);
   }
 
   renderUsIndicesStrip(d);
@@ -2262,8 +2024,305 @@ function renderGlobalFooter(d) {
   }
 }
 
+let _sigLightFilter = 'all';
+function setSignalLightFilter(flt) {
+  _sigLightFilter = ['all', 'green', 'yellow', 'red', 'held'].includes(flt) ? flt : 'all';
+  if (_lastData) renderDashboard(_lastData);
+}
+
+let _usSectorsSortMode = 'change';
+let _usSectorsCollapsed = false;
+let _lastUsSectorsMtm = null;
+let _lastUsTickAt = 0;
+let _lastUsSectorsFeed = null;
+try {
+  const savedSecSort = localStorage.getItem('pq-sec-sort');
+  if (savedSecSort === 'sector' || savedSecSort === 'change') _usSectorsSortMode = savedSecSort;
+  _usSectorsCollapsed = localStorage.getItem('pq-sec-collapsed') === '1';
+} catch (_) {}
+
+const _DEFAULT_US_SECTORS = [
+  { symbol: 'XLK', name_cn: '科技', name_en: 'Technology', i18n_key: 'sec_xlk' },
+  { symbol: 'SMH', name_cn: '半导体', name_en: 'Semiconductors', i18n_key: 'sec_smh' },
+  { symbol: 'XLF', name_cn: '金融', name_en: 'Financials', i18n_key: 'sec_xlf' },
+  { symbol: 'XLV', name_cn: '医疗保健', name_en: 'Health Care', i18n_key: 'sec_xlv' },
+  { symbol: 'XLY', name_cn: '可选消费', name_en: 'Cons. Discret.', i18n_key: 'sec_xly' },
+  { symbol: 'XLC', name_cn: '通信服务', name_en: 'Comm. Services', i18n_key: 'sec_xlc' },
+  { symbol: 'XLI', name_cn: '工业', name_en: 'Industrials', i18n_key: 'sec_xli' },
+  { symbol: 'XLE', name_cn: '能源', name_en: 'Energy', i18n_key: 'sec_xle' },
+  { symbol: 'XLP', name_cn: '必选消费', name_en: 'Cons. Staples', i18n_key: 'sec_xlp' },
+  { symbol: 'XLU', name_cn: '公用事业', name_en: 'Utilities', i18n_key: 'sec_xlu' },
+  { symbol: 'XLB', name_cn: '原材料', name_en: 'Materials', i18n_key: 'sec_xlb' },
+  { symbol: 'XLRE', name_cn: '房地产', name_en: 'Real Estate', i18n_key: 'sec_xlre' },
+];
+
+function _syncUsSectorsControlLabels() {
+  const sortBtn = $('btnUsSectorsSort');
+  const colBtn = $('btnUsSectorsToggle');
+  const gridEl = $('usSectorsGrid');
+  if (sortBtn) {
+    sortBtn.textContent = _usSectorsSortMode === 'change' ? t('us_sectors_sort_grp') : t('us_sectors_sort_chg');
+    sortBtn.setAttribute('aria-pressed', _usSectorsSortMode === 'change' ? 'true' : 'false');
+  }
+  if (colBtn) {
+    colBtn.textContent = _usSectorsCollapsed ? t('us_sectors_expand') : t('us_sectors_collapse');
+    colBtn.setAttribute('aria-expanded', _usSectorsCollapsed ? 'false' : 'true');
+  }
+  if (gridEl) {
+    gridEl.style.display = _usSectorsCollapsed ? 'none' : '';
+  }
+}
+
+function renderUsSectorsFromMtm(mtm, feedStatus) {
+  _lastUsSectorsMtm = mtm;
+  _lastUsSectorsFeed = feedStatus;
+  _syncUsSectorsControlLabels();
+
+  const gridEl = $('usSectorsGrid');
+  const sumEl = $('usSectorsSummary');
+  if (!gridEl) return;
+
+  const rawSectors = (mtm && Array.isArray(mtm.sectors) && mtm.sectors.length) ? mtm.sectors : null;
+  const quotes = (mtm && mtm.quotes && typeof mtm.quotes === 'object') ? mtm.quotes : {};
+
+  const rows = _DEFAULT_US_SECTORS.map((def, idx) => {
+    const match = rawSectors ? rawSectors.find((s) => s && s.symbol === def.symbol) : null;
+    const q = quotes[def.symbol] || null;
+    const px = match && match.price > 0 ? Number(match.price) : (q && q.price > 0 ? Number(q.price) : 0);
+    const chgPct = match && match.price > 0 ? Number(match.change_pct || 0) : (q ? Number(q.change_pct || 0) : 0);
+    const netChg = match && match.price > 0 ? Number(match.net_change || 0) : 0;
+    const nameTxt = t(def.i18n_key) !== def.i18n_key ? t(def.i18n_key) : loc(def.name_cn, def.name_en);
+    return {
+      idx,
+      symbol: def.symbol,
+      reference: !currentUsQuote(match, feedStatus),
+      name: nameTxt,
+      price: px,
+      change_pct: chgPct,
+      net_change: netChg,
+    };
+  });
+
+  const liveRows = rows.filter((r) => r.price > 0);
+  if (sumEl) {
+    if (!liveRows.length) {
+      sumEl.textContent = loc('正在同步 12 大板块实时行情…', 'Syncing 12 live sector quotes…');
+    } else {
+      const upCnt = liveRows.filter((r) => r.change_pct > 0.005).length;
+      const dnCnt = liveRows.filter((r) => r.change_pct < -0.005).length;
+      const sorted = liveRows.toSorted((a, b) => b.change_pct - a.change_pct);
+      const leadUp = upCnt ? sorted[0] : null;
+      const leadDn = dnCnt ? sorted[sorted.length - 1] : null;
+      const upStr = leadUp ? `${leadUp.symbol} ${leadUp.change_pct >= 0 ? '+' : ''}${leadUp.change_pct.toFixed(2)}%` : '--';
+      const dnStr = leadDn ? `${leadDn.symbol} ${leadDn.change_pct >= 0 ? '+' : ''}${leadDn.change_pct.toFixed(2)}%` : '--';
+      sumEl.textContent = `${upCnt} ${loc('涨', 'Up')} / ${dnCnt} ${loc('跌', 'Down')} · ${loc('领涨', 'Lead')}: ${upStr} · ${loc('领跌', 'Lag')}: ${dnStr}`;
+    }
+  }
+
+  if (_usSectorsCollapsed) return;
+
+  const displayRows = (_usSectorsSortMode === 'change' && liveRows.length)
+    ? rows.toSorted((a, b) => (b.price > 0 ? b.change_pct : -999) - (a.price > 0 ? a.change_pct : -999))
+    : rows;
+
+  const focused = gridEl.contains(document.activeElement) ? document.activeElement.dataset.symbol : '';
+  const html = displayRows.map((r) => {
+    let tone = 'tone-flat';
+    if (r.price > 0) {
+      if (r.change_pct >= 1.0) tone = 'tone-gain-hi';
+      else if (r.change_pct > 0.02) tone = 'tone-gain';
+      else if (r.change_pct <= -1.0) tone = 'tone-loss-hi';
+      else if (r.change_pct < -0.02) tone = 'tone-loss';
+    }
+    const pctStr = r.price > 0 ? `${r.change_pct >= 0 ? '+' : ''}${r.change_pct.toFixed(2)}%` : '--';
+    const pxStr = r.price > 0 ? `$${r.price.toFixed(2)}` : '--';
+    const pctCls = r.price <= 0 ? 'muted' : (r.change_pct > 0.02 ? 'gain' : (r.change_pct < -0.02 ? 'loss' : 'muted'));
+    return `
+      <div class="m3-sector-tile ${tone}" data-symbol="${escapeHtml(r.symbol)}" role="button" tabindex="0" onclick="openTradfiKline('${escapeHtml(r.symbol)}', true)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="${escapeHtml(r.name)} (${escapeHtml(r.symbol)})">
+        <div class="m3-sec-row-top">
+          <span class="m3-sec-sym">${escapeHtml(r.symbol)}</span>
+          <span class="m3-sec-pct ${pctCls}">${escapeHtml(pctStr)}</span>
+        </div>
+        <div class="m3-sec-row-bot">
+          <span class="m3-sec-name">${escapeHtml(r.name)}</span>
+          <span class="m3-sec-px">${r.reference && r.price > 0 ? loc('参考 ', 'Ref ') : ''}${escapeHtml(pxStr)}</span>
+        </div>
+      </div>`;
+  }).join('');
+  if (pqSetHtml(gridEl, html) && focused) {
+    Array.from(gridEl.children).find(el => el.dataset.symbol === focused)?.focus({preventScroll: true});
+  }
+}
+
+window.toggleUsSectorsSort = function toggleUsSectorsSort() {
+  _usSectorsSortMode = _usSectorsSortMode === 'change' ? 'sector' : 'change';
+  try { localStorage.setItem('pq-sec-sort', _usSectorsSortMode); } catch (_) {}
+  renderUsSectorsFromMtm(_lastUsSectorsMtm, _lastUsSectorsFeed);
+};
+
+window.toggleUsSectorsCollapse = function toggleUsSectorsCollapse() {
+  _usSectorsCollapsed = !_usSectorsCollapsed;
+  try { localStorage.setItem('pq-sec-collapsed', _usSectorsCollapsed ? '1' : '0'); } catch (_) {}
+  renderUsSectorsFromMtm(_lastUsSectorsMtm, _lastUsSectorsFeed);
+};
+
+function currentUsQuote(row, feed) {
+  const age = Date.now() - Number(row?.quote_time_ms);
+  if (!(row?.quote_time_ms <= row?.updated_ms && row.updated_ms <= Date.now())) return false;
+  return Boolean(feed?.connected && row?.source && row.source === feed.source
+    && row.source !== 'public_us_live' && age >= 0 && age <= 30000);
+}
+
+function renderUsIndicesFromMtm(mtm, feedStatus) {
+  const indices = (mtm && Array.isArray(mtm.indices)) ? mtm.indices : [];
+  const quotes = (mtm && mtm.quotes && typeof mtm.quotes === 'object') ? mtm.quotes : {};
+  const fallbackSpecs = [
+    { id: 'nasdaq', etf_symbol: 'QQQ', pxDom: 'usIdxNasdaqPx', pctDom: 'usIdxNasdaqPct', chgDom: 'usIdxNasdaqChg', etfDom: 'usIdxNasdaqEtf' },
+    { id: 'sp500', etf_symbol: 'SPY', pxDom: 'usIdxSp500Px', pctDom: 'usIdxSp500Pct', chgDom: 'usIdxSp500Chg', etfDom: 'usIdxSp500Etf' },
+    { id: 'dow', etf_symbol: 'DIA', pxDom: 'usIdxDowPx', pctDom: 'usIdxDowPct', chgDom: 'usIdxDowChg', etfDom: 'usIdxDowEtf' },
+  ];
+  for (const sp of fallbackSpecs) {
+    const item = indices.find(x => x && x.id === sp.id) || null;
+    const qEtf = quotes[sp.etf_symbol] || null;
+    const px = item && item.price > 0 ? Number(item.price) : (qEtf && qEtf.price > 0 ? Number(qEtf.price) : 0);
+    const chgPct = item && item.price > 0 ? Number(item.change_pct || 0) : (qEtf ? Number(qEtf.change_pct || 0) : 0);
+    const netChg = item && item.price > 0 ? Number(item.net_change || 0) : 0;
+    const etfPx = item && item.etf_price > 0 ? Number(item.etf_price) : (qEtf && qEtf.price > 0 ? Number(qEtf.price) : 0);
+    const etfPct = item && item.etf_price > 0 ? Number(item.etf_change_pct || 0) : (qEtf ? Number(qEtf.change_pct || 0) : 0);
+
+    const cashFlatWithLiveEtf = Boolean(item && item.is_etf_proxy_change)
+      || (px > 0 && Math.abs(chgPct) <= 0.005 && Math.abs(netChg) <= 1e-6 && etfPx > 0 && Math.abs(etfPct) > 0.005);
+    const impliedNet = (item && typeof item.implied_net_change === 'number' && Math.abs(item.implied_net_change) > 1e-4)
+      ? Number(item.implied_net_change)
+      : (cashFlatWithLiveEtf ? (px * etfPct / 100.0) : netChg);
+
+    const pxEl = $(sp.pxDom);
+    const pctEl = $(sp.pctDom);
+    const chgEl = $(sp.chgDom);
+    const etfEl = $(sp.etfDom);
+    if (pxEl) {
+      pxEl.textContent = px > 0 ? px.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '--';
+    }
+    if (pctEl) {
+      if (cashFlatWithLiveEtf) {
+        pctEl.className = 'pill ' + (etfPct > 0.005 ? 'pill-gain' : 'pill-loss');
+        pctEl.textContent = `${sp.etf_symbol} ${etfPct >= 0 ? '+' : ''}${etfPct.toFixed(2)}%`;
+      } else if (px > 0) {
+        pctEl.className = 'pill ' + (chgPct > 0.005 ? 'pill-gain' : (chgPct < -0.005 ? 'pill-loss' : 'pill-mute'));
+        pctEl.textContent = `${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%`;
+      } else {
+        pctEl.className = 'pill pill-mute';
+        pctEl.textContent = '--';
+      }
+    }
+    if (chgEl) {
+      if (px > 0 && (item?.is_etf_fallback || !item?.price)) {
+        chgEl.className = 'm3-idx-chg muted';
+        chgEl.textContent = sp.etf_symbol + loc(' 参考价', ' proxy');
+      } else if (px > 0 && !currentUsQuote(item, feedStatus)) {
+        chgEl.className = 'm3-idx-chg muted';
+        chgEl.textContent = loc('最近报价 · 仅供参考', 'Last quote · Reference');
+      } else if (px > 0 && Math.abs(netChg) > 1e-6 && !cashFlatWithLiveEtf) {
+        chgEl.className = 'm3-idx-chg ' + (netChg >= 0 ? 'gain' : 'loss');
+        chgEl.textContent = `${netChg >= 0 ? '+' : ''}${netChg.toFixed(2)} pt`;
+      } else if (cashFlatWithLiveEtf) {
+        chgEl.className = 'm3-idx-chg ' + (etfPct >= 0 ? 'gain' : 'loss');
+        const impStr = Math.abs(impliedNet) >= 0.1 ? `${impliedNet >= 0 ? '+' : ''}${impliedNet.toFixed(1)} pt · ` : '';
+        chgEl.textContent = `${impStr}${loc('盘前/夜盘 ETF 代理', 'Extended ETF Proxy')}`;
+      } else {
+        chgEl.className = 'm3-idx-chg muted';
+        chgEl.textContent = px > 0 ? loc('实时报价已就绪', 'Live Quote') : loc('同步中…', 'Syncing…');
+      }
+    }
+    if (etfEl) {
+      const srcTag = feedStatus?.source === 'public_us_live' ? loc('公开参考', 'Public')
+        : feedStatus?.source === 'schwab_live' ? 'Schwab' : '';
+      etfEl.textContent = etfPx > 0
+        ? `${sp.etf_symbol} $${etfPx.toFixed(2)} (${etfPct >= 0 ? '+' : ''}${etfPct.toFixed(2)}%)${srcTag ? ' · ' + srcTag : ''}`
+        : `ETF ${sp.etf_symbol} · --`;
+    }
+  }
+  renderUsSectorsFromMtm(mtm, feedStatus);
+}
+
+function renderUsIndicesStrip(d) {
+  const tr = d?.tradfi_realtime || {};
+  if (_activeDomain !== 'tradfi') return;
+  if (tr.status?.venue && tr.status.venue !== _activeVenueId) return;
+  if (_lastUsSectorsMtm && Date.now() - _lastUsTickAt < 3000) return;
+  renderUsIndicesFromMtm(tr.mtm || null, tr.status || null);
+}
+
+function renderGlobalFooter(d) {
+  const sys = (d && d.system) || {};
+  const tr = (d && d.tradfi_realtime && d.tradfi_realtime.status) || {};
+  const venueEl = $('ftVenueName');
+  const dotEl = $('ftVenueDot');
+  const srcEl = $('ftDataSourceName');
+  const aiEl = $('ftAiGatewayName');
+  const copyEl = $('ftBrandCopy');
+
+  const isCrypto = _activeDomain === 'crypto' || sys.market_track === 'crypto_spot';
+  const venueId = String(sys.venue || (isCrypto ? 'binance' : 'schwab')).toLowerCase();
+  const vLabelMap = {
+    schwab: 'Charles Schwab (嘉信理财)',
+    ibkr: 'Interactive Brokers (盈透 IBKR)',
+    alpaca: 'Alpaca Securities',
+    tradier: 'Tradier Brokerage',
+    binance: 'Binance Omni (USDT-M & Spot)',
+    bybit: 'Bybit Unified (UTA)',
+    okx: 'OKX Omni (V5 Perps & Spot)',
+    bitget: 'Bitget Omni',
+    gateio: 'Gate.io Omni',
+    kucoin: 'KuCoin Futures',
+    hyperliquid: 'Hyperliquid L1 DEX',
+  };
+  const vOk = venueId === 'schwab' ? Boolean(sys.schwab_ready) : Boolean(sys.venue_ready ?? true);
+  if (venueEl) {
+    const rawV = vLabelMap[venueId] || sys.venue_label || venueId.toUpperCase();
+    venueEl.textContent = `${rawV} · ${vOk ? loc('已接入', 'Connected') : loc('待授权', 'Auth Req')}`;
+  }
+  if (dotEl) {
+    dotEl.className = 'm3-ft-dot ' + (vOk ? 'ok' : 'warn');
+  }
+  if (srcEl) {
+    if (isCrypto) {
+      const ws = (_cryptoOmniCache && _cryptoOmniCache.ws_realtime && _cryptoOmniCache.ws_realtime.status) || {};
+      const lat = typeof ws.avg_latency_ms === 'number' ? ` · ${Math.round(ws.avg_latency_ms)}ms` : '';
+      const kSrc = String(sys.crypto_kline_source || 'auto');
+      srcEl.textContent = ws.connected
+        ? loc(`${venueId.toUpperCase()} 1s WebSocket 实时流${lat} (K线: ${kSrc})`, `${venueId.toUpperCase()} 1s WebSocket Live${lat} (Bars: ${kSrc})`)
+        : loc(`${venueId.toUpperCase()} REST + Deribit 期权曲面 (K线: ${kSrc})`, `${venueId.toUpperCase()} REST + Deribit Surface (Bars: ${kSrc})`);
+    } else {
+      const lat = typeof tr.avg_latency_ms === 'number' ? ` · ${Math.round(tr.avg_latency_ms)}ms` : '';
+      const kSrc = String(sys.tradfi_kline_source || 'auto');
+      const feedDesc = tr.source === 'schwab_live'
+        ? loc('Schwab L1 NBBO + 5×23 扩展时段', 'Schwab L1 NBBO + 5x23 Extended')
+        : (tr.source === 'public_us_live'
+          ? loc('美股公开参考报价', 'Public US reference quotes')
+          : loc('本地行情同步待命', 'Local Feed Standby'));
+      srcEl.textContent = `${feedDesc}${lat} (${loc('K线', 'Bars')}: ${kSrc})`;
+    }
+  }
+  if (aiEl) {
+    const prov = sys.llm_provider || 'deepseek';
+    const model = sys.llm_model || '';
+    if (sys.llm_enabled === false) {
+      aiEl.textContent = loc('已关闭 · 纯量化数学规则 ($0)', 'Disabled · Pure Math Rules ($0)');
+    } else if (prov === 'ollama') {
+      const online = sys.llm_reachable !== false;
+      aiEl.textContent = `Ollama (${model}) · ${online ? loc('本机在线', 'Local Ready') : loc('本地未启动', 'Offline')}`;
+    } else {
+      aiEl.textContent = `${prov} (${model}) · ${sys.llm_configured ? loc('已配置', 'Ready') : loc('待配密钥', 'Missing Key')}`;
+    }
+  }
+  if (copyEl) {
+    copyEl.textContent = `© 2026 PrismQuant (Lumen OS ${sys.version_display || 'v0.13.0'})`;
+  }
+}
+
 function pqDismissBootLoader() {
-  const el = document.getElementById('pqBootLoader');
+  const el = $('pqBootLoader');
   if (el && !el.classList.contains('is-done')) {
     el.classList.add('is-done');
   }
@@ -2283,7 +2342,7 @@ function pqTriggerViewEnter(el) {
 window.pqTriggerViewEnter = pqTriggerViewEnter;
 
 function pqSetLoading(target, on, label) {
-  const host = typeof target === 'string' ? document.getElementById(target) : target;
+  const host = typeof target === 'string' ? $(target) : target;
   if (!host) return;
   let ov = host.querySelector(':scope > .pq-loading-overlay');
   if (!on) {
@@ -2317,19 +2376,26 @@ function pqSetLoading(target, on, label) {
 window.pqSetLoading = pqSetLoading;
 setTimeout(pqDismissBootLoader, 1200);
 
-async function refresh(force = false) {
+async function refresh(force = false, target = null) {
   if (!force && typeof document !== 'undefined' && document.hidden) return;
-  if (_refreshInFlight) return;
-  _refreshInFlight = true;
+  // 新渠道的状态通过核对后再同时切换标题、地址和账户。
+  const venue = target || _tabPinnedVenue;
+  const version = target ? ++_venueVersion : _venueVersion;
+  if (_refreshInFlight === version) return;
+  _refreshInFlight = version;
   try {
-    const statusUrl = _tabPinnedVenue
-      ? `/api/status?venue=${encodeURIComponent(_tabPinnedVenue)}`
+    const statusUrl = venue
+      ? `/api/status?venue=${encodeURIComponent(venue)}`
       : '/api/status';
     const reqHeaders = (!force && _lastStatusEtag && _lastStatusUrl === statusUrl)
       ? { 'If-None-Match': _lastStatusEtag }
       : {};
     const res = await fetch(statusUrl, { cache: 'no-store', headers: reqHeaders });
+    if (version !== _venueVersion) return;
     if (res.status === 304) {
+      if (target || !_lastData) return false;
+      const label = document.querySelector('#modeBadge .pill');
+      if (label) label.textContent = engineModeText(_lastData.status || {}, _lastData.kill_switch);
       const dtHdr = res.headers.get('Date');
       if (dtHdr && typeof updateTopbarSyncTime === 'function') {
         const dt = new Date(dtHdr);
@@ -2342,16 +2408,22 @@ async function refresh(force = false) {
     }
     const d = await readJsonSafe(res);
     if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+    if (version !== _venueVersion) return;
+    if (venue && d.system?.venue !== venue) return false;
+    if (target) setTabPinnedVenue(target, true);
     _lastStatusEtag = res.headers.get('ETag') || '';
     _lastStatusUrl = statusUrl;
     _lastData = d;
     renderDashboard(d);
     pqDismissBootLoader();
+    return true;
   } catch (err) {
-    document.getElementById('updatedAt').textContent = loc('连接失败：', 'Connection failed: ') + err;
+    if (version !== _venueVersion) return;
+    $('updatedAt').textContent = loc('连接失败：', 'Connection failed: ') + err;
     pqDismissBootLoader();
+    return false;
   } finally {
-    _refreshInFlight = false;
+    if (_refreshInFlight === version) _refreshInFlight = null;
   }
 }
 if (typeof document !== 'undefined' && document.addEventListener) {
@@ -2384,6 +2456,17 @@ async function refreshCsrfToken() {
 }
 
 async function postJsonApi(url, bodyObj, timeoutMs) {
+  const path = url.split(/[?#]/, 1)[0];
+  const preference = path === '/api/settings' && Object.keys(bodyObj || {}).length === 1
+    && Object.keys(bodyObj?.config || {}).length === 1
+    && ['theme_pref', 'language', 'ui_mode'].includes(Object.keys(bodyObj.config)[0]);
+  const sys = typeof _lastData !== 'undefined' && _lastData?.system;
+  const pinned = typeof _tabPinnedVenue !== 'undefined' && _tabPinnedVenue;
+  const downgrade = path === '/api/execution-mode' && bodyObj?.mode === 'paper' && sys?.execution_mode === 'live';
+  if (!preference && ['/api/settings', '/api/resume', '/api/execution-mode'].includes(path)
+      && ((sys?.view_only && !downgrade) || (pinned && sys?.venue !== pinned))) {
+    throw new Error(loc('此标签只读，请回到主渠道操作。', 'Read-only tab. Use the configured venue.'));
+  }
   const bodyStr = JSON.stringify(bodyObj || {});
   const effTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 45000;
   const _fetchWithTimeout = async (headersObj) => {
@@ -2413,7 +2496,8 @@ async function postJsonApi(url, bodyObj, timeoutMs) {
     (data.code === 'CSRF_INVALID' || String(data.error || '').includes('安全令牌'))
   ) {
     const refreshed = await refreshCsrfToken();
-    if (refreshed) {
+    // 过期后保留急停和预览，其他动作须重新确认。
+    if (refreshed && data.code === 'CSRF_INVALID' && ['/api/kill', '/api/terminal/order-preview'].includes(url)) {
       res = await _fetchWithTimeout({ 'Content-Type': 'application/json', 'X-AIQ-Token': CSRF });
       data = await readJsonSafe(res);
     }
@@ -2423,14 +2507,14 @@ async function postJsonApi(url, bodyObj, timeoutMs) {
 
 /* ==================== 自研 PQSelect 自定义下拉组件（零原生 <select>） ==================== */
 function pqSelectInit(id, options, initialVal, onChange) {
-  const el = document.getElementById(id);
+  const el = $(id);
   if (!el) return;
   _pqSelectState[id] = { options: options || [], value: initialVal, onChange: onChange || null };
   pqSelectRender(id);
 }
 
 function pqSelectRender(id) {
-  const el = document.getElementById(id);
+  const el = $(id);
   const st = _pqSelectState[id];
   if (!el || !st) return;
   pqSelectRestorePortal(id);
@@ -2465,7 +2549,7 @@ function pqSelectRestorePortal(ownerId = '') {
     menu.style.left = '';
     menu.style.minWidth = '';
     menu.style.maxHeight = '';
-    const host = id ? document.getElementById(id) : null;
+    const host = id ? $(id) : null;
     if (host) {
       host.appendChild(menu);
     } else {
@@ -2532,7 +2616,7 @@ function pqSelectCloseAll(exceptId = '') {
 
 function pqSelectToggle(id, ev) {
   if (ev) ev.stopPropagation();
-  const el = document.getElementById(id);
+  const el = $(id);
   if (!el) return;
   const willOpen = !el.classList.contains('open');
   pqSelectCloseAll(willOpen ? id : '');
@@ -2554,7 +2638,7 @@ function pqSelectSetValue(id, val, fireChange = false) {
   const st = _pqSelectState[id];
   if (!st) return;
   const changed = String(st.value) !== String(val);
-  const el = document.getElementById(id);
+  const el = $(id);
   if (!changed && el && el.querySelector('.pq-sel-trigger')) {
     return;
   }
@@ -2611,8 +2695,8 @@ function applyThemePref(pref, persist = false) {
 function setUiMode(mode, persist = false) {
   const m = mode === 'beginner' ? 'beginner' : 'dev';
   document.documentElement.setAttribute('data-ui-mode', m);
-  document.getElementById('btnModeBeginner')?.classList.toggle('active', m === 'beginner');
-  document.getElementById('btnModeDev')?.classList.toggle('active', m === 'dev');
+  $('btnModeBeginner')?.classList.toggle('active', m === 'beginner');
+  $('btnModeDev')?.classList.toggle('active', m === 'dev');
   try { localStorage.setItem('pq-ui-mode', m); } catch (_) {}
   if (m === 'beginner') {
     const activeTab = document.querySelector('#drawerTabs button.active');
@@ -2636,7 +2720,7 @@ function initUiMode() {
 }
 
 function setFeedback(elId, ok, msg) {
-  const el = document.getElementById(elId);
+  const el = $(elId);
   if (!el) return;
   if (!msg) {
     el.className = 'cfg-feedback';
@@ -2748,7 +2832,7 @@ function _notifCatLabel(cat) {
 }
 
 function _syncToastStackPosition() {
-  const stack = document.getElementById('pqToastStack');
+  const stack = $('pqToastStack');
   const bar = document.querySelector('.topbar');
   if (!stack || !bar) return;
   const r = bar.getBoundingClientRect();
@@ -2760,7 +2844,7 @@ function _syncToastStackPosition() {
 window.addEventListener('resize', _syncToastStackPosition);
 
 function _showFloatingToast(item) {
-  const stack = document.getElementById('pqToastStack');
+  const stack = $('pqToastStack');
   if (!stack || !item) return;
   _syncToastStackPosition();
   while (stack.children.length >= 3) {
@@ -2858,11 +2942,11 @@ function pushNotification(opts) {
 }
 
 function renderNotifCenter() {
-  const badge = document.getElementById('notifUnreadBadge');
-  const bellBtn = document.getElementById('btnNotifBell');
-  const countPill = document.getElementById('notifCountPill');
-  const dndBtn = document.getElementById('btnNotifDnd');
-  const listEl = document.getElementById('notifList');
+  const badge = $('notifUnreadBadge');
+  const bellBtn = $('btnNotifBell');
+  const countPill = $('notifCountPill');
+  const dndBtn = $('btnNotifDnd');
+  const listEl = $('notifList');
 
   const unreadCount = _notifState.items.filter(it => it && it.unread).length;
   if (badge) {
@@ -2914,14 +2998,14 @@ function renderNotifCenter() {
 function closeNotifPopover() {
   if (!_notifState.open) return;
   _notifState.open = false;
-  document.getElementById('notifPopover')?.classList.remove('open');
+  $('notifPopover')?.classList.remove('open');
   renderNotifCenter();
 }
 
 function _positionNotifPopover() {
-  const pop = document.getElementById('notifPopover');
+  const pop = $('notifPopover');
   const bar = document.querySelector('.topbar-inner') || document.querySelector('header.topbar');
-  const btn = document.getElementById('btnNotifBell');
+  const btn = $('btnNotifBell');
   if (!pop || (!bar && !btn)) return;
   const barRect = bar ? bar.getBoundingClientRect() : btn.getBoundingClientRect();
   const anchorRight = bar ? barRect.right : btn.getBoundingClientRect().right;
@@ -2932,7 +3016,7 @@ function _positionNotifPopover() {
 function toggleNotifPopover(ev) {
   if (ev) ev.stopPropagation();
   _notifState.open = !_notifState.open;
-  const pop = document.getElementById('notifPopover');
+  const pop = $('notifPopover');
   if (pop) {
     if (_notifState.open) _positionNotifPopover();
     pop.classList.toggle('open', _notifState.open);
@@ -2968,8 +3052,8 @@ function clearAllNotifications() {
 
 document.addEventListener('click', (ev) => {
   if (!_notifState.open) return;
-  const wrap = document.getElementById('notifBellWrap');
-  const pop = document.getElementById('notifPopover');
+  const wrap = $('notifBellWrap');
+  const pop = $('notifPopover');
   if (wrap && wrap.contains(ev.target)) return;
   if (pop && pop.contains(ev.target)) return;
   closeNotifPopover();

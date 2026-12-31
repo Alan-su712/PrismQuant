@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from quant_system.calendar import is_extended_23h_session
 from quant_system.data.bars import Bar
 from quant_system.io_utils import safe_read_json
 from quant_system.paths import (
@@ -75,7 +76,6 @@ def _http_get_bytes(
     max_bytes: int = 2 * 1024 * 1024,
     extra_headers: dict[str, str] | None = None,
 ) -> bytes:
-    """优先使用 httpx（避免 Windows 代理下 urllib 偶发 SSL EOF），失败时自动回退 urllib。"""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PrismQuant/0.10",
         "Accept": "application/json,text/csv,*/*",
@@ -84,24 +84,8 @@ def _http_get_bytes(
         for hk, hv in extra_headers.items():
             if hk and hv is not None:
                 headers[str(hk)] = str(hv)
-    try:
-        import httpx
-
-        with httpx.Client(timeout=timeout, follow_redirects=True, headers=headers) as cli:
-            resp = cli.get(url)
-            resp.raise_for_status()
-            raw = resp.content
-            if len(raw) > max_bytes:
-                raise ValueError("HTTP 响应体积超限")
-            return raw
-    except ImportError:
-        pass
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ValueError("HTTP 响应体积超限")
-        return raw
+    from quant_system.net.market_proxy import public_bytes
+    return public_bytes(url, timeout, headers, max_bytes)
 
 
 def _parse_custom_kline_payload(
@@ -394,6 +378,48 @@ def _fetch_binance_vision_klines(
     return out[-limit:]
 
 _CACHE_LOCK = threading.Lock()
+_SCHWAB_INTRADAY = OrderedDict()
+_HISTORY_LOCKS = [threading.Lock() for _ in range(32)]
+
+
+def _schwab_intraday(client, symbol, now, extended, path, frequency, days):
+    # 小时和四小时共用半小时原始柱。按源、时段和代理隔离，不推测休市日缺口。
+    from quant_system.net.market_proxy import market_proxy
+    key = (symbol, extended, str(path), market_proxy(), type(client), frequency, days)
+    start = now - timedelta(days=days)
+
+    def fetch(since):
+        return client.intraday_bars(symbol, since, now, frequency_minutes=frequency,
+                                    need_extended_hours=extended)
+
+    with _HISTORY_LOCKS[hash(key) % len(_HISTORY_LOCKS)]:
+        with _CACHE_LOCK:
+            hit = _SCHWAB_INTRADAY.get(key)
+        tick = time.monotonic()
+        if hit and tick - hit[0] < 8:
+            return hit[2]
+        rows = None
+        # 仅在两个已收盘柱完全一致、上一末柱仍在时拼接。最多九十秒重新核对全量。
+        if hit and tick - hit[1] < 90 and len(hit[2]) >= 4:
+            _, full_at, old = hit
+            tail = fetch(old[-3].timestamp)
+            if (tail and len(tail) >= 3 and tail[:2] == old[-3:-1]
+                    and tail[2].timestamp == old[-1].timestamp
+                    and all(b.symbol == symbol and a.timestamp < b.timestamp <= now
+                            for a, b in zip(tail, tail[1:]))):
+                rows = [r for r in old[:-3] if r.timestamp >= start] + tail
+        if rows is None:
+            rows = fetch(start)
+            full_at = time.monotonic()
+        if rows and all(r.symbol == symbol for r in rows):
+            with _CACHE_LOCK:
+                _SCHWAB_INTRADAY[key] = (time.monotonic(), full_at, rows)
+                _SCHWAB_INTRADAY.move_to_end(key)
+                if len(_SCHWAB_INTRADAY) > 48:
+                    _SCHWAB_INTRADAY.popitem(last=False)
+        return rows
+
+
 _KLINE_CACHE: OrderedDict[tuple[str, str, str, str, int], tuple[float, dict[str, Any]]] = OrderedDict()
 _MAX_CACHE_ENTRIES = 128
 
@@ -826,6 +852,7 @@ def fetch_market_klines(
     fallback_override: bool | None = None,
     bypass_cache: bool = False,
     include_extended_hours: bool | None = None,
+    include_overlays: bool = True,
 ) -> dict[str, Any]:
     """统一拉取传统美股或加密衍生品多周期 OHLCV K 线与 PrismQuant 交易叠层（支持自由选源与自定义 HTTP JSON 端点）。"""
     from quant_system.secrets_store import get_secret
@@ -845,7 +872,7 @@ def fetch_market_klines(
     if iv not in valid_ivs:
         iv = "15m" if mkt == "crypto" else "1d"
 
-    lim = max(30, min(1000, int(limit or 500)))
+    lim = max(30, min(4096 if mkt == "tradfi" and iv == "1d" else 1000, int(limit or 500)))
     rt_cfg = load_runtime_config(runtime_config_path)
 
     allow_fallback = bool(rt_cfg.kline_fallback_enabled) if fallback_override is None else bool(fallback_override)
@@ -892,7 +919,8 @@ def fetch_market_klines(
             and str(getattr(rt_cfg, "us_session_mode", "23h") or "23h").strip().lower() != "regular"
         )
     )
-    cache_key = (mkt, f"{eff_venue}:{pref_source}:{eff_custom_url[:48]}:ext={int(use_ext_hours)}", sym, iv, lim)
+    cache_key = (mkt, f"{eff_venue}:{pref_source}:{eff_custom_url[:48]}:ext={int(use_ext_hours)}:fallback={int(allow_fallback)}",
+                 sym, iv, lim)
     now_mono = time.monotonic()
     cached_base: dict[str, Any] | None = None
     no_overrides = (
@@ -1061,19 +1089,25 @@ def fetch_market_klines(
                         lookback = 3650
                     else:
                         lookback = max(760, int(lim * 1.6))
+                        if lim > 1000:
+                            lookback = min(lookback, (now_utc.date() - datetime(2022, 1, 1).date()).days + 1)
                     bars_eq = eq_cli.daily_bars(sym, days=lookback)
                 else:
                     if iv in {"5m", "15m", "30m", "1h", "4h"} and hasattr(eq_cli, "intraday_bars"):
                         freq_min = 5 if iv == "5m" else (15 if iv == "15m" else 30)
                         lookback_days = 45 if iv == "5m" else (90 if iv == "15m" else 240)
                         try:
-                            bars_eq = eq_cli.intraday_bars(
-                                sym,
-                                now_utc - timedelta(days=lookback_days),
-                                now_utc,
-                                frequency_minutes=freq_min,
-                                need_extended_hours=use_ext_hours,
-                            )
+                            if eff_venue == "schwab" and equity_client_override is None and not bypass_cache:
+                                bars_eq = _schwab_intraday(eq_cli, sym, now_utc, use_ext_hours,
+                                                           runtime_config_path, freq_min, lookback_days)
+                            else:
+                                bars_eq = eq_cli.intraday_bars(
+                                    sym,
+                                    now_utc - timedelta(days=lookback_days),
+                                    now_utc,
+                                    frequency_minutes=freq_min,
+                                    need_extended_hours=use_ext_hours,
+                                )
                         except TypeError:
                             bars_eq = eq_cli.intraday_bars(
                                 sym,
@@ -1084,7 +1118,10 @@ def fetch_market_klines(
                         except Exception:
                             bars_eq = []
                     if not bars_eq:
-                        lookback_days = 3 if iv == "1m" else (6 if iv == "5m" else 10)
+                        # 三天连休后的夜盘仍需拿到上一个正常交易日。
+                        lookback_days = 6 if iv in {"1m", "5m"} else 10
+                        if iv == "1m" and eff_venue != "schwab":
+                            lookback_days = 3
                         try:
                             bars_eq = eq_cli.minute_bars(
                                 sym,
@@ -1094,7 +1131,12 @@ def fetch_market_klines(
                             )
                         except TypeError:
                             bars_eq = eq_cli.minute_bars(sym, now_utc - timedelta(days=lookback_days), now_utc)
+                    # 先校验底层分钟柱。聚合后的整点可能早于夜盘开市，不能按桶起点判断。
+                    if eff_venue == "schwab" and bars_eq:
+                        bars_eq = [bar for bar in bars_eq if is_extended_23h_session(bar.timestamp)]
                 if bars_eq:
+                    if any(str(getattr(bar, "symbol", "")).upper() != sym for bar in bars_eq):
+                        raise ValueError("券商行情柱与请求标的不一致")
                     candles = resample_bars(bars_eq, iv)[-lim:]
                     source = f"{eff_venue}_broker_live"
                     fetch_error = ""
@@ -1113,6 +1155,7 @@ def fetch_market_klines(
                                 prefix = [x for x in older_y if x["t"] < cut_ts]
                                 if prefix:
                                     candles = (prefix + candles)[-lim:]
+                                    source = f"mixed_{eff_venue}_yahoo"
                         except Exception:  # noqa: BLE001
                             pass
             except Exception as err:  # noqa: BLE001
@@ -1139,7 +1182,8 @@ def fetch_market_klines(
     if mkt == "crypto" and candles and adapter_override is None:
         candles, ws_meta = _merge_live_ws_tick(candles, eff_venue, sym)
 
-    overlays = (
+    # 基础行情缓存只含柱和来源。账户叠层在取出缓存后按本次请求生成。
+    overlays = {} if not include_overlays else (
         _build_crypto_overlays(eff_venue, sym, alpha_state_path=crypto_state_path)
         if mkt == "crypto"
         else _build_tradfi_overlays(
@@ -1163,7 +1207,7 @@ def fetch_market_klines(
         pos_ov["roe_pct"] = round((last_px - pos_ov["entry"]) / pos_ov["entry"] * 100.0, 2)
 
     # 附加轻量 4-State Gaussian HMM 体制背景带，供主 K 线图一键叠绘
-    if len(candles) >= 28:
+    if include_overlays and len(candles) >= 28:
         try:
             from quant_system.research_os.service import compute_kline_regime_overlay
 

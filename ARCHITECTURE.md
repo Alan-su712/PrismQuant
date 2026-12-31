@@ -1,10 +1,23 @@
 # PrismQuant Architecture Whitepaper
 
-> **English** · [简体中文](ARCHITECTURE_ZH.md)
->
-> **PrismQuant v0.41.0 · Lumen OS 2.0 · Windows 11 Native Desktop Public Preview (.NET 10 + Avalonia 11 + Skia 120fps) · Institutional Desktop APIs · Prediction Phase 9 Full-Stack Rebuild · Dual-Domain Physical Isolation · EDFS AppContainer/POSIX Air-Gap Sandbox · 12 Venues (+Moomoo) · 13-Client Local MCP**
+## One research report, three views
 
----
+Open the lab in the desktop or web research workspace. In the console, run `lab` to list available reports or `lab us 1 1` for the first comparison. Replace `us` with `crypto` or `prediction` to switch markets. Local reports are optional. The public ledger and backtesting tools work without them.
+
+```mermaid
+flowchart TB
+  A["Historical prices and filings"] --> B["Lumen OS 2.0 · Point-in-time checks"]
+  B --> C["Factor research and backtests"]
+  C --> D["Paper trading and fill review"]
+  E["US equities · Crypto · Prediction markets"] --> F["Local research reports"]
+  F --> G["Digest and arithmetic checks"]
+  G --> H["Desktop"]
+  G --> I["Local web dashboard"]
+  G --> J["CLI lab"]
+  K["User authorization and risk checks"] --> L["Trading gateway"]
+```
+
+The following component notes describe earlier designs. See the changelog for current availability.
 
 ## 1. Executive Overview
 

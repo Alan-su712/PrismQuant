@@ -92,7 +92,8 @@ def test_retry_only_on_idempotent_network_errors():
             self.n += 1
             if self.n <= self.fail_times:
                 raise self.exc
-            return _Resp(200, {"SPY": {"quote": {"bidPrice": 1, "askPrice": 1.01, "lastPrice": 1}}})
+            return _Resp(200, {"SPY": {"quote": {"bidPrice": 1, "askPrice": 1.01, "lastPrice": 1,
+                                               "quoteTime": 1700000000000}}})
 
         def place_order(self, *_a):
             self.n += 1
@@ -224,20 +225,26 @@ def test_news_uses_etf_query_and_filters_option_spam():
 
 
 def test_trading_day_needs_loop_and_progress_is_read_only(tmp_path, monkeypatch):
+    from quant_system.broker.paper_broker import PaperBroker
+
     val_path = tmp_path / "val.json"
     monkeypatch.setattr(paper_validation, "PAPER_VALIDATION_PATH", val_path)
     logs = tmp_path / "logs"
     journal = Journal(logs)
+    ledger = tmp_path / "ledger.json"
+    broker = PaperBroker(ledger, paper_scope=paper_validation.paper_scope("schwab", "core_index"))
+    data = {"mode": "paper", **broker.paper_scope()}
     for offset in range(9):
-        journal.record("heartbeat", {"mode": "paper"}, now=datetime(2026, 11, 11, 10, 0, tzinfo=ET) + timedelta(days=offset))
-    prog = paper_progress(logs_dir=logs, ledger_path=tmp_path / "none.json")
+        journal.record("heartbeat", data, now=datetime(2024, 1, 2, 10, 0, tzinfo=ET) + timedelta(days=offset))
+    assert paper_progress(logs_dir=logs, ledger_path=tmp_path / "none.json")["calendar_days"] == 0
+    prog = paper_progress(logs_dir=logs, ledger_path=ledger)
     assert prog["calendar_days"] == 9 and prog["trading_days"] == 0 and prog["ready"] is False
     assert not val_path.exists()  # 只读：不写验收文件
     res = validate_paper(logs_dir=logs, ledger_path=tmp_path / "none.json", output_path=val_path)
     assert res["pass"] is False and val_path.exists()
     for offset in range(9):
-        journal.record("loop", {"mode": "paper"}, now=datetime(2026, 11, 11, 10, 0, tzinfo=ET) + timedelta(days=offset))
-    assert paper_progress(logs_dir=logs, ledger_path=tmp_path / "none.json")["trading_days"] >= 5
+        journal.record("loop", data, now=datetime(2024, 1, 2, 10, 0, tzinfo=ET) + timedelta(days=offset))
+    assert paper_progress(logs_dir=logs, ledger_path=ledger)["trading_days"] >= 5
 
 
 def test_next_session_info_detects_thanksgiving_week():

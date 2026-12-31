@@ -39,32 +39,32 @@ public sealed class CloseConfirmDialog : Window
 
         var shell = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Dialog,
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(22, 18),
+            Padding = new Thickness(UiScale.Group, UiScale.Section),
         };
         shell.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfacePopupGlassBrush"));
 
-        var stack = new StackPanel { Spacing = 13 };
+        var stack = new StackPanel { Spacing = UiScale.Inset };
 
         var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
         var icoBox = new Border
         {
             Width = 32,
-            Height = 32,
-            CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(Color.Parse("#223B82F6")),
-            Child = UiFactory.MakeIcon("IconServer", 16, new SolidColorBrush(Color.Parse("#60A5FA"))),
+            Height = UiScale.Control,
+            CornerRadius = UiScale.Medium,
+            [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceSelectedBrush"),
+            Child = UiFactory.MakeIcon("IconServer", UiScale.ItemIcon, UiFactory.ResBrush("AccentBlueTextBrush")),
             Margin = new Thickness(0, 0, 10, 0),
         };
         var titleTb = new TextBlock
         {
             Text = LocaleService.T("关闭窗口时要如何处理？", "How would you like to close PrismQuant?"),
-            FontSize = 15,
+            FontSize = UiScale.Heading,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var btnX = new Button { Content = UiFactory.MakeIcon("IconClose", 12), Classes = { "icon-btn" }, Width = 28, Height = 28 };
+        var btnX = new Button { Content = UiFactory.MakeIcon("IconClose", 12), Classes = { "icon-btn" }, Width = 28, Height = UiScale.DenseRow };
         btnX.Click += (_, _) => CloseWith(CloseChoiceResult.Cancel);
         Grid.SetColumn(icoBox, 0); Grid.SetColumn(titleTb, 1); Grid.SetColumn(btnX, 2);
         hdr.Children.Add(icoBox); hdr.Children.Add(titleTb); hdr.Children.Add(btnX);
@@ -101,12 +101,12 @@ public sealed class CloseConfirmDialog : Window
         _chkRemember = new CheckBox
         {
             Content = LocaleService.T("记住我的选择，以后点击 × 不再询问（可随时在「设置 → 常规」修改）", "Remember my choice (can be changed anytime in Settings → General)"),
-            FontSize = 11.5,
+            FontSize = UiScale.Caption,
             IsChecked = false,
         };
         stack.Children.Add(_chkRemember);
 
-        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Margin = new Thickness(0, 2, 0, 0) };
+        var btns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = UiScale.Gap, Margin = new Thickness(0, 2, 0, 0) };
         var bCancel = new Button { Content = LocaleService.T("取消", "Cancel"), Classes = { "ghost" }, MinWidth = 76 };
         bCancel.Click += (_, _) => CloseWith(CloseChoiceResult.Cancel);
         var bConfirm = new Button { Content = LocaleService.T("确定", "Confirm"), Classes = { "primary" }, MinWidth = 96 };
@@ -117,9 +117,9 @@ public sealed class CloseConfirmDialog : Window
         shell.Child = stack;
         Content = shell;
 
+        NativeWindowChrome.ApplyWin11Acrylic(this);
         Opened += (_, _) =>
         {
-            NativeWindowChrome.ApplyWin11Acrylic(this);
             MotionEngine.PlayDialogIn(shell);
         };
         KeyDown += (_, e) =>
@@ -131,9 +131,9 @@ public sealed class CloseConfirmDialog : Window
 
     private static StackPanel MakeOptionContent(string title, string desc)
     {
-        var sp = new StackPanel { Spacing = 3, Margin = new Thickness(4, 0, 0, 0) };
-        sp.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-        sp.Children.Add(new TextBlock { Text = desc, FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap, LineHeight = 17 });
+        var sp = new StackPanel { Spacing = UiScale.Unit, Margin = new Thickness(4, 0, 0, 0) };
+        sp.Children.Add(new TextBlock { Text = title, FontSize = UiScale.Body, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        sp.Children.Add(new TextBlock { Text = desc, FontSize = UiScale.Caption, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap, LineHeight = 17 });
         return sp;
     }
 
@@ -141,7 +141,7 @@ public sealed class CloseConfirmDialog : Window
     {
         var card = new Border
         {
-            CornerRadius = new CornerRadius(9),
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(12, 10),
             Cursor = new Cursor(StandardCursorType.Hand),

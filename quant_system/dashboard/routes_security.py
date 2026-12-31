@@ -11,7 +11,7 @@ from typing import Any
 from quant_system.engine.journal import sanitize_text
 from quant_system.engine.runner import disable_kill_switch, enable_kill_switch, is_kill_switch_active
 from quant_system.paths import RUNTIME
-from quant_system.runtime_config import load_runtime_config, update_runtime_config_atomic
+from quant_system.runtime_config import DEFAULT_RUNTIME_CONFIG_PATH, RuntimeConfigConflict, load_runtime_config, update_runtime_config_atomic
 from quant_system.secrets_store import (
     default_secrets_path,
     extract_live_secrets_for_vault,
@@ -225,6 +225,21 @@ def _offline_pytest_scope_payload(venue: str) -> dict[str, Any] | None:
     if venue == "okx":
         return {"code": "0", "data": [{"perm": "read_only,trade"}]}
     return None
+
+
+_LIVE_SETTINGS = (
+    "venue", "execution_mode", "strategy_mode", "crypto_strategy_mode", "live_auto_trade_enabled",
+    "live_unlock_all_strategies", "live_tradfi_capital_cap_usd", "futures_live_capital_cap_usd", "updated_at",
+)
+
+
+def _config_revision(path):
+    # 即使另一窗口再次选择模拟、内容不变，也要取消尚未完成的实盘授权。
+    try:
+        st = Path(path or DEFAULT_RUNTIME_CONFIG_PATH).stat()
+    except FileNotFoundError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def _downgrade_to_paper_atomic(runtime_config_path: Path | None) -> tuple[bool, str]:
@@ -1053,10 +1068,12 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
         return True
 
     if path == "/api/execution-mode":
+        from quant_system.dashboard.routes_trading_settings import _check_left_track_freeze_guard
+
         try:
             req_mode = str(body.get("mode") or "paper").strip().lower()
-            cur_cfg = load_runtime_config(srv.runtime_config_path)
             if req_mode == "paper":
+                cur_cfg = load_runtime_config(srv.runtime_config_path)
                 _downgrade_to_paper_atomic(srv.runtime_config_path)
                 try:
                     srv.security_audit.record(
@@ -1097,7 +1114,27 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 return True
 
             # 1. 双保险校验：90天模拟盘冻结期守卫、急停、风险声明、确认短语
+            if "expected" in body and (
+                not isinstance(body["expected"], dict) or set(body["expected"]) != set(_LIVE_SETTINGS)
+            ):
+                handler._send_json({"ok": False, "error": "缺少原渠道、模式、策略、授权范围或限额"}, 400)
+                return True
+            revision = _config_revision(srv.runtime_config_path)
+            expected = body.get("expected", {"execution_mode": "paper"})
+            if expected["execution_mode"] != "paper":
+                raise RuntimeConfigConflict()
+            cur_cfg = load_runtime_config(srv.runtime_config_path, expected=expected, strict_live=True)
+            confirmed = {key: getattr(cur_cfg, key) for key in _LIVE_SETTINGS}
+            if _config_revision(srv.runtime_config_path) != revision:
+                raise RuntimeConfigConflict()
             freeze_blocked, freeze_info = _check_paper_freeze_guard(srv.runtime_config_path)
+            def check_switches():
+                if is_kill_switch_active(srv.kill_switch_path):
+                    raise RuntimeConfigConflict("KILL_SWITCH_ACTIVE")
+                allowed, _ = _check_left_track_freeze_guard({"execution_mode": "live"}, config_path=srv.runtime_config_path)
+                if not allowed:
+                    raise RuntimeConfigConflict("PAPER_FREEZE_ACTIVE")
+
             if freeze_blocked:
                 try:
                     srv.security_audit.record(
@@ -1120,17 +1157,12 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                     403,
                 )
                 return True
-            if is_kill_switch_active(srv.kill_switch_path):
-                handler._send_json(
-                    {"ok": False, "error": "紧急停止开关 (KILL) 处于激活状态，请先点击「恢复」再开启实盘。"},
-                    400,
-                )
-                return True
-            if not bool(body.get("acknowledge_risk")):
+            check_switches()
+            if body.get("acknowledge_risk") is not True:
                 handler._send_json({"ok": False, "error": "请先勾选实盘资金风险确认声明。"}, 400)
                 return True
             raw_manual_read = body.get("live_manual_read")
-            if raw_manual_read is False or ((not allow_mock_payload) and (not bool(raw_manual_read))):
+            if raw_manual_read is not True and not (allow_mock_payload and "live_manual_read" not in body):
                 handler._send_json(
                     {
                         "ok": False,
@@ -1150,20 +1182,26 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
 
             # 2. 提前校验 live_capital_cap_usd 参数，防止无效数值在解封金库后提前烧毁 TOTP
             parsed_live_cap: float | None = None
-            if body.get("live_capital_cap_usd") is not None:
+            if "unlock_all_strategies" in body and not isinstance(body["unlock_all_strategies"], bool):
+                handler._send_json({"ok": False, "error": "策略解锁选项必须为布尔值"}, 400)
+                return True
+            if "live_capital_cap_usd" in body:
+                raw_cap = body["live_capital_cap_usd"]
                 try:
-                    parsed_live_cap = float(body.get("live_capital_cap_usd"))
-                except (TypeError, ValueError):
+                    parsed_live_cap = float(raw_cap)
+                except (TypeError, ValueError, OverflowError):
                     handler._send_json({"ok": False, "error": "实盘资金硬上限必须为有效数字"}, 400)
                     return True
-                if not math.isfinite(parsed_live_cap) or parsed_live_cap <= 0.0:
-                    handler._send_json({"ok": False, "error": "实盘资金硬上限必须为有限正数"}, 400)
+                if (type(raw_cap) not in (int, float) or not 1 <= parsed_live_cap < math.inf
+                        or round(parsed_live_cap, 2) != raw_cap):
+                    handler._send_json({"ok": False, "error": "资金上限须至少为一美元，最多两位小数"}, 400)
                     return True
 
             # 3. 双档自选安全护盾：
             #    - 若用户已主动启用安全金库与 MFA -> 严格校验解封态与 Step-Up TOTP 动态码；
             #    - 若用户未启用安全金库 -> 直接走本机 OS 硬件加密（DPAPI）基础模式，继续校验凭据与提币权限审计。
-            if srv.security_vault.is_enrolled():
+            enrolled = srv.security_vault.is_enrolled()
+            if enrolled:
                 totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
                 if not totp_code:
                     try:
@@ -1269,7 +1307,8 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                     audit_chain=srv.security_audit,
                 )
 
-            if scope_res.get("withdraw_enabled") or not scope_res.get("safe_for_live"):
+            if (scope_res.get("withdraw_enabled") is not False or scope_res.get("safe_for_live") is not True
+                    or scope_res.get("venue", cur_cfg.venue) != cur_cfg.venue):
                 handler._send_json(
                     {
                         "ok": False,
@@ -1286,7 +1325,18 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             has_unlock_all = "unlock_all_strategies" in body
             unlock_all_val = bool(body.get("unlock_all_strategies"))
 
+            def check_authority():
+                if (srv.security_vault.is_enrolled() != enrolled
+                        or enrolled and srv.security_vault.status().get("sealed") is not False
+                        or _extract_unsealed_venue_creds(cur_cfg.venue, secrets_path=srv.secrets_path) != (True, venue_creds)):
+                    raise RuntimeConfigConflict("AUTHORIZATION_CHANGED")
+                check_switches()
+
             def _arm_live_mut(cfg) -> None:
+                # 权限查询期间可切换窗口、渠道或急停。提交前在配置锁内重新核实。
+                if _config_revision(srv.runtime_config_path) != revision or cfg.to_dict() != cur_cfg.to_dict():
+                    raise RuntimeConfigConflict()
+                check_authority()
                 if parsed_live_cap is not None:
                     if cfg.active_domain == "crypto":
                         cfg.futures_live_capital_cap_usd = round(max(1.0, parsed_live_cap), 2)
@@ -1299,7 +1349,9 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 if bool(body.get("live_manual_read")):
                     cfg.live_manual_acknowledged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-            saved_cfg = update_runtime_config_atomic(_arm_live_mut, srv.runtime_config_path)
+            saved_cfg = update_runtime_config_atomic(
+                _arm_live_mut, srv.runtime_config_path, expected=confirmed, strict_live=True, commit_guard=check_authority,
+            )
             eff_cap = (
                 saved_cfg.futures_live_capital_cap_usd
                 if saved_cfg.active_domain == "crypto"
@@ -1321,6 +1373,7 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             handler._send_json(
                 {
                     "ok": True,
+                    "venue": saved_cfg.venue,
                     "execution_mode": "live",
                     "live_auto_trade_enabled": True,
                     "live_capital_cap_usd": eff_cap,
@@ -1334,15 +1387,22 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 },
                 200,
             )
-        except Exception as err:  # noqa: BLE001
+        except RuntimeConfigConflict as err:
+            if str(err) in {"KILL_SWITCH_ACTIVE", "PAPER_FREEZE_ACTIVE", "AUTHORIZATION_CHANGED"}:
+                handler._send_json({"ok": False, "code": str(err), "error": "急停、模拟冻结或授权状态变化，未开启实盘"}, 403)
+            else:
+                handler._send_json({"ok": False, "code": "EXECUTION_MODE_CONFLICT", "error": "配置已变化或无法核实，请刷新并重新确认"}, 409)
+        except Exception:  # noqa: BLE001
             handler._send_json(
-                {"ok": False, "error": sanitize_text(f"切换执行模式失败：{type(err).__name__}: {err}")},
+                {"ok": False, "error": "切换执行模式失败，请核对当前状态"},
                 500,
             )
         return True
 
     if path == "/api/prediction/live-mode":
+
         try:
+            from quant_system.dashboard.routes_trading_settings import _check_left_track_freeze_guard
             from quant_system.prediction.auto_runner import get_prediction_auto_runner
             from quant_system.prediction.clob_live_executor import (
                 HARD_SINGLE_ORDER_CAP_USD,
@@ -1350,12 +1410,12 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
             )
             from quant_system.prediction.prediction_ledger import load_prediction_paper_ledger
 
-            req_mode = str(body.get("mode") or "paper").strip().lower()
+            req_mode = str(body.get("mode") or "").strip().lower()
             if req_mode == "paper":
                 def _pred_paper_mut(cfg) -> None:
                     cfg.prediction_live_enabled = False
 
-                update_runtime_config_atomic(_pred_paper_mut, srv.runtime_config_path)
+                update_runtime_config_atomic(_pred_paper_mut, srv.runtime_config_path, strict_prediction=True)
                 try:
                     srv.security_audit.record("PREDICTION_LIVE_DISARMED", "INFO", {"source": "/api/prediction/live-mode"})
                 except Exception:  # noqa: BLE001
@@ -1374,13 +1434,16 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 handler._send_json({"ok": False, "error": "仅支持切换至 paper 或 live 模式"}, 400)
                 return True
 
+            def _guard_prediction_live() -> None:
+                if is_kill_switch_active(srv.kill_switch_path):
+                    raise RuntimeConfigConflict("KILL_SWITCH_ACTIVE")
+                allowed, _ = _check_left_track_freeze_guard({"prediction_live_enabled": True}, config_path=srv.runtime_config_path)
+                if not allowed:
+                    raise RuntimeConfigConflict("LEFT_TRACK_FROZEN")
+
             if is_kill_switch_active(srv.kill_switch_path):
-                handler._send_json(
-                    {"ok": False, "error": "紧急停止开关 (KILL) 处于激活状态，请先解除急停再开启预测实盘。"},
-                    400,
-                )
-                return True
-            if not bool(body.get("live_manual_read")):
+                raise RuntimeConfigConflict("KILL_SWITCH_ACTIVE")
+            if body.get("live_manual_read") is not True:
                 handler._send_json(
                     {
                         "ok": False,
@@ -1390,7 +1453,7 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                     400,
                 )
                 return True
-            if not bool(body.get("acknowledge_risk")):
+            if body.get("acknowledge_risk") is not True:
                 handler._send_json({"ok": False, "error": "请先勾选实盘资金风险确认声明。"}, 400)
                 return True
             phrase = str(body.get("confirm_phrase") or "").strip()
@@ -1401,43 +1464,35 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 )
                 return True
 
-            rt_cfg = load_runtime_config(srv.runtime_config_path)
-            raw_req_prov = str(body.get("prediction_live_provider") or "").strip().lower()
-            effective_prov = (
-                raw_req_prov
-                if raw_req_prov in {"polymarket", "binance_prediction"}
-                else str(getattr(rt_cfg, "prediction_live_provider", "polymarket") or "polymarket").strip().lower()
-            )
+            rt_cfg = load_runtime_config(srv.runtime_config_path, strict_prediction=True)
+            if rt_cfg.prediction_auto_enabled:
+                raise RuntimeConfigConflict()
+            effective_prov = str(body.get("prediction_live_provider", rt_cfg.prediction_live_provider)).strip().lower()
             if effective_prov not in {"polymarket", "binance_prediction"}:
-                effective_prov = "polymarket"
-            parsed_pred_cap: float | None = None
-            if body.get("prediction_max_stake_usd") is not None or body.get("live_capital_cap_usd") is not None:
-                raw_pcap = body.get("prediction_max_stake_usd") if body.get("prediction_max_stake_usd") is not None else body.get("live_capital_cap_usd")
-                try:
-                    parsed_pred_cap = float(raw_pcap)
-                except (TypeError, ValueError):
-                    handler._send_json({"ok": False, "error": "预测单笔实盘上限必须为有效数字"}, 400)
-                    return True
-                if (
-                    not math.isfinite(parsed_pred_cap)
-                    or parsed_pred_cap < 1.0
-                    or parsed_pred_cap > HARD_SINGLE_ORDER_CAP_USD
-                ):
-                    handler._send_json(
-                        {
-                            "ok": False,
-                            "code": "PREDICTION_STAKE_CAP_EXCEEDED",
-                            "error": f"预测单笔实盘上限必须落在 [$1, ${HARD_SINGLE_ORDER_CAP_USD:.0f}] 之间（超额已硬性拒绝）",
-                        },
-                        400,
-                    )
-                    return True
+                handler._send_json({"ok": False, "error": "不支持的预测交易渠道"}, 400)
+                return True
+            # 网页会同时发送新旧额度字段，两者必须指向同一笔可精确到分的限额。
+            caps = [body[key] for key in ("prediction_max_stake_usd", "live_capital_cap_usd") if key in body]
+            parsed_pred_cap = caps[0] if caps else rt_cfg.prediction_max_stake_usd
+            if (
+                any(not isinstance(cap, (int, float)) or isinstance(cap, bool) or cap != parsed_pred_cap for cap in caps)
+                or not 1 <= parsed_pred_cap <= HARD_SINGLE_ORDER_CAP_USD
+                or round(parsed_pred_cap, 2) != parsed_pred_cap
+            ):
+                handler._send_json(
+                    {"ok": False, "code": "PREDICTION_STAKE_CAP_EXCEEDED",
+                     "error": f"预测单笔实盘上限必须一致，精确到分且落在 [$1, ${HARD_SINGLE_ORDER_CAP_USD:.0f}] 之间"},
+                    400,
+                )
+                return True
 
             p_ledger = load_prediction_paper_ledger(initial_capital=rt_cfg.prediction_paper_capital_usd)
             auto_st = get_prediction_auto_runner(
                 runtime_config_path=srv.runtime_config_path,
                 secrets_path=srv.secrets_path,
             ).get_status(rt_cfg)
+            if auto_st.get("running") or auto_st.get("enabled"):
+                raise RuntimeConfigConflict()
             live_gate = evaluate_prediction_live_gate(
                 ledger_state=p_ledger,
                 auto_status=auto_st,
@@ -1445,7 +1500,7 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 secrets_path=srv.secrets_path,
                 provider=effective_prov,
             )
-            if not bool(live_gate.get("live_unlocked")):
+            if live_gate.get("live_unlocked") is not True:
                 try:
                     srv.security_audit.record(
                         "PREDICTION_LIVE_UNLOCK_DENIED",
@@ -1469,6 +1524,7 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 )
                 return True
 
+            _guard_prediction_live()
             # 若用户主动启用了安全金库 MFA，强制执行解封与 Step-Up TOTP 校验；否则允许本机基础加密模式直接解锁
             if srv.security_vault.is_enrolled():
                 totp_code, auth_method, master_password, security_answers, recovery_key = _resolve_unseal_factors(body)
@@ -1511,16 +1567,16 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                     return True
 
             def _pred_live_mut(cfg) -> None:
-                if parsed_pred_cap is not None:
-                    cfg.prediction_max_stake_usd = round(
-                        min(HARD_SINGLE_ORDER_CAP_USD, max(1.0, parsed_pred_cap)),
-                        2,
-                    )
+                # 准入核验与二次授权期间可能有另一客户端切换配置或触发急停。
+                if cfg != rt_cfg or cfg.prediction_auto_enabled:
+                    raise RuntimeConfigConflict()
+                _guard_prediction_live()
+                cfg.prediction_max_stake_usd = parsed_pred_cap
                 cfg.prediction_live_provider = effective_prov
                 cfg.prediction_live_enabled = True
                 cfg.live_manual_acknowledged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
 
-            saved_pcfg = update_runtime_config_atomic(_pred_live_mut, srv.runtime_config_path)
+            saved_pcfg = update_runtime_config_atomic(_pred_live_mut, srv.runtime_config_path, strict_prediction=True)
             prov_label = (
                 "币安 Web3 预测交易 (SAPI)"
                 if saved_pcfg.prediction_live_provider == "binance_prediction"
@@ -1550,6 +1606,12 @@ def handle_security_post(handler: Any, srv: Any, path: str, body: dict[str, Any]
                 },
                 200,
             )
+        except RuntimeConfigConflict as err:
+            code = str(err)
+            if code in {"KILL_SWITCH_ACTIVE", "LEFT_TRACK_FROZEN"}:
+                handler._send_json({"ok": False, "code": code, "error": "急停或冻结期间不能开启预测实盘"}, 400 if code == "KILL_SWITCH_ACTIVE" else 403)
+            else:
+                handler._send_json({"ok": False, "code": "PREDICTION_MODE_CONFLICT", "error": "预测配置冲突，请刷新并确认模拟自动运行已停止"}, 409)
         except Exception as err:  # noqa: BLE001
             handler._send_json(
                 {"ok": False, "error": sanitize_text(f"切换预测市场实盘状态失败：{type(err).__name__}: {err}")},

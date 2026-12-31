@@ -1,3 +1,4 @@
+using System.Reflection;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -18,6 +19,11 @@ public sealed record ActionMenuItem(string Label, Action? OnClick, bool IsSepara
 /// </summary>
 public static class UiFactory
 {
+    private static readonly string Version = typeof(UiFactory).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+        ?? typeof(UiFactory).Assembly.GetName().Version?.ToString(3) ?? "—";
+    public static string ProductLine { get; } = $"Lumen OS 2.0 · v{Version.Replace("-preview", " Preview", StringComparison.OrdinalIgnoreCase)}";
+
     public static Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension DynRes(string key)
         => new(key);
 
@@ -35,22 +41,19 @@ public static class UiFactory
         return null;
     }
 
-    /// <summary>创建 24x24 纯矢量线条图标（Skia 硬件抗锯齿）。</summary>
+    /// <summary>创建 24x24 矢量图标（Skia 硬件抗锯齿）。</summary>
     public static Viewbox MakeIcon(string iconKey, double size = 16, IBrush? stroke = null, double thickness = 1.65)
     {
         var path = new Path
         {
             Data = ResGeom(iconKey),
-            StrokeThickness = thickness,
-            StrokeLineCap = PenLineCap.Round,
-            StrokeJoin = PenLineJoin.Round,
             Width = 24,
-            Height = 24,
+            Height = UiScale.CompactControl,
         };
         if (stroke != null)
-            path.Stroke = stroke;
+            path.Fill = stroke;
         else
-            path.Bind(Shape.StrokeProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("TextSecondaryBrush"));
+            path.Bind(Shape.FillProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("TextSecondaryBrush"));
 
         return new Viewbox
         {
@@ -61,7 +64,7 @@ public static class UiFactory
         };
     }
 
-    /// <summary>创建官方超椭圆三棱镜矢量 Logo（与 app.ico 100% 像素级统一）。</summary>
+    // 保持应用图标的三面棱镜、深色底和蓝色连续曲率外框。
     public static Viewbox MakePrismLogo(double size = 24)
     {
         var canvas = new Canvas { Width = 32, Height = 32 };
@@ -97,7 +100,7 @@ public static class UiFactory
         var sub = new TextBlock
         {
             Text = subtitle,
-            FontSize = 11.5,
+            FontSize = UiScale.Caption,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 2, 0, 0),
         };
@@ -107,8 +110,8 @@ public static class UiFactory
         var titleTb = new TextBlock
         {
             Text = title,
-            FontSize = 13.5,
-            FontWeight = FontWeight.Normal,
+            FontSize = UiScale.Label,
+            FontWeight = FontWeight.Medium, TextWrapping = TextWrapping.Wrap,
         };
 
         var headerStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -119,12 +122,12 @@ public static class UiFactory
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"),
         };
-        var icon = MakeIcon(iconKey, 18);
-        icon.Margin = new Thickness(0, 0, 14, 0);
+        var icon = MakeIcon(iconKey, UiScale.ItemIcon);
+        icon.Margin = new Thickness(0, 0, UiScale.Inset, 0);
         icon.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(icon, 0);
 
-        headerStack.Margin = new Thickness(0, 0, 14, 0);
+        headerStack.Margin = new Thickness(0, 0, UiScale.Inset, 0);
         Grid.SetColumn(headerStack, 1);
 
         rightContent.VerticalAlignment = VerticalAlignment.Center;
@@ -135,23 +138,13 @@ public static class UiFactory
         grid.Children.Add(headerStack);
         grid.Children.Add(rightContent);
 
-        var border = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(16, 13),
-            Margin = new Thickness(0, 0, 0, 8),
-            Child = grid,
-        };
-        border.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceCardBrush"));
-        border.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-        return border;
+        return new Border { Classes = { "settings-group" }, MinHeight = UiScale.Control, Padding = UiScale.PanelPadding, Child = grid };
     }
 
     public static Border SettingsCard(string iconKey, string title, string subtitle, Control rightContent)
         => SettingsCard(iconKey, title, subtitle, rightContent, out _);
 
-    /// <summary>真 120fps 纯 GPU 折叠设置卡片（彻底替代 WPF-UI 卡顿 CardExpander）。</summary>
+    /// <summary>折叠设置分组，切换方向时从当前角度继续。</summary>
     public static Border SettingsExpander(string iconKey, string title, Control bodyContent, bool isExpanded = false)
     {
         var chevron = MakeIcon("IconChevronDown", 14);
@@ -163,7 +156,7 @@ public static class UiFactory
         var ico = MakeIcon(iconKey, 18);
         ico.Margin = new Thickness(0, 0, 14, 0);
         ico.VerticalAlignment = VerticalAlignment.Center;
-        var lbl = new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeight.Normal, VerticalAlignment = VerticalAlignment.Center };
+        var lbl = new TextBlock { Text = title, FontSize = UiScale.Label, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(ico, 0);
         Grid.SetColumn(lbl, 1);
         Grid.SetColumn(chevron, 2);
@@ -176,8 +169,8 @@ public static class UiFactory
             Content = hdrGrid,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(16, 13),
+            CornerRadius = UiScale.Medium,
+            Padding = UiScale.PanelPadding,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Cursor = new Cursor(StandardCursorType.Hand),
@@ -185,19 +178,18 @@ public static class UiFactory
 
         var bodyWrap = new Border
         {
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(16, 14),
+            Padding = new Thickness(UiScale.Section, UiScale.Unit, UiScale.Section, UiScale.Inset),
             Child = bodyContent,
             IsVisible = isExpanded,
         };
-        bodyWrap.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
 
         bool expanded = isExpanded;
         hdrBtn.Click += (_, _) =>
         {
             expanded = !expanded;
             bodyWrap.IsVisible = expanded;
-            chevronRot.Angle = expanded ? 180 : 0;
+            double start = chevronRot.Angle, end = expanded ? 180 : 0;
+            _ = MotionEngine.Transition(chevron, 210, p => chevronRot.Angle = start + (end - start) * p);
             if (expanded) MotionEngine.PlayFlyoutIn(bodyWrap, offsetY: -6);
         };
 
@@ -205,16 +197,7 @@ public static class UiFactory
         stack.Children.Add(hdrBtn);
         stack.Children.Add(bodyWrap);
 
-        var card = new Border
-        {
-            CornerRadius = new CornerRadius(8),
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 0, 8),
-            Child = stack,
-        };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceCardBrush"));
-        card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-        return card;
+        return new Border { Classes = { "settings-group" }, Child = stack };
     }
 
     /// <summary>无闪烁互斥样式切换：仅在目标状态真正变化时差量增删 class，杜绝 Classes.Clear() 引起的整排按钮闪烁。</summary>
@@ -272,6 +255,57 @@ public static class UiFactory
         if (cb.SelectedIndex < 0 && cb.Items.Count > 0) cb.SelectedIndex = 0;
     }
 
+    public static TextBox MakeSearch(string placeholder, double width = double.NaN,
+        double height = UiScale.Control, string? shortcut = null, Button? action = null)
+    {
+        var box = MakeInput(placeholder, width);
+        box.Classes.Add("terminal-search");
+        box.Height = box.MinHeight = height;
+        box.FontSize = height == UiScale.DenseRow ? UiScale.Caption : UiScale.Body;
+        box.VerticalAlignment = VerticalAlignment.Center;
+        Avalonia.Automation.AutomationProperties.SetName(box, placeholder);
+
+        var lens = MakeIcon("IconSearch", UiScale.Heading, Brushes.Transparent, 1.9);
+        if (lens.Child is Path glyph)
+        {
+            glyph.ClearValue(Shape.FillProperty);
+            glyph.Classes.Add("search-lens");
+        }
+        lens.Margin = new Thickness(UiScale.Gap, 0, UiScale.Unit, 0);
+        lens.VerticalAlignment = VerticalAlignment.Center;
+        lens.IsHitTestVisible = false;
+        box.InnerLeftContent = lens;
+        box.GotFocus += (_, _) => MotionEngine.PlayIconMicroAnimation(lens, "search");
+
+        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, UiScale.Fine, 0) };
+        var clear = new Button
+        {
+            Name = "ClearSearch", Classes = { "icon-btn" }, Content = MakeIcon("IconClose", UiScale.Label, thickness: 2),
+            Width = UiScale.CompactControl, Height = UiScale.CompactControl, MinHeight = 0,
+            IsVisible = false, Focusable = false,
+        };
+        ToolTip.SetTip(clear, "清空搜索");
+        Avalonia.Automation.AutomationProperties.SetName(clear, "清空搜索");
+        clear.Click += (_, _) => { box.Text = ""; box.Focus(); };
+        right.Children.Add(clear);
+        TextBlock? hint = null;
+        if (shortcut != null)
+        {
+            hint = new TextBlock { Text = shortcut, Classes = { "caption", "mono" }, FontSize = UiScale.Micro,
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(UiScale.Gap, 0), IsHitTestVisible = false };
+            right.Children.Add(hint);
+        }
+        if (action != null) right.Children.Add(action);
+        box.InnerRightContent = right;
+        box.TextChanging += (_, _) =>
+        {
+            clear.IsVisible = !string.IsNullOrEmpty(box.Text);
+            if (hint != null) hint.IsVisible = !clear.IsVisible;
+        };
+        return box;
+    }
+
     public static TextBox MakeInput(string placeholder = "", double width = double.NaN, bool isPassword = false, bool mono = false)
     {
         var tb = new TextBox
@@ -306,7 +340,7 @@ public static class UiFactory
         if (input is TextBox tb && double.IsNaN(tb.Width))
             tb.HorizontalAlignment = HorizontalAlignment.Stretch;
         var sp = new StackPanel { Margin = new Thickness(0, 0, 0, bottomMargin), HorizontalAlignment = HorizontalAlignment.Stretch };
-        var lbl = new TextBlock { Text = label, FontSize = 11.5, Margin = new Thickness(0, 0, 0, 5), TextTrimming = TextTrimming.CharacterEllipsis };
+        var lbl = new TextBlock { Text = label, FontSize = UiScale.Caption, Margin = new Thickness(0, 0, 0, 5), TextTrimming = TextTrimming.CharacterEllipsis };
         lbl.Bind(TextBlock.ForegroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("TextSecondaryBrush"));
         sp.Children.Add(lbl);
         sp.Children.Add(input);
@@ -320,7 +354,7 @@ public static class UiFactory
         if (input is TextBox tb)
         {
             tb.Width = double.NaN;
-            tb.MinHeight = 32;
+            tb.MinHeight = UiScale.Control;
             tb.Padding = new Thickness(10, 5);
         }
 
@@ -328,7 +362,7 @@ public static class UiFactory
         var titleTb = new TextBlock
         {
             Text = title,
-            FontSize = 12.5,
+            FontSize = UiScale.Body,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -340,25 +374,25 @@ public static class UiFactory
         {
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(4),
+                CornerRadius = UiScale.Small,
                 Padding = new Thickness(6, 1.5),
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(6, 0, 0, 0),
-                Child = new TextBlock { Text = unitHint, FontSize = 10, Classes = { "caption", "mono" }, Tag = "keep_locale" },
+                Child = new TextBlock { Text = unitHint, FontSize = UiScale.Micro, Classes = { "caption", "mono" } },
             };
             pill.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceElevatedBrush"));
             Grid.SetColumn(pill, 1);
             hdr.Children.Add(pill);
         }
 
-        var sp = new StackPanel { Spacing = 4 };
+        var sp = new StackPanel { Spacing = UiScale.Unit };
         sp.Children.Add(hdr);
         if (!string.IsNullOrWhiteSpace(description))
         {
             sp.Children.Add(new TextBlock
             {
                 Text = description,
-                FontSize = 10.5,
+                FontSize = UiScale.Micro,
                 Classes = { "caption" },
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 3),
@@ -368,13 +402,13 @@ public static class UiFactory
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(11, 9),
             Child = sp,
         };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-        card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
+        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceBarBrush"));
+        card.Bind(Border.BorderBrushProperty, DynRes("BorderGroupBrush"));
         return card;
     }
 
@@ -383,13 +417,13 @@ public static class UiFactory
         label = new TextBlock
         {
             Text = text,
-            FontSize = 10.5,
+            FontSize = UiScale.Micro,
             FontWeight = FontWeight.Medium,
             Foreground = new SolidColorBrush(Color.Parse(fgHex)),
         };
         return new Border
         {
-            CornerRadius = new CornerRadius(5),
+            CornerRadius = UiScale.Small,
             Padding = new Thickness(7, 2),
             Background = new SolidColorBrush(Color.Parse(bgHex)),
             VerticalAlignment = VerticalAlignment.Center,
@@ -397,18 +431,18 @@ public static class UiFactory
         };
     }
 
-    /// <summary>现代金融指标胶囊开关（色点 + 文字，零老旧勾框）。</summary>
+    /// <summary>保留开关语义，用同一套按钮主题显示指标状态。</summary>
     public static ToggleButton IndicatorChip(string label, string dotHex, bool isChecked, Action<bool> onChanged)
     {
-        var dot = new Ellipse
+        var dot = new Border
         {
-            Width = 6,
-            Height = 6,
-            Fill = new SolidColorBrush(Color.Parse(dotHex)),
+            Width = UiScale.Unit * 3,
+            Height = UiScale.Fine,
+            Background = new SolidColorBrush(Color.Parse(dotHex)),
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 5, 0),
+            Margin = new Thickness(0, 0, UiScale.Unit, 0),
         };
-        var txt = new TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+        var txt = new TextBlock { Text = label, FontSize = UiScale.Caption, VerticalAlignment = VerticalAlignment.Center };
         var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         row.Children.Add(dot);
         row.Children.Add(txt);
@@ -417,22 +451,24 @@ public static class UiFactory
         {
             Content = row,
             IsChecked = isChecked,
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(8, 3),
-            BorderThickness = new Thickness(1),
+            Theme = Application.Current?.FindResource(typeof(Button)) as Avalonia.Styling.ControlTheme,
+            CornerRadius = UiScale.Medium,
+            Padding = UiScale.SegmentPadding,
+            BorderThickness = default, Height = UiScale.DenseRow, MinHeight = 0,
             Cursor = new Cursor(StandardCursorType.Hand),
         };
         void SyncStyle()
         {
             bool on = btn.IsChecked == true;
-            btn.Opacity = on ? 1.0 : 0.58;
-            btn.Bind(ToggleButton.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(on ? "SurfaceElevatedBrush" : "SurfaceSubtleBrush"));
-            btn.Bind(ToggleButton.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension(on ? "BorderHoverBrush" : "BorderSubtleBrush"));
+            dot.Opacity = on ? 1 : .28;
+            txt.Foreground = UiFactory.ResBrush(on ? "TextPrimaryBrush" : "TextMutedBrush");
+            btn.Background = Brushes.Transparent;
         }
         SyncStyle();
         btn.IsCheckedChanged += (_, _) =>
         {
             SyncStyle();
+            if (System.Windows.Forms.SystemInformation.IsMenuAnimationEnabled) MotionEngine.PlayTactileSpring(btn);
             onChanged(btn.IsChecked == true);
         };
         return btn;
@@ -441,12 +477,13 @@ public static class UiFactory
     /// <summary>Win11 Bento 悬浮圆角玻璃面板（无右侧头控件便捷重载）。</summary>
     public static Border BentoPane(string title, Control body) => BentoPane(title, null, body);
 
-    /// <summary>Win11 Bento 悬浮圆角玻璃面板（CornerRadius=10 · 极简顶头 · 零丑陋双层硬割线）。</summary>
+    /// <summary>标题和正文共用卡片底色。</summary>
     public static Border BentoPane(string title, Control? rightCtrl, Control body)
     {
-        var g = new Grid { RowDefinitions = new RowDefinitions("34,*") };
+        var g = new Grid { RowDefinitions = new RowDefinitions($"{UiScale.Tab},*") };
         var hg = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), VerticalAlignment = VerticalAlignment.Center };
-        var t = new TextBlock { Text = title, FontSize = 12, FontWeight = FontWeight.Medium, VerticalAlignment = VerticalAlignment.Center };
+        var t = new TextBlock { Text = title, FontSize = UiScale.Label, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 0, UiScale.Gap, 0), FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        ToolTip.SetTip(t, title);
         Grid.SetColumn(t, 0);
         hg.Children.Add(t);
         if (rightCtrl != null)
@@ -650,47 +687,113 @@ public static class UiFactory
         sp.DragCompleted += (_, _) => ApplyBounds();
     }
 
-    /// <summary>现代 KPI 悬浮玻璃指标卡（纯净静态边框，零闪烁高光）。</summary>
+    // 保留页签、筛选和风险操作自己的键盘顺序，外层统一处理工具区的材质和留白。
+    public static Border CommandBar(Control content) => new()
+    {
+        Classes = { "toolbar" }, Padding = new Thickness(0, 0, UiScale.Inset, 0), Child = content,
+    };
+
+    // 宽屏把持续监看的指标放在侧边，为表格和图表腾出整行高度。
+    public static Grid MonitorLayout(Control body, params Border[] metrics)
+    {
+        var summary = new Avalonia.Controls.Primitives.UniformGrid { Rows = 1, Columns = metrics.Length };
+        var panel = new Border { Classes = { "bento-pane" }, Child = summary };
+        var grid = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*"), ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { body, panel },
+        };
+        foreach (var metric in metrics)
+        {
+            metric.Bind(Border.BorderBrushProperty, DynRes("PaneOutlineBrush"));
+            summary.Children.Add(metric);
+        }
+        void Arrange(bool side)
+        {
+            summary.Rows = side ? metrics.Length : 1;
+            summary.VerticalAlignment = side ? VerticalAlignment.Top : VerticalAlignment.Stretch;
+            summary.Columns = side ? 1 : metrics.Length;
+            panel.Width = side ? UiScale.Navigation : double.NaN;
+            panel.Margin = side ? new Thickness(UiScale.Gap, 0, 0, 0) : new Thickness(0, 0, 0, UiScale.Gap);
+            Grid.SetColumn(panel, side ? 1 : 0);
+            Grid.SetRowSpan(panel, side ? 2 : 1);
+            Grid.SetRow(body, 1);
+            for (int i = 0; i < metrics.Length; i++)
+            {
+                var cell = metrics[i];
+                cell.VerticalAlignment = side ? VerticalAlignment.Stretch : VerticalAlignment.Center;
+                if (cell.Child is StackPanel stack && stack.Children.LastOrDefault() is TextBlock note)
+                {
+                    cell.Padding = new Thickness(UiScale.Section, side ? UiScale.Inset : UiScale.Gap);
+                    note.TextWrapping = side ? TextWrapping.Wrap : TextWrapping.NoWrap;
+                }
+                cell.BorderThickness = i == 0 ? default : side ? new Thickness(0, 1, 0, 0) : new Thickness(1, 0, 0, 0);
+            }
+        }
+        Arrange(false);
+        grid.SizeChanged += (_, e) =>
+        {
+            bool side = e.NewSize.Width >= UiScale.Wide && e.NewSize.Height >= UiScale.Compact;
+            if (side != (summary.Columns == 1)) Arrange(side);
+        };
+        return grid;
+    }
+
+    public static Border KpiStrip(params Border[] cells)
+    {
+        var row = new Grid();
+        foreach (var cell in cells)
+        {
+            int index = row.ColumnDefinitions.Count;
+            Grid.SetColumn(cell, index);
+            row.ColumnDefinitions.Add(ColStar(1, 0));
+            row.Children.Add(cell);
+            if (index == 0) continue;
+            var divider = new Border
+            {
+                Width = 1, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, UiScale.Inset),
+                IsHitTestVisible = false, [!Border.BackgroundProperty] = DynRes("PaneOutlineBrush"),
+            };
+            Grid.SetColumn(divider, index);
+            row.Children.Add(divider);
+        }
+        return new Border { Classes = { "bento-pane" }, Child = row };
+    }
+
     public static Border KpiGlassCard(string label, TextBlock valueTxt, TextBlock? subTxt = null)
     {
-        var sp = new StackPanel { Spacing = 3 };
-        sp.Children.Add(new TextBlock { Text = label, FontSize = 11, Classes = { "caption" } });
+        var sp = new StackPanel { Spacing = UiScale.Unit };
+        sp.Children.Add(new TextBlock { Text = label, FontSize = UiScale.Caption, Classes = { "caption" } });
         sp.Children.Add(valueTxt);
         if (subTxt != null) sp.Children.Add(subTxt);
-        return new Border { Classes = { "bento-pane" }, Padding = new Thickness(12, 9), Child = sp };
+        return new Border { Padding = new Thickness(UiScale.Section, UiScale.Gap), Child = sp };
     }
 
     /// <summary>居中磨砂玻璃加载遮罩（纯净圆角卡片 + 点阵加载，无流光描边）。</summary>
     public static Border MakeLoaderOverlay(out TextBlock labelTxt)
     {
-        labelTxt = new TextBlock { Text = "引擎计算中…", FontSize = 12.5, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Center };
-        var dotLoader = new PrismQuantDesktop.Controls.SkiaDotMatrixLoader { Width = 172, Height = 46, Margin = new Thickness(0, 8, 0, 0) };
-        var cardStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        cardStack.Children.Add(labelTxt);
-        cardStack.Children.Add(dotLoader);
-
-        var pill = new Border
+        labelTxt = new TextBlock { Text = "引擎计算中…", FontSize = UiScale.Body, FontWeight = FontWeight.Medium, HorizontalAlignment = HorizontalAlignment.Center };
+        var progress = new StackPanel
         {
-            CornerRadius = new CornerRadius(12),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(24, 16),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = cardStack,
+            Orientation = Orientation.Horizontal, Spacing = UiScale.Gap,
+            Children = { new PrismQuantDesktop.Controls.ActivityIndicator(), labelTxt },
         };
-        pill.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceDialogBrush"));
-        pill.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderStrongBrush"));
-
         return new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(0x66, 0x0A, 0x0C, 0x10)),
-            IsVisible = false,
-            ZIndex = 45,
-            Child = pill,
+            IsVisible = false, IsHitTestVisible = false, ZIndex = 45, Child = progress,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+            Margin = UiScale.PanelPadding, Padding = UiScale.FieldPadding, CornerRadius = UiScale.Medium,
+            [!Border.BackgroundProperty] = DynRes("SurfacePanelBrush"),
         };
     }
 
     private static Flyout? _activeActionFlyout;
+    internal static void HideActionFlyout()
+    {
+        var active = _activeActionFlyout;
+        _activeActionFlyout = null;
+        active?.Hide();
+    }
 
     /// <summary>
     /// Win11 Fluent 毛玻璃操作弹出菜单（基于 Avalonia Flyout + 下一帧调度，
@@ -704,9 +807,9 @@ public static class UiFactory
     {
         if (items.Count == 0) return;
 
-        try { _activeActionFlyout?.Hide(); } catch { }
+        HideActionFlyout();
 
-        var stack = new StackPanel { Spacing = 2, MinWidth = 176 };
+        var stack = new StackPanel { Spacing = UiScale.Fine, MinWidth = 176 };
         Flyout? flyout = null;
 
         foreach (var item in items)
@@ -722,7 +825,7 @@ public static class UiFactory
             var lbl = new TextBlock
             {
                 Text = LocaleService.Tr(item.Label),
-                FontSize = 12,
+                FontSize = UiScale.Caption,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             if (item.IsDanger)
@@ -735,7 +838,7 @@ public static class UiFactory
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(10, 6),
-                CornerRadius = new CornerRadius(6),
+                CornerRadius = UiScale.Medium,
                 BorderThickness = new Thickness(0),
                 Cursor = new Cursor(StandardCursorType.Hand),
             };
@@ -752,9 +855,9 @@ public static class UiFactory
 
         var surface = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Dialog,
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(5),
+            Padding = UiScale.CompactPadding,
             Child = stack,
         };
         surface.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfacePopupGlassBrush"));
@@ -766,13 +869,14 @@ public static class UiFactory
                 new Avalonia.Styling.Setter(TemplatedControl.PaddingProperty, new Thickness(0)),
                 new Avalonia.Styling.Setter(TemplatedControl.BackgroundProperty, Brushes.Transparent),
                 new Avalonia.Styling.Setter(TemplatedControl.BorderThicknessProperty, new Thickness(0)),
-                new Avalonia.Styling.Setter(TemplatedControl.CornerRadiusProperty, new CornerRadius(10)),
+                new Avalonia.Styling.Setter(TemplatedControl.CornerRadiusProperty, UiScale.Medium),
             }
         };
 
         flyout = new Flyout
         {
             Placement = placement,
+            VerticalOffset = showAtPointer ? 0 : UiScale.Unit,
             ShowMode = FlyoutShowMode.Standard,
             FlyoutPresenterTheme = presenterTheme,
             Content = surface,
@@ -781,7 +885,6 @@ public static class UiFactory
         flyout.Opened += (_, _) =>
         {
             NativeWindowChrome.ApplyWin11PopupAcrylic(surface);
-            MotionEngine.PlayDropdownPopupIn(surface);
         };
         flyout.Closed += (_, _) =>
         {
@@ -794,7 +897,7 @@ public static class UiFactory
         {
             try
             {
-                if (anchor.IsEffectivelyVisible)
+                if (anchor.IsEffectivelyVisible && ReferenceEquals(_activeActionFlyout, flyout))
                     flyout.ShowAt(anchor, showAtPointer);
             }
             catch { }

@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from quant_system.io_utils import FileLock
 from quant_system.ops.supervisor import MAX_RESTARTS, probe_http, restart_delay, should_restart
 
 STATE_SCHEMA = 1
@@ -103,7 +104,7 @@ class ServiceSpec:
 class ServiceState:
     name: str
     pid: int | None = None
-    status: str = "pending"  # pending / running / stopped / exited / failed
+    status: str = "pending"  # pending / running / stopped / exited / failed / stop_failed
     started_at: float | None = None
     restarts: int = 0
     exit_code: int | None = None
@@ -136,19 +137,23 @@ def pid_alive(pid: int | None) -> bool:
             import ctypes
             from ctypes import wintypes
 
-            kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
             handle = kernel32.OpenProcess(0x1000, False, value)  # PROCESS_QUERY_LIMITED_INFORMATION
             if not handle:
-                return False
+                # 只有无效进程号可视为已退出，权限不足不能据此清除跟踪记录。
+                return ctypes.get_last_error() != 87
             try:
                 exit_code = wintypes.DWORD()
                 ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
                 # 259 = STILL_ACTIVE；已退出但对象尚未回收的进程不能被当作存活。
-                return bool(ok) and int(exit_code.value) == 259
+                return not ok or int(exit_code.value) == 259
             finally:
                 kernel32.CloseHandle(handle)
-        except Exception:  # noqa: BLE001 - 探测失败时按“不存活”处理
-            return False
+        except OSError:
+            return True
     try:
         os.kill(value, 0)
         return True
@@ -221,11 +226,15 @@ def _process_matches_role(pid: int | None, role: str) -> bool:
         value = int(pid or 0)
     except (TypeError, ValueError):
         return False
+    return value > 0 and _cmdline_matches_role(_process_cmdline(value), role)
+
+
+def _cmdline_matches_role(command: str, role: str) -> bool:
     token = re.escape(str(role or "").strip().lower().replace("_", "-"))
-    if value <= 0 or not token:
+    if not token:
         return False
     pattern = rf"(?:^|\s)-m\s+\"?(?:prismquant|quant_system)\"?\s+\"?(?:crypto-)?{token}\"?(?:\s|$)"
-    return bool(re.search(pattern, _process_cmdline(value)))
+    return bool(re.search(pattern, command))
 
 
 def _read_pid(path: Path) -> int | None:
@@ -236,8 +245,18 @@ def _read_pid(path: Path) -> int | None:
 
 
 def _write_pid(path: Path, pid: int) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(str(int(pid)), encoding="utf-8")
+    with FileLock(path.parent / "services.lock"):
+        path.write_text(str(int(pid)), encoding="utf-8")
+
+
+def _clear_pid(path: Path, pid: int | None) -> None:
+    if pid:
+        with FileLock(path.parent / "services.lock"):
+            if _read_pid(path) == pid:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def read_state(app_dir: str | Path | None = None) -> dict[str, Any]:
@@ -251,6 +270,22 @@ def read_state(app_dir: str | Path | None = None) -> dict[str, Any]:
         return {"schema": STATE_SCHEMA, "app_dir": str(app_dir or default_app_dir()), "services": {}}
     raw.setdefault("services", {})
     return raw
+
+
+def _save_state(app_dir: str | Path | None, snapshot: dict[str, Any]) -> Path:
+    path = state_path(app_dir)
+    with FileLock(path.parent / "services.lock"):
+        # 旧监督器退出时不能覆盖其他监督器已登记的新进程。
+        services = dict(snapshot.get("services") or {})
+        for name, previous in (read_state(app_dir).get("services") or {}).items():
+            if not isinstance(previous, dict) or not previous.get("pid"):
+                continue
+            if services.get(name, {}).get("pid") == previous["pid"]:
+                continue
+            current = _read_pid(role_pid_path(app_dir, name))
+            if current == previous["pid"] and pid_alive(current):
+                services[name] = previous
+        return _atomic_write_json(path, {**snapshot, "services": services})
 
 
 def render_status_text(snapshot: Mapping[str, Any]) -> str:
@@ -286,31 +321,64 @@ class InitSupervisor:
         self._popen = popen or subprocess.Popen
         self._clock = clock
         self._procs: dict[str, subprocess.Popen] = {}
+        self._adopted: dict[str, Any] = {}
         self._states: dict[str, ServiceState] = {}
         self._specs: dict[str, ServiceSpec] = {}
         self._next_restart_at: dict[str, float] = {}
         log_dir(self.app_dir).mkdir(parents=True, exist_ok=True)
 
     # ---- 生命周期 -------------------------------------------------
+    def adopt(self, spec: ServiceSpec, pid: int) -> None:
+        """交接时只接管已核实的实例。保留原进程句柄以区分退出码和复用的进程号。"""
+        import _winapi
+
+        handle = subprocess.Handle(_winapi.OpenProcess(0x101000, False, pid))
+        expected = subprocess.list2cmdline(spec.argv[1:]).lower()
+        previous = self._adopted.get(spec.name)
+        if ((spec.name in self._states and previous is None)
+                or (previous is not None and self._states[spec.name].pid != pid
+                    and _winapi.WaitForSingleObject(previous, 0) != _winapi.WAIT_OBJECT_0)
+                or _read_pid(role_pid_path(self.app_dir, spec.name)) != pid
+                or not _process_matches_role(pid, spec.name)
+                or not _process_cmdline(pid).endswith(" " + expected)
+                or _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_TIMEOUT):
+            handle.Close()
+            raise RuntimeError("服务身份不匹配，取消交接")
+        if previous is not None:
+            previous.Close()
+        self._adopted[spec.name] = handle
+        self._specs[spec.name] = spec
+        self._states[spec.name] = ServiceState(
+            name=spec.name, pid=pid, status="running", attached=True,
+            started_at=self._clock(), log_path=str(self._log_path(spec.name)),
+        )
+
     def start(self, spec: ServiceSpec, *, attach: bool = True) -> ServiceState:
+        # 同一角色从检查到登记只允许一个启动者，其他角色仍可并行。
+        with FileLock(role_pid_path(self.app_dir, spec.name).with_suffix(".start.lock")):
+            return self._start_locked(spec, attach=attach)
+
+    def _start_locked(self, spec: ServiceSpec, *, attach: bool) -> ServiceState:
         self._specs[spec.name] = spec
         if spec.name in self._procs and self._procs[spec.name].poll() is None:
             return self._states[spec.name]
-        if attach:
-            existing = _read_pid(role_pid_path(self.app_dir, spec.name))
-            if not existing:
-                svc_info = (read_state(self.app_dir).get("services") or {}).get(spec.name)
-                if isinstance(svc_info, dict) and svc_info.get("pid"):
-                    try:
-                        existing = int(svc_info["pid"])
-                    except (TypeError, ValueError):
-                        existing = None
-            if (
-                existing
-                and pid_alive(existing)
-                and _is_prismquant_process_pid(existing)
-                and _process_matches_role(existing, spec.name)
-            ):
+        existing = _read_pid(role_pid_path(self.app_dir, spec.name))
+        svc_info = (read_state(self.app_dir).get("services") or {}).get(spec.name)
+        saved = svc_info.get("pid") if isinstance(svc_info, dict) else None
+        for candidate in (existing, saved):
+            try:
+                existing = int(candidate or 0)
+            except (TypeError, ValueError):
+                continue
+            if existing <= 0 or not pid_alive(existing):
+                continue
+            command = _process_cmdline(existing)
+            if not command:
+                raise RuntimeError("进程仍存活但身份无法核实，禁止重复启动")
+            if _cmdline_matches_role(command, spec.name):
+                if not attach:
+                    raise RuntimeError("该角色已有运行实例，不能重复启动")
+                self._procs.pop(spec.name, None)
                 state = ServiceState(
                     name=spec.name,
                     pid=existing,
@@ -327,7 +395,11 @@ class InitSupervisor:
         target.parent.mkdir(parents=True, exist_ok=True)
         log_handle = open(target, "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - 子进程生命周期内持有
         try:
-            proc = self._popen(list(spec.argv), env=env, stdout=log_handle, stderr=subprocess.STDOUT)
+            # 服务只用自己的日志，关闭前台控制台时不接收它的窗口关闭事件。
+            proc = self._popen(
+                list(spec.argv), env=env, stdin=subprocess.DEVNULL, stdout=log_handle, stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
         finally:
             log_handle.close()
         self._procs[spec.name] = proc
@@ -344,17 +416,32 @@ class InitSupervisor:
         return state
 
     def poll(self) -> list[ServiceState]:
-        for name, proc in self._procs.items():
-            state = self._states.get(name)
-            if state is None or proc.poll() is None:
+        for name, state in self._states.items():
+            if name in self._adopted:
+                import _winapi
+
+                handle = self._adopted[name]
+                if _winapi.WaitForSingleObject(handle, 0) == _winapi.WAIT_OBJECT_0:
+                    state.exit_code = _winapi.GetExitCodeProcess(handle)
+                    self._adopted.pop(name).Close()
+                    _clear_pid(role_pid_path(self.app_dir, name), state.pid)
+                    state.pid = None
+                    state.status = "exited" if state.exit_code else "stopped"
+                continue
+            if state.attached and state.pid and not pid_alive(state.pid):
+                _clear_pid(role_pid_path(self.app_dir, name), state.pid)
+                state.pid = None
+                state.status = "stopped"
+            proc = self._procs.get(name)
+            if proc is None or proc.poll() is None:
                 continue
             state.exit_code = int(proc.returncode or 0)
-            if state.status == "running":
+            _clear_pid(role_pid_path(self.app_dir, name), state.pid)
+            state.pid = None
+            if state.status == "stop_failed":
+                state.status = "stopped"
+            elif state.status == "running":
                 state.status = "exited" if state.exit_code else "stopped"
-            try:
-                role_pid_path(self.app_dir, name).unlink(missing_ok=True)
-            except OSError:
-                pass
         try:
             self.persist()
         except OSError:
@@ -410,29 +497,32 @@ class InitSupervisor:
 
     def stop(self, name: str, *, timeout: float = 5.0) -> ServiceState:
         state = self._states.get(name) or ServiceState(name=name)
-        proc = self._procs.pop(name, None)
-        if proc is not None and proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-            try:
-                proc.wait(timeout=max(0.1, float(timeout)))
-            except Exception:  # noqa: BLE001 - 超时强制结束
+        proc = self._procs.get(name)
+        if proc is not None:
+            for request in (proc.terminate, proc.kill):
+                if proc.poll() is not None:
+                    break
                 try:
-                    proc.kill()
-                except OSError:
+                    request()
+                    proc.wait(timeout=max(0.1, float(timeout)))
+                except (OSError, subprocess.TimeoutExpired):
                     pass
-            state.exit_code = int(proc.returncode or 0)
-        elif proc is None and state.pid and not state.attached:
-            terminate_pid(state.pid)
+            state.exit_code = proc.poll()
+            if state.exit_code is None:
+                state.status = "stop_failed"
+                self.persist()
+                return state
+            self._procs.pop(name)
+        elif state.pid and pid_alive(state.pid):
+            # 附着的服务由原启动方管理；缺少子进程句柄时也不能凭进程号结束它。
+            if not state.attached:
+                state.status = "stop_failed"
+            self.persist()
+            return state
+        _clear_pid(role_pid_path(self.app_dir, name), state.pid)
         state.status = "stopped"
         state.pid = None
         self._states[name] = state
-        try:
-            role_pid_path(self.app_dir, name).unlink(missing_ok=True)
-        except OSError:
-            pass
         self.persist()
         return state
 
@@ -454,7 +544,7 @@ class InitSupervisor:
         return snapshot
 
     def persist(self) -> Path:
-        return _atomic_write_json(state_path(self.app_dir), self.status())
+        return _save_state(self.app_dir, self.status())
 
     def log_path(self, name: str) -> Path:
         return self._log_path(name)
@@ -492,15 +582,26 @@ def terminate_pid(pid: int, *, force: bool = False) -> bool:
         # “can only be terminated forcefully”），因此统一强制终止；状态已先落盘。
         cmd = ["taskkill", "/PID", str(value), "/T", "/F"]
         try:
-            result = subprocess.run(cmd, capture_output=True, check=False)
-            return result.returncode == 0 or not pid_alive(value)
+            subprocess.run(cmd, capture_output=True, check=False, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return not pid_alive(value)
+    else:
+        try:
+            os.kill(value, signal.SIGTERM)
         except OSError:
-            return False
-    try:
-        os.kill(value, signal.SIGTERM)
-        return True
-    except OSError:
-        return False
+            return not pid_alive(value)
+    # 命令返回成功只说明请求已送达。等待实际退出，保留父进程回收子进程的权利。
+    for _ in range(40):
+        if not pid_alive(value):
+            return True
+        if hasattr(os, "waitid") and hasattr(os, "WNOWAIT"):
+            try:
+                if os.waitid(os.P_PID, value, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                    return True
+            except OSError:
+                pass
+        time.sleep(0.05)
+    return not pid_alive(value)
 
 
 def stop_from_state(app_dir: str | Path | None = None, *, force: bool = False) -> dict[str, Any]:
@@ -508,32 +609,34 @@ def stop_from_state(app_dir: str | Path | None = None, *, force: bool = False) -
     snapshot = read_state(app_dir)
     services = snapshot.get("services") or {}
     stopped: list[str] = []
+    failed: list[str] = []
     alive: list[str] = []
     for name, info in services.items():
         if not isinstance(info, dict):
             continue
         pid = info.get("pid")
-        if (
-            pid
-            and pid_alive(int(pid))
-            and _is_prismquant_process_pid(int(pid))
-            and _process_matches_role(int(pid), str(name))
-        ):
+        if pid and pid_alive(int(pid)):
+            if not (_is_prismquant_process_pid(int(pid)) and _process_matches_role(int(pid), str(name))):
+                failed.append(str(name))
+                info["status"] = "stop_failed"
+                continue
             alive.append(str(name))
             if terminate_pid(int(pid), force=force):
                 stopped.append(str(name))
-        try:
-            role_pid_path(app_dir, str(name)).unlink(missing_ok=True)
-        except OSError:
-            pass
+            else:
+                # 未确认停止时保留原进程号，允许下一次核实后重试。
+                failed.append(str(name))
+                info["status"] = "stop_failed"
+                continue
+        _clear_pid(role_pid_path(app_dir, str(name)), int(pid) if pid else None)
         info["status"] = "stopped"
         info["pid"] = None
     snapshot["updated_utc"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
     try:
-        _atomic_write_json(state_path(app_dir), snapshot)
+        _save_state(app_dir, snapshot)
     except OSError:
         pass
-    return {"alive": alive, "stopped": stopped, "services": services}
+    return {"alive": alive, "stopped": stopped, "failed": failed, "services": services}
 
 
 def _resolve_all_markets_us_venue(app_dir: Path | None = None) -> str:
@@ -615,11 +718,13 @@ def cli_service(args: Any) -> int:
         if bool(getattr(args, "json", False)):
             print(json.dumps(result, ensure_ascii=False, indent=2))
         else:
-            if not result["alive"]:
+            if result["failed"]:
+                print(f"未能停止 {', '.join(result['failed'])}，已保留进程号供复查。")
+            elif not result["alive"]:
                 print("没有仍存活的本地服务（状态已标记为 stopped）。")
             else:
                 print(f"已停止：{', '.join(result['stopped']) or '（无）'}（存活：{', '.join(result['alive'])}）")
-        return 0
+        return 1 if result["failed"] else 0
     if action == "logs":
         name = str(getattr(args, "name", None) or "").strip()
         if not name:
@@ -637,6 +742,36 @@ def cli_service(args: Any) -> int:
     return 2
 
 
+def _notify(message: str, *, flush: bool = False) -> None:
+    # 关闭桌面后匿名管道可能失效，通知失败不能触发整组服务的退出清理。
+    try:
+        print(message, flush=flush)
+    except (OSError, ValueError):
+        pass
+
+
+def prepare_handover(previous: int, port: int) -> InitSupervisor:
+    """提前绑定现有进程，等原监管退出后再竞争单实例锁。此处不停止任何服务。"""
+    if os.name != "nt" or previous <= 0 or previous == os.getpid():
+        raise RuntimeError("请指定正在运行的 Windows 监管进程")
+    import _winapi
+
+    owner = subprocess.Handle(_winapi.OpenProcess(0x101000, False, previous))
+    try:
+        if not _process_matches_role(previous, "up"):
+            raise RuntimeError("未找到原监管")
+        supervisor = InitSupervisor()
+        services = read_state().get("services", {})
+        for spec in build_default_specs(port=port, all_markets=True):
+            supervisor.adopt(spec, int(services[spec.name]["pid"]))
+        _notify("交接就绪，等待原监管退出。", flush=True)
+        if _winapi.WaitForSingleObject(owner, 120000) != _winapi.WAIT_OBJECT_0:
+            raise RuntimeError("原监管仍在运行，放弃接管")
+        return supervisor
+    finally:
+        owner.Close()
+
+
 def run_up(
     *,
     port: int = 8770,
@@ -646,6 +781,7 @@ def run_up(
     crypto: bool = False,
     all_markets: bool = False,
     no_restart: bool = False,
+    handover: InitSupervisor | None = None,
 ) -> int:
     """`pquant up` 的 init 循环：看板 + 模拟盘（支持 --all-markets 双市场并行守护），崩溃退避重启、健康探测、体面退出。"""
     import socket
@@ -674,44 +810,56 @@ def run_up(
             open_browser=not no_open,
         )
     }
-    supervisor = InitSupervisor()
+    supervisor = handover or InitSupervisor()
+    if handover:
+        if not all_markets or set(specs) != set(handover._adopted):
+            raise RuntimeError("交接服务与当前启动参数不符")
+        # 等待原监管退出期间它可能已恢复某一服务。取得单实例锁后重新核对。
+        for name, spec in specs.items():
+            pid = _read_pid(role_pid_path(handover.app_dir, name))
+            if pid and pid_alive(pid):
+                handover.adopt(spec, pid)
     owns_dashboard = False
     owns_crypto = False
     return_code = 0
     health_misses = 0
     next_health_check = time.monotonic() + 15.0
     try:
-        if _port_ready(0.5):
-            print(f"[1/2] 检测到 PrismQuant 看板已在 {url} 运行。")
+        if handover:
+            owns_dashboard = owns_crypto = True
+        elif _port_ready(0.5):
+            _notify(f"[1/2] 检测到 PrismQuant 看板已在 {url} 运行。")
             if not no_open:
                 webbrowser.open(url)
         else:
-            print(f"[1/2] 正在后台启动 PrismQuant 网页看板 ({url})...")
+            _notify(f"[1/2] 正在后台启动 PrismQuant 网页看板 ({url})...")
             supervisor.start(specs["dashboard"])
             owns_dashboard = True
             if not _port_ready(6.0):
-                print(f"[看板] 端口 {port} 在 6s 内未就绪；继续运行模拟盘，稍后请手动检查 {url}")
-        if all_markets:
-            print("[2/3] 正在启动美股模拟盘主引擎...")
+                _notify(f"[看板] 端口 {port} 在 6s 内未就绪；继续运行模拟盘，稍后请手动检查 {url}")
+        if handover:
+            _notify("已接管看板与两路模拟盘。", flush=True)
+        elif all_markets:
+            _notify("[2/3] 正在启动美股模拟盘主引擎...")
             p_state = supervisor.start(specs["paper"])
             if p_state.attached:
-                print(f"[2/3] 已附着运行中的美股模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
-            print("[3/3] 正在启动 7×24 加密 Pure-Math CTA × Alpha-X 模拟盘引擎（按 Ctrl+C 退出）...")
+                _notify(f"[2/3] 已附着运行中的美股模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
+            _notify("[3/3] 正在启动 7×24 加密 Pure-Math CTA × Alpha-X 模拟盘引擎（按 Ctrl+C 退出）...")
             c_state = supervisor.start(specs["crypto_paper"])
             if c_state.attached:
-                print(f"[3/3] 已附着运行中的加密模拟盘进程 (PID={c_state.pid})，跳过重复拉起。")
+                _notify(f"[3/3] 已附着运行中的加密模拟盘进程 (PID={c_state.pid})，跳过重复拉起。")
             else:
                 owns_crypto = True
         elif crypto:
-            print("[2/2] 正在启动 PrismCore Alpha-X 7×24 加密合约模拟盘引擎（按 Ctrl+C 退出）...")
+            _notify("[2/2] 正在启动 PrismCore Alpha-X 7×24 加密合约模拟盘引擎（按 Ctrl+C 退出）...")
             p_state = supervisor.start(specs["paper"])
             if p_state.attached:
-                print(f"[2/2] 已附着运行中的加密模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
+                _notify(f"[2/2] 已附着运行中的加密模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
         else:
-            print("[2/2] 正在启动 PrismQuant 模拟盘主引擎（按 Ctrl+C 退出）...")
+            _notify("[2/2] 正在启动 PrismQuant 模拟盘主引擎（按 Ctrl+C 退出）...")
             p_state = supervisor.start(specs["paper"])
             if p_state.attached:
-                print(f"[2/2] 已附着运行中的模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
+                _notify(f"[2/2] 已附着运行中的模拟盘进程 (PID={p_state.pid})，跳过重复拉起。")
         while True:
             time.sleep(0.4)
             supervisor.poll()
@@ -725,22 +873,29 @@ def run_up(
                         if scheduled is not None:
                             delay, _deadline = scheduled
                             attempt = dashboard.restarts + 1
-                            print(
+                            _notify(
                                 f"[看板] 异常退出 (code={dashboard.exit_code})，{delay:.0f}s 后自动重启"
                                 f"（第 {attempt}/{MAX_RESTARTS} 次）...",
                                 flush=True,
                             )
                     else:
                         owns_dashboard = False
-                        print(
+                        _notify(
                             f"[看板] 已退出 (code={dashboard.exit_code})，停止自动重启；模拟盘继续运行。",
                             flush=True,
                         )
                 elif now_mono >= (supervisor.next_restart_at("dashboard") or 0.0):
-                    supervisor.restart(specs["dashboard"])
-                    health_misses = 0
-                    if not _port_ready(6.0):
-                        print(f"[看板] 重启后端口未就绪：{url}", flush=True)
+                    try:
+                        supervisor.restart(specs["dashboard"])
+                    except (OSError, RuntimeError) as exc:
+                        # 退避期间看板可能已被接管，不让看板的拉起失败触发全局清理。
+                        owns_dashboard = False
+                        dashboard.status = "exited"
+                        _notify(f"[看板] 无法重启（{type(exc).__name__}），模拟盘继续运行。", flush=True)
+                    else:
+                        health_misses = 0
+                        if not _port_ready(6.0):
+                            _notify(f"[看板] 重启后端口未就绪：{url}", flush=True)
 
             if owns_crypto:
                 c_state = supervisor.state("crypto_paper")
@@ -751,14 +906,14 @@ def run_up(
                             if scheduled is not None:
                                 delay, _deadline = scheduled
                                 attempt = c_state.restarts + 1
-                                print(
+                                _notify(
                                     f"[加密模拟盘] 异常退出 (code={c_state.exit_code})，{delay:.0f}s 后自动重启"
                                     f"（第 {attempt}/{MAX_RESTARTS} 次）...",
                                     flush=True,
                                 )
                         else:
                             owns_crypto = False
-                            print(
+                            _notify(
                                 f"[加密模拟盘] 已退出 (code={c_state.exit_code})，停止自动重启。",
                                 flush=True,
                             )
@@ -774,7 +929,7 @@ def run_up(
                     else:
                         health_misses += 1
                         if health_misses == 3:
-                            print(f"[看板] 连续 3 次健康检查失败：{url}api/status", flush=True)
+                            _notify(f"[看板] 连续 3 次健康检查失败：{url}api/status", flush=True)
                             health_misses = 0
 
             paper = supervisor.state("paper")
@@ -785,7 +940,7 @@ def run_up(
                         if scheduled is not None:
                             delay, _deadline = scheduled
                             attempt = paper.restarts + 1
-                            print(
+                            _notify(
                                 f"[美股模拟盘] 异常退出 (code={paper.exit_code})，{delay:.0f}s 后自动重启"
                                 f"（第 {attempt}/{MAX_RESTARTS} 次）...",
                                 flush=True,
@@ -796,9 +951,11 @@ def run_up(
                     return_code = int(paper.exit_code or 0)
                     break
     except KeyboardInterrupt:
-        print("\n已安全停止模拟盘引擎。")
+        _notify("\n正在停止模拟盘引擎。")
     finally:
-        supervisor.stop_all()
+        if any(state.status == "stop_failed" for state in supervisor.stop_all()):
+            _notify("部分服务未能确认退出，已保留进程号供复查。", flush=True)
+            return_code = return_code or 1
     return return_code
 
 

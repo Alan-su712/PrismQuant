@@ -34,6 +34,7 @@ from quant_system.research_os.cross_sectional import (
 )
 from quant_system.research_os.data_warehouse import (
     DEFAULT_WAREHOUSE_PATH,
+    has_synthetic_bars,
     load_rich_bars_many,
     warehouse_connection,
 )
@@ -670,6 +671,7 @@ def _query_warehouse_readiness_stats(
     *,
     db_market: str | None = None,
     interval: str | None = None,
+    include_opra: bool = True,
 ) -> dict[str, Any]:
     """只读统计 DuckDB rich_bars 与 options_surface_snapshots 覆盖率（文件不存在时绝不建库）。"""
     empty: dict[str, Any] = {
@@ -678,6 +680,8 @@ def _query_warehouse_readiness_stats(
         "latest_bar_ts": None,
         "opra_days": 0,
         "opra_symbols": 0,
+        "opra_stored_days": 0,
+        "opra_gap_date": None,
         "opra_first_date": None,
         "opra_latest_date": None,
     }
@@ -690,7 +694,7 @@ def _query_warehouse_readiness_stats(
     latest_ts: int | None = None
 
     with warehouse_connection(db_path) as con:
-        if db_market and interval:
+        if db_market and interval and not include_opra:
             rows = con.execute(
                 """
                 SELECT symbol, COUNT(*) AS cnt, MAX(ts) AS max_ts
@@ -707,21 +711,14 @@ def _query_warehouse_readiness_stats(
                     if latest_ts is None or ts_i > latest_ts:
                         latest_ts = ts_i
 
-        opra_row = con.execute(
-            """
-            SELECT
-                COUNT(DISTINCT as_of_date) AS n_days,
-                COUNT(DISTINCT symbol) AS n_syms,
-                MIN(as_of_date) AS min_day,
-                MAX(as_of_date) AS max_day
-            FROM options_surface_snapshots
-            """
-        ).fetchone()
-        if opra_row is not None:
-            out["opra_days"] = int(opra_row[0] or 0)
-            out["opra_symbols"] = int(opra_row[1] or 0)
-            out["opra_first_date"] = str(opra_row[2]) if opra_row[2] else None
-            out["opra_latest_date"] = str(opra_row[3]) if opra_row[3] else None
+        if include_opra:
+            from quant_system.research_os.opra_defense import read_panel, stock_coverage
+
+            now = datetime.now(timezone.utc)
+            panel, progress = read_panel(con, now)
+            if db_market == "tradfi" and interval == "1d":
+                symbols_bars, latest_ts = stock_coverage(con, panel, now)
+            out.update(progress)
 
     out["symbols_bars"] = symbols_bars
     out["latest_bar_ts"] = latest_ts
@@ -821,7 +818,7 @@ def assess_hypothesis_data_readiness(
         }
 
     if hyp.market_track == "prediction":
-        opra_stats = _query_warehouse_readiness_stats(db_path)
+        opra_stats = _query_warehouse_readiness_stats(db_path, include_opra=False)
         return {
             "ready": False,
             "status": "DATA_BUILDING",
@@ -850,7 +847,9 @@ def assess_hypothesis_data_readiness(
         }
 
     db_market = "tradfi" if hyp.market_track == "tradfi" else "crypto"
-    stats = _query_warehouse_readiness_stats(db_path, db_market=db_market, interval=hyp.interval)
+    stats = _query_warehouse_readiness_stats(
+        db_path, db_market=db_market, interval=hyp.interval, include_opra=bool(hyp.min_opra_days),
+    )
     sym_bars: dict[str, int] = stats["symbols_bars"]
     bar_counts = sorted(sym_bars.values())
     symbols_count = len(bar_counts)
@@ -957,6 +956,8 @@ def assess_hypothesis_data_readiness(
         "latest_bar_date": latest_bar_date,
         "opra_required": opra_required,
         "opra_days": opra_days,
+        "opra_stored_days": stats["opra_stored_days"],
+        "opra_gap_date": stats["opra_gap_date"],
         "opra_target_days": opra_target,
         "opra_progress_pct": opra_progress_pct,
         "opra_symbols": int(stats["opra_symbols"]),
@@ -997,13 +998,14 @@ def _load_warehouse_panel_readonly(
     symbols = [str(r[0]).upper() for r in rows]
     if not symbols:
         return {}
-    return load_rich_bars_many(
+    loaded = load_rich_bars_many(
         market=db_market,
         symbols=symbols,
         interval=interval,
         limit=limit,
         db_path=warehouse_path,
     )
+    return {s: rows for s, rows in loaded.items() if not has_synthetic_bars(rows)}
 
 
 def run_cross_sectional_study(
@@ -1033,7 +1035,7 @@ def run_cross_sectional_study(
         eff_fee = float(fee_bps_one_way)
 
     if panel_override is not None:
-        panel = {str(k).upper(): list(v) for k, v in panel_override.items() if v}
+        panel = {str(k).upper(): list(v) for k, v in panel_override.items() if v and not has_synthetic_bars(v)}
     else:
         panel = _load_warehouse_panel_readonly(
             db_market=db_market,
@@ -1062,6 +1064,8 @@ def run_cross_sectional_study(
     if not raw.get("ok"):
         raw["rebalance_mode"] = eff_mode
         return raw
+    if raw.get("settlement_complete") is not True or raw.get("unsettled_positions") or raw.get("irregular_periods"):
+        return {**raw, "ok": False, "rebalance_mode": eff_mode, "error": "持仓未结清或延迟结算，无法进行等期风险比较"}
 
     summary = raw.get("summary") or {}
     gp = summary.get("gp_comparison") or {}
@@ -1490,7 +1494,7 @@ def _load_macro_pit_series_readonly(
         query_fn = getattr(_dw_mod, "query_macro_pit_series", None)
         if not callable(query_fn):
             return None
-        raw = query_fn(db_path=db_path)
+        raw = query_fn(db_path=db_path, include_revisions=True)
         if not isinstance(raw, Mapping):
             return None
         cleaned: dict[str, list[dict[str, Any]]] = {}
@@ -1963,6 +1967,8 @@ def _reverify_metrics_against_kill_criteria(
     metrics: Mapping[str, Any],
 ) -> str | None:
     """独立回查预注册假说 kill_criteria，对 metrics 数值做 Fail-Closed 硬核重验。"""
+    if reg_hyp.min_opra_days:
+        return "期权防御只作研究，未开放自动晋级"
     kc = reg_hyp.kill_criteria
     if not isinstance(kc, Mapping) or not kc:
         return f"注册表假说 {reg_hyp.hypothesis_id} 缺少 kill_criteria，拒绝晋级"
@@ -2213,6 +2219,36 @@ def promote_survivor_to_shadow_proposal(
     }
 
 
+def _opra_audit(hyp: PreRegisteredHypothesis, db_path: Path) -> dict[str, Any]:
+    """只做独立证伪，原来的通用因子复核不能代替期权对照。"""
+    from quant_system.research_os.opra_defense import DAILY_HISTORY, PARAMS, REQUIRED_DAYS, STEP, SYMBOLS, evaluate
+
+    checks = []
+    metrics = {}
+    if (hyp.market_track != "tradfi" or hyp.interval != "1d" or hyp.forward_horizon != STEP
+            or hyp.min_opra_days != REQUIRED_DAYS or hyp.min_bars_per_symbol != DAILY_HISTORY
+            or hyp.min_symbols != len(SYMBOLS) or hyp.default_params != PARAMS
+            or hyp.kill_criteria.get("min_oos_sharpe") != 0.40
+            or hyp.kill_criteria.get("min_dd_reduction_pct") != 15.0):
+        reason = "研究设置与预登记不符，禁止用变更的参数替换原实验"
+    else:
+        metrics = evaluate(db_path)
+        reason = metrics["reason"]
+        if metrics["enough_for_rejection"]:
+            for name in ("oos_sharpe", "dd_reduction_pct"):
+                actual = metrics[name]
+                threshold = hyp.kill_criteria["min_" + name]
+                checks.append({"metric": name, "actual": actual, "threshold": threshold,
+                               "op": ">=", "passed": actual >= threshold})
+            reason = "通过预设淘汰条件，仍需全新样本独立复核，不自动晋级"
+    failed = [c["metric"] for c in checks if not c["passed"]]
+    verdict = "FALSIFIED" if failed else "DATA_BUILDING"
+    if failed:
+        reason = "未达预设条件，停止该假说。未达标指标为 " + "、".join(failed)
+    return {"verdict": verdict, "status": verdict, "reason": reason, "metrics": metrics,
+            "kill_checks": checks, "failed_checks": failed}
+
+
 def run_registry_falsification_audit(
     *,
     warehouse_path: Path | None = None,
@@ -2284,7 +2320,10 @@ def run_registry_falsification_audit(
             "rebalance_mode": "gp_dynamic",
             "readiness": readiness,
         }
-        if uses_rebal_vol:
+        opra_study = hyp.formula_or_factor == "opra_skew_gex_defense"
+        if opra_study:
+            base_entry.update(rebalance_mode="fixed", rebalance_bars=5)
+        elif uses_rebal_vol:
             base_entry["rebalance_bars"] = int(hyp.rebalance_bars)
             base_entry["vol_target_ann"] = float(hyp.vol_target_ann)
 
@@ -2320,6 +2359,12 @@ def run_registry_falsification_audit(
                     "required_events": int(readiness["required_events"]),
                 }
             results.append(building_entry)
+            continue
+
+        if opra_study:
+            evaluation = _opra_audit(hyp, db_path)
+            counts[evaluation["verdict"].lower()] += 1
+            results.append({**base_entry, **evaluation})
             continue
 
         if hyp.evaluation_mode == "institutional_portfolio":
@@ -2532,7 +2577,7 @@ def run_registry_falsification_audit(
             continue
 
         if hyp.formula_or_factor not in _VALID_CS_FACTORS:
-            # 诸如 H_GS04 未来满 60 天 OPRA 或 H_MS06 满 60 天影子永续后进入独立专用 L3 评估器，未实现前保持透明数据建设态
+            # 未实现专用评估器的假说保持数据建设状态。
             counts["data_building"] += 1
             extra_metrics: dict[str, Any] = {
                 "opra_days": readiness.get("opra_days", 0),
@@ -2549,7 +2594,7 @@ def run_registry_falsification_audit(
                     "metrics": extra_metrics,
                     "kill_checks": [],
                     "failed_checks": [],
-                    "reason": f"因子 {hyp.formula_or_factor} 需专用期权/影子永续/预测轨道 L3 评估器，当前仅完成基础数据核验",
+                    "reason": f"因子 {hyp.formula_or_factor} 需专用评估器，当前仅完成基础数据核验",
                 }
             )
             continue
@@ -2810,7 +2855,10 @@ def get_hypothesis_registry_snapshot(
         "total": len(items),
         "institutional_presets": list(ALLOWED_INSTITUTIONAL_STRATEGY_PRESETS),
         "opra_progress": {
+            "db_exists": opra_stats["warehouse_exists"],
             "opra_days": opra_days,
+            "opra_stored_days": opra_stats["opra_stored_days"],
+            "opra_gap_date": opra_stats["opra_gap_date"],
             "target_days": OPRA_REQUIRED_DAYS,
             "progress_pct": opra_pct,
             "opra_symbols": int(opra_stats["opra_symbols"]),

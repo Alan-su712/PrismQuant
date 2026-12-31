@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _PROCESS_LOCKS_GUARD = threading.Lock()
 _PROCESS_RLOCKS: dict[str, threading.RLock] = {}
@@ -67,6 +67,7 @@ def atomic_write_json(
     indent: int | None = 2,
     retries: int = 5,
     retry_delay_s: float = 0.015,
+    before_replace: Callable[[], None] | None = None,
 ) -> None:
     """Atomically write JSON to disk with Windows WinError 5/32 sharing-violation backoff retries."""
     target = Path(path)
@@ -91,6 +92,8 @@ def atomic_write_json(
 
         last_err: OSError | None = None
         for attempt in range(max(1, retries)):
+            if before_replace is not None:
+                before_replace()
             try:
                 os.replace(tmp_path, target)
                 tmp_path = None

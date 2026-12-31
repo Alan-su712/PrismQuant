@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$OutputEngineDir = (Join-Path $PSScriptRoot "publish-selfcontained\engine"),
     [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path,
     [string]$PythonVersion = "3.12.8"
@@ -107,6 +107,18 @@ except OSError:
         & $pyExe -m pip install --prefer-binary --no-build-isolation --no-warn-script-location --no-cache-dir "${srcStage}[polymarket]"
         if ($LASTEXITCODE -ne 0) { throw "pip install PrismQuant[polymarket] failed with exit code $LASTEXITCODE" }
 
+        # 本地构建来源会暴露临时绝对路径。同步清理安装清单，保留包名、版本和依赖。
+        $metadata = @(Get-ChildItem -LiteralPath $sitePkg -Directory -Filter 'prismquant_os-*.dist-info')
+        if ($metadata.Count -ne 1) { throw '内置引擎的安装清单不唯一' }
+        $origin = Join-Path $metadata[0].FullName 'direct_url.json'
+        $record = Join-Path $metadata[0].FullName 'RECORD'
+        if (Test-Path -LiteralPath $origin) { Remove-Item -LiteralPath $origin }
+        $lines = [IO.File]::ReadAllLines($record) | Where-Object {
+            $_ -notlike '*/direct_url.json,*' -and $_ -notlike '*/__pycache__/*.pyc,*' -and
+                $_ -notlike '../../Scripts/*'
+        }
+        [IO.File]::WriteAllLines($record, [string[]]$lines, [Text.UTF8Encoding]::new($false))
+
         # Slim down: remove pip/wheel scripts and bytecode bloat (keep setuptools for runtime compat)
         Write-Host "[embedded-engine] Slimming embedded runtime"
         $cleanupDirs = @(
@@ -127,7 +139,7 @@ except OSError:
         $probeRt = Join-Path $pyTmpDir "rt_probe"
         New-Item -ItemType Directory -Path $probeRt -Force | Out-Null
         $env:PRISMQUANT_RUNTIME_DIR = $probeRt
-        & $pyExe -c "import os, duckdb, numpy, scipy, sklearn, cryptography, eth_account, quant_system.dashboard.server, quant_system.research_os.service, quant_system.prediction.deribit_options_pricer, quant_system.ops.init_supervisor as sup; exp = os.path.normcase(os.path.abspath(os.path.join(os.environ['PRISMQUANT_RUNTIME_DIR'], 'quant_system'))); got = os.path.normcase(os.path.abspath(str(sup.runtime_dir()))); assert got == exp, f'{got} != {exp}'; print('POST_SLIM_EMBEDDED_OK', sup.runtime_dir())"
+        & $pyExe -B -c "import os, duckdb, numpy, scipy, sklearn, cryptography, eth_account, quant_system.dashboard.server, quant_system.research_os.service, quant_system.prediction.deribit_options_pricer, quant_system.ops.init_supervisor as sup; exp = os.path.normcase(os.path.abspath(os.path.join(os.environ['PRISMQUANT_RUNTIME_DIR'], 'quant_system'))); got = os.path.normcase(os.path.abspath(str(sup.runtime_dir()))); assert got == exp, f'{got} != {exp}'; print('POST_SLIM_EMBEDDED_OK', sup.runtime_dir())"
         $chkCode = $LASTEXITCODE
         if ($chkCode -ne 0) { throw "Post-slim embedded engine deep self-check failed with exit code $chkCode" }
     }

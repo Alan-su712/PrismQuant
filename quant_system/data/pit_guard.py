@@ -45,15 +45,38 @@ def _normalize_date(value: Any) -> date:
 
 def require_on_or_before(observed, max_date: date | None = None, label: str = "input") -> None:
     if observed is None:
-        return
+        raise OutOfRange(f"{label} 没有可验证的日期")
     obs_date = _normalize_date(observed)
-    limit = SAMPLE_END if max_date is None else _normalize_date(max_date)
+    limit = _limit(max_date)
     if obs_date > limit:
         raise OutOfRange(f"{label} contains {obs_date.isoformat()} after {limit.isoformat()}")
 
 
 def _limit(max_date: date | None) -> date:
-    return SAMPLE_END if max_date is None else _normalize_date(max_date)
+    return SAMPLE_END if max_date is None else min(SAMPLE_END, _normalize_date(max_date))
+
+
+def _read_date(value: Any, label: str) -> date:
+    """日期缺失或无法解析时，不能证明记录属于开发期。"""
+    text = str(value or "").strip()
+    try:
+        return datetime.fromisoformat(text).date()
+    except ValueError:
+        raise OutOfRange(f"{label} 缺少有效日期") from None
+
+
+def _check_parquet(paths: list[str], column: str, limit: date) -> None:
+    import duckdb
+
+    name = column.replace('"', '""')
+    with duckdb.connect() as connection:
+        latest, missing = connection.execute(
+            f'SELECT max(d), count(*) - count(d) FROM (SELECT TRY_CAST("{name}" AS DATE) AS d FROM read_parquet(?))',
+            [paths],
+        ).fetchone()
+    if missing:
+        raise OutOfRange(f"{column} 存在缺失或无效日期")
+    require_on_or_before(latest, limit, column)
 
 
 def _file_identity(path: Path) -> tuple[int, int, int, str] | None:
@@ -74,8 +97,6 @@ def _file_identity(path: Path) -> tuple[int, int, int, str] | None:
 
 def ensure_parquet_max(path: Path, column: str = "date", max_date: date | None = None) -> None:
     """Raise when a parquet date column extends past the ceiling."""
-    import duckdb
-
     limit = _limit(max_date)
     resolved = Path(path).resolve()
     reject_holdout(resolved)
@@ -83,23 +104,13 @@ def ensure_parquet_max(path: Path, column: str = "date", max_date: date | None =
     key = ("parquet", str(resolved), limit.isoformat(), column, ident) if ident is not None else None
     if key is not None and key in _CHECKED:
         return
-    connection = duckdb.connect()
-    try:
-        observed = connection.execute(
-            f'SELECT max(CAST("{column}" AS DATE)) FROM read_parquet(?)',
-            [str(path)],
-        ).fetchone()[0]
-    finally:
-        connection.close()
-    require_on_or_before(observed, limit, f"{Path(path).name}.{column}")
+    _check_parquet([str(resolved)], column, limit)
     if key is not None:
         _CHECKED.add(key)
 
 
 def ensure_glob_max(glob: str, column: str = "date", max_date: date | None = None) -> None:
     """Raise when any file matched by a parquet glob extends past the ceiling."""
-    import duckdb
-
     limit = _limit(max_date)
     if "holdout" in glob.replace("\\", "/").lower():
         raise OutOfRange(f"loader cannot open holdout: {glob}")
@@ -118,15 +129,9 @@ def ensure_glob_max(glob: str, column: str = "date", max_date: date | None = Non
     key = ("glob", glob, limit.isoformat(), column, tuple(file_sigs)) if cacheable else None
     if key is not None and key in _CHECKED:
         return
-    connection = duckdb.connect()
-    try:
-        observed = connection.execute(
-            f'SELECT max(CAST("{column}" AS DATE)) FROM read_parquet(?)',
-            [glob],
-        ).fetchone()[0]
-    finally:
-        connection.close()
-    require_on_or_before(observed, limit, f"{glob}.{column}")
+    if not matched_paths:
+        raise OutOfRange("没有可验证的历史数据文件")
+    _check_parquet([str(path) for path in matched_paths], column, limit)
     if key is not None:
         _CHECKED.add(key)
 
@@ -136,22 +141,20 @@ def ensure_csv_dates(path: Path, columns: tuple[str, ...], max_date: date | None
     limit = _limit(max_date)
     resolved = Path(path).resolve()
     reject_holdout(resolved)
-    label = ",".join(columns)
     ident = _file_identity(resolved)
-    key = ("csv", str(resolved), limit.isoformat(), label, ident) if ident is not None else None
+    key = ("csv", str(resolved), limit.isoformat(), tuple(columns), ident) if ident is not None else None
     if key is not None and key in _CHECKED:
         return
     latest = None
-    with Path(path).open(encoding="utf-8", newline="") as handle:
-        for row in csv.DictReader(handle):
+    with resolved.open(encoding="utf-8-sig", newline="") as handle:
+        rows = csv.DictReader(handle)
+        if not columns or any((rows.fieldnames or []).count(col) != 1 for col in columns):
+            raise OutOfRange("日期列缺失或重复")
+        for row in rows:
+            if None in row or None in row.values():
+                raise OutOfRange("数据列数与表头不符")
             for column in columns:
-                text = str(row.get(column) or "")[:10]
-                if len(text) != 10 or text[4] != "-" or text[7] != "-":
-                    continue
-                try:
-                    day = date.fromisoformat(text)
-                except ValueError:
-                    continue
+                day = _read_date(row.get(column), column)
                 if latest is None or day > latest:
                     latest = day
     require_on_or_before(latest, limit, Path(path).name)
@@ -162,7 +165,6 @@ def ensure_csv_dates(path: Path, columns: tuple[str, ...], max_date: date | None
 def assert_payload_dates(payload: dict, max_date: date | None = None) -> None:
     """Raise when a companyfacts payload still has an end or filed date past the ceiling."""
     limit = _limit(max_date)
-    limit_text = limit.isoformat()
     for taxonomy in (payload.get("facts") or {}).values():
         if not isinstance(taxonomy, dict):
             continue
@@ -171,13 +173,9 @@ def assert_payload_dates(payload: dict, max_date: date | None = None) -> None:
                 continue
             for rows in (body.get("units") or {}).values():
                 if not isinstance(rows, list):
-                    continue
+                    raise OutOfRange("财报记录集合格式无效")
                 for raw in rows:
                     if not isinstance(raw, dict):
-                        continue
+                        raise OutOfRange("财报记录格式无效")
                     for field in ("end", "filed"):
-                        text = str(raw.get(field) or "")[:10]
-                        if len(text) == 10 and text > limit_text:
-                            raise OutOfRange(
-                                f"companyfacts {field} contains {text} after {limit_text}"
-                            )
+                        require_on_or_before(_read_date(raw.get(field), field), limit, field)

@@ -47,7 +47,7 @@ def test_bsm_digital_up_probability_monotonicity_and_bounds() -> None:
 
 
 def test_fetch_crypto_5m15m_updown_bsm_scan_and_auto_settle(tmp_path: Path) -> None:
-    """全链路测试：确定性 Slug 抓取 5m BTC 盘 -> BSM 定价捕捉盘口滞后 Edge -> 下注 -> 到期按币安收盘自动结算。"""
+    """五分钟市场从扫描、定价、下注到官方结算的完整路径。"""
     # 设定在 5 分钟窗口开盘后 180 秒（剩余 120 秒到期）
     win_ts = 1_796_058_300
     now_dt = datetime.fromtimestamp(win_ts + 180, tz=timezone.utc)
@@ -126,7 +126,7 @@ def test_fetch_crypto_5m15m_updown_bsm_scan_and_auto_settle(tmp_path: Path) -> N
     assert row["net_edge_pct"] >= 14.0
     assert "5分钟涨跌" in row["question_zh"]
 
-    # 模拟按建议买入 UP，并在 5 分钟到期 30 秒后自动按币安收盘价结算盈利并计算 Brier Score
+    # 代理行情不能自动结算，收到官方裁决后才能更新盈亏和评分。
     ledger = PredictionPaperLedger(ledger_path=ledger_path, initial_capital=1000.0)
     bet = ledger.place_paper_bet(
         market_id=row["market_id"],
@@ -137,6 +137,7 @@ def test_fetch_crypto_5m15m_updown_bsm_scan_and_auto_settle(tmp_path: Path) -> N
         stake_usd=25.0,
         extra_meta={
             "is_crypto_short": True,
+            **{k: row[k] for k in ("event_id", "condition_id", "venue", "outcome_yes", "outcome_no")},
             "event_start_utc": row["event_start_utc"],
             "end_date": row["end_date"],
             "underlying_symbol": row["underlying_symbol"],
@@ -146,7 +147,17 @@ def test_fetch_crypto_5m15m_updown_bsm_scan_and_auto_settle(tmp_path: Path) -> N
     assert bet["ok"] is True
 
     after_expiry = datetime.fromtimestamp(win_ts + 330, tz=timezone.utc)
-    settled = auto_settle_expired_crypto_bets(ledger, now=after_expiry, transport=_kline_tx)
+    assert auto_settle_expired_crypto_bets(ledger, now=after_expiry, transport=_kline_tx) == []
+    assert ledger.state["positions"] and ledger.state["brier_resolved_count"] == 0
+
+    class _Official:
+        def fetch_market_resolution(self, market_id, timeout):
+            from quant_system.prediction.polymarket_client import _GammaReceipt
+            return _GammaReceipt(dict(market_id=market_id, closed=True, resolved=True, outcome_yes_won=True,
+                                      received_utc=after_expiry.isoformat(), payout_yes=1.0, event_id="ev-btc-5m",
+                                      condition_id="cond-001", outcome_yes="Up", outcome_no="Down"))
+
+    settled = auto_settle_expired_crypto_bets(ledger, now=after_expiry, transport=_kline_tx, client=_Official())
     assert len(settled) == 1
     assert settled[0]["outcome_up_won"] is True
     assert settled[0]["pnl_usd"] > 0.0

@@ -748,6 +748,17 @@ _SAFE_OPS: dict[str, Callable[..., np.ndarray]] = {
 }
 
 
+# 与各算子实际支持的范围一致。禁止把非法周期静默改写成另一条公式。
+_MIN_PERIOD = {
+    "delay": 0, "ref": 0, "ts_delta": 0, "delta": 0, "ts_ret": 0, "ret": 0,
+    "ts_mean": 1, "mean": 1, "ts_sum": 1, "ts_max": 1, "ts_min": 1, "ts_ema": 1, "ema": 1,
+    "ts_std": 2, "std": 2, "ts_zscore": 2, "zscore": 2, "ts_rank": 2, "rsi": 2, "kaufman_er": 2,
+    "ts_recency": 2, "recency": 2, "ts_concentration": 2, "hhi": 2,
+    "ts_corr": 3, "ts_slope": 3, "ts_skew": 4,
+}
+_CAPPED_PERIOD = {"ts_recency", "recency", "ts_concentration", "hhi"}
+
+
 def _eval_factor_ast(
     formula: str,
     fields: Mapping[str, np.ndarray],
@@ -839,6 +850,11 @@ def _eval_factor_ast(
             if fn_name not in _SAFE_OPS:
                 raise ValueError(f"不支持的算子 '{node.func.id}'，可用算子: {', '.join(sorted(_SAFE_OPS.keys()))}")
             args_eval = [_eval(arg) for arg in node.args]
+            if fn_name in _MIN_PERIOD and len(args_eval) == (3 if fn_name == "ts_corr" else 2):
+                period = args_eval[-1]
+                if (not isinstance(period, float) or not period.is_integer()
+                        or period < _MIN_PERIOD[fn_name] or (fn_name in _CAPPED_PERIOD and period > 120)):
+                    raise ValueError(f"算子 '{fn_name}' 的周期必须是支持范围内的整数")
             # 第一个参数若为标量先广播成目标张量
             if args_eval and not isinstance(args_eval[0], np.ndarray):
                 args_eval[0] = _to_arr(args_eval[0], target_shape)
@@ -1108,28 +1124,36 @@ def _compute_factor_risk_layer(
 def _compute_factor_lifecycle(
     f_val: np.ndarray,
     r_val: np.ndarray,
+    valid_idx: np.ndarray,
+    ts: np.ndarray,
+    horizon: int,
     rank_ic_full: float,
     autocorr: float,
-    dom_sign: float,
     neff_t_stat: float,
     hit_mono_corr: float,
     compass_score: float,
     rolling_series: Sequence[dict[str, Any]],
 ) -> dict[str, Any]:
     """Evaluate factor lifecycle stage, half-life, and early-vs-recent decay."""
-    n_pts = int(f_val.size)
-    mid = n_pts // 2
-    early_ic = _spearman(f_val[:mid], r_val[:mid]) if mid >= 12 else float(rank_ic_full)
-    recent_ic = _spearman(f_val[mid:], r_val[mid:]) if (n_pts - mid) >= 12 else float(rank_ic_full)
-    tail_n = max(12, n_pts // 4)
-    tail_recent_ic = _spearman(f_val[-tail_n:], r_val[-tail_n:]) if n_pts >= 24 else recent_ic
+    # 用原时间轴切分，后段缺值不得移动切点。跨越切点才结算的标签不属于任何一段。
+    mid = len(ts) // 2
+    early = valid_idx + horizon < mid
+    recent = valid_idx >= mid
+    early_n, recent_n = int(early.sum()), int(recent.sum())
+    early_ic = _spearman(f_val[early], r_val[early]) if early_n >= 12 else 0.0
+    recent_ic = _spearman(f_val[recent], r_val[recent]) if recent_n >= 12 else 0.0
+    tail_n = max(12, recent_n // 2)
+    tail_recent_ic = _spearman(f_val[-tail_n:], r_val[-tail_n:]) if recent_n >= 24 else recent_ic
 
-    if abs(early_ic) >= 0.01:
-        raw_ratio = (dom_sign * recent_ic) / max(abs(early_ic), 0.01)
-        decay_ratio = round(max(-2.0, min(2.5, raw_ratio)), 2)
-    else:
-        # 早期无显著基线信号时不给 1.0 满分保持率，归入中性 0.50 避免噪声白拿稳定性高分
-        decay_ratio = 0.50
+    # 早段定向，后段只验收。旧界面无基线时仍显示中性值，不能据此加分或晋级。
+    sign = math.copysign(1.0, early_ic) if abs(early_ic) >= 0.01 else 0.0
+    verified = bool(sign and recent_n >= 12 and np.all(ts[1:] > ts[:-1]))
+    ratio = recent_ic / early_ic if verified else 0.0
+    decay_ratio = round(max(-2.0, min(2.5, ratio)), 2) if verified else 0.50
+    _, recent_t = _spearman_newey_west_hac(f_val[recent], r_val[recent], horizon)
+    # 全期统计仅可额外否决，不能弥补后段证据或反转方向。
+    aligned_ic = min(sign * recent_ic, sign * rank_ic_full)
+    t_pass = verified and min(sign * recent_t, sign * neff_t_stat) >= 1.6
 
     abs_ac = abs(float(autocorr))
     if 0.05 < abs_ac < 0.995:
@@ -1139,19 +1163,17 @@ def _compute_factor_lifecycle(
     else:
         half_life_bars = 120.0
 
-    if rolling_series:
-        pos_cnt = sum(1 for row in rolling_series if (dom_sign * float(row.get("rank_ic") or 0.0)) > 0.0)
-        pos_rolling_pct = round(pos_cnt / len(rolling_series) * 100.0, 1)
-    else:
-        pos_rolling_pct = 50.0 if rank_ic_full == 0.0 else (100.0 if (dom_sign * rank_ic_full) > 0 else 0.0)
+    windows = [row for row in rolling_series if row["window_start_idx"] >= mid] if verified else []
+    pos_cnt = sum(1 for row in windows if sign * row["rank_ic"] > 0.0)
+    pos_rolling_pct = round(pos_cnt / len(windows) * 100.0, 1) if windows else 0.0
 
-    if compass_score < 34.0 or (abs(early_ic) >= 0.03 and (dom_sign * recent_ic) < -0.01):
+    if compass_score < 34.0 or (abs(early_ic) >= 0.03 and sign * recent_ic < -0.01):
         stage = "retired"
-    elif compass_score >= 34.0 and decay_ratio < 0.45 and abs(early_ic) >= 0.025:
+    elif verified and ratio < 0.45 and abs(early_ic) >= 0.025:
         stage = "decaying"
-    elif compass_score >= 65.0 and abs(rank_ic_full) >= 0.04 and abs(neff_t_stat) >= 1.6 and decay_ratio >= 0.60:
+    elif compass_score >= 65.0 and aligned_ic >= 0.04 and t_pass and ratio >= 0.60:
         stage = "promoted"
-    elif compass_score >= 50.0 and 0.45 <= decay_ratio < 0.70:
+    elif compass_score >= 50.0 and 0.45 <= ratio < 0.70:
         stage = "crowded"
     else:
         stage = "incubating"
@@ -1169,6 +1191,11 @@ def _compute_factor_lifecycle(
         "stage": stage,
         "stage_label_cn": lbl_cn,
         "stage_label_en": lbl_en,
+        "reference_direction": "positive" if sign > 0 else "negative" if sign < 0 else "unavailable",
+        "early_count": early_n,
+        "recent_count": recent_n,
+        "recent_neff_t_stat": round(recent_t, 2),
+        "is_oos_retention_pct": round(max(0.0, min(150.0, ratio * 100.0)), 1),
         "early_rank_ic": round(float(early_ic), 4),
         "recent_rank_ic": round(float(recent_ic), 4),
         "tail_recent_rank_ic": round(float(tail_recent_ic), 4),
@@ -1176,9 +1203,9 @@ def _compute_factor_lifecycle(
         "half_life_bars": half_life_bars,
         "positive_rolling_pct": pos_rolling_pct,
         "gates": {
-            "abs_ic_pass": bool(abs(rank_ic_full) >= 0.03),
-            "neff_t_pass": bool(abs(neff_t_stat) >= 1.6),
-            "decay_pass": bool(decay_ratio >= 0.60),
+            "abs_ic_pass": bool(verified and aligned_ic >= 0.03),
+            "neff_t_pass": t_pass,
+            "decay_pass": ratio >= 0.60,
             "mono_pass": bool(abs(hit_mono_corr) >= 0.60),
         },
     }
@@ -1406,11 +1433,15 @@ def _compute_factor_recommendation(
         dsr_raw *= 0.85
     dsr_proxy_pct = round(max(0.0, min(99.9, dsr_raw)), 1)
 
-    decay_ratio = float(lifecycle.get("decay_ratio") or 0.0)
-    is_oos_retention_pct = round(max(0.0, min(150.0, decay_ratio * 100.0)), 1)
-    ortho_score = float(correlation_profile.get("orthogonality_score") or 100.0)
+    is_oos_retention_pct = float(lifecycle.get("is_oos_retention_pct") or 0.0)
+    has_peers = bool(correlation_profile.get("peers"))
+    ortho_score = float(correlation_profile.get("orthogonality_score") or 0.0) if has_peers else 0.0
     is_redundant = bool(correlation_profile.get("is_redundant"))
     stage = str(lifecycle.get("stage") or "incubating")
+    eligible = (
+        stage == "promoted" and has_peers and not is_redundant
+        and (lifecycle.get("gates") or {}).get("decay_pass") is True
+    )
 
     quality_score = round(
         max(
@@ -1426,7 +1457,7 @@ def _compute_factor_recommendation(
         1,
     )
 
-    if quality_score >= 80.0 and not is_redundant and stage == "promoted":
+    if quality_score >= 80.0 and eligible:
         tier = "S"
     elif quality_score >= 68.0:
         tier = "A"
@@ -1437,9 +1468,9 @@ def _compute_factor_recommendation(
     else:
         tier = "D"
 
-    if tier in ("S", "A") and not is_redundant:
+    if tier in ("S", "A") and eligible:
         action_code = "deploy_candidate"
-        action_cn = "推荐晋升实盘候选"
+        action_cn = "推荐纳入模拟验证池"
         action_en = "Deploy Candidate"
         sum_cn = f"综合质量 {quality_score}/100（{tier} 级），多重试验校正 DSR 置信度 {dsr_proxy_pct}%（单次 t 显著性 {single_test_conf_pct}%）且正交度达 {ortho_score}%，建议纳入模拟验证池。"
         sum_en = f"Quality {quality_score}/100 (Tier {tier}) with {dsr_proxy_pct}% multi-trial adjusted DSR ({single_test_conf_pct}% single-test) & {ortho_score}% orthogonality — ready for paper promotion."
@@ -1452,7 +1483,7 @@ def _compute_factor_recommendation(
         sim_name_en = sim.get("name_en") or "preset factor"
         sum_cn = f"有效预测信号存在，但与「{sim_name_cn}」高度共线 (|r|={correlation_profile.get('max_abs_corr')})，需回归正交后入池。"
         sum_en = f"Valid predictive power, but collinear with {sim_name_en} (|r|={correlation_profile.get('max_abs_corr')}); orthogonalize before combining."
-    elif tier in ("B", "C") or stage in ("incubating", "crowded"):
+    elif tier in ("B", "C") or stage in ("incubating", "crowded", "promoted"):
         action_code = "shadow_watch"
         action_cn = "纳入影子观察期"
         action_en = "Shadow Watch"
@@ -1545,9 +1576,11 @@ def evaluate_factor_expression(
         roll_ics.append(ic_w)
         roll_rics.append(ric_w)
         cum_ric += ric_w
+        # 最后一笔标签在预测期结束后才可见，滚动统计按其结算柱标时。
         rolling_series.append({
-            "idx": bar_i,
-            "t": int(ts[bar_i]),
+            "idx": bar_i + horizon,
+            "t": int(ts[bar_i + horizon]),
+            "window_start_idx": int(valid_idx[idx_pos - win + 1]),
             "ic": round(ic_w, 4),
             "rank_ic": round(ric_w, 4),
             "cum_rank_ic": round(cum_ric, 4),
@@ -1589,7 +1622,9 @@ def evaluate_factor_expression(
     q_hits = [float(qb["win_rate_pct"]) for qb in quantile_bars]
     mono_corr = _spearman(np.arange(q_cnt, dtype=np.float64), np.array(q_means, dtype=np.float64))
     hit_mono_corr = _spearman(np.arange(q_cnt, dtype=np.float64), np.array(q_hits, dtype=np.float64))
-    spread_bps = (q_means[-1] - q_means[0]) * dom_sign if len(q_means) >= 2 else 0.0
+    # 旧样本内评分使用回顾方向调整后的价差。展示高低组差时保留原始符号。
+    raw_spread_bps = q_means[-1] - q_means[0] if len(q_means) >= 2 else 0.0
+    spread_bps = raw_spread_bps * dom_sign
     hit_spread_pct = (q_hits[-1] - q_hits[0]) * dom_sign if len(q_hits) >= 2 else 0.0
 
     # 全样本秩乘积 Newey-West HAC 有效样本量 Neff 与无偏 t-stat（消除重叠期与自相关双重压扁）
@@ -1676,6 +1711,7 @@ def evaluate_factor_expression(
             "factor_raw": round(float(raw_factor[i]), 5) if math.isfinite(raw_factor[i]) else None,
             "factor_z": round(float(f_z[i]), 3) if math.isfinite(f_z[i]) else None,
             "fwd_ret_bps": round(float(fwd_ret[i] * 1e4), 2) if math.isfinite(fwd_ret[i]) else None,
+            "fwd_ret_available_t": int(ts[i + horizon]) if i + horizon < n else None,
             "regime": regimes[i],
         })
 
@@ -1690,9 +1726,11 @@ def evaluate_factor_expression(
     lifecycle = _compute_factor_lifecycle(
         f_val=f_val,
         r_val=r_val,
+        valid_idx=valid_idx,
+        ts=ts,
+        horizon=horizon,
         rank_ic_full=rank_ic_full,
         autocorr=autocorr,
-        dom_sign=dom_sign,
         neff_t_stat=neff_t_stat,
         hit_mono_corr=hit_mono_corr,
         compass_score=compass_score,
@@ -1707,7 +1745,7 @@ def evaluate_factor_expression(
     else:
         correlation_profile = {
             "max_abs_corr": 0.0,
-            "orthogonality_score": 100.0,
+            "orthogonality_score": 0.0,
             "is_redundant": False,
             "most_similar": None,
             "peers": [],
@@ -1730,6 +1768,7 @@ def evaluate_factor_expression(
         "sample_count": int(valid_idx.size),
         "coverage_pct": round(coverage_pct, 1),
         "direction": "positive" if dom_sign > 0 else "negative",
+        "direction_scope": "full_sample_diagnostic",
         "disclaimer": "Research outputs are not trading signals",
         "metrics": {
             "ic": round(ic_full, 4),
@@ -1743,6 +1782,8 @@ def evaluate_factor_expression(
             "monotonicity": round(mono_corr, 3),
             "hit_rate_monotonicity": round(hit_mono_corr, 3),
             "q5_q1_hit_spread_pct": round(hit_spread_pct, 1),
+            "direction_scope": "full_sample_diagnostic",
+            "raw_top_bottom_spread_bps": round(raw_spread_bps, 2),
             "top_bottom_spread_bps": round(spread_bps, 2),
             "psi_median": distribution_audit["psi"]["psi_median"],
             "half_life_bars": distribution_audit["persistence"]["half_life_bars"],
@@ -1861,6 +1902,7 @@ def save_factor_run(
     path: Path = SAVED_RUNS_PATH,
     lock_path: Path = SAVED_RUNS_LOCK,
     max_items: int = 80,
+    commit_guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     formula = str(record.get("formula") or "").strip()[:2000]
     if not formula:
@@ -1928,7 +1970,7 @@ def save_factor_run(
         runs = list_saved_factor_runs(path)
         runs.insert(0, entry)
         runs = runs[:max_items]
-        atomic_write_json(path, {"updated_utc": now_iso, "runs": runs})
+        atomic_write_json(path, {"updated_utc": now_iso, "runs": runs}, before_replace=commit_guard)
     return entry
 
 
@@ -1968,44 +2010,34 @@ def evaluate_factor_library_with_tree(
     """在严格 TimeSeriesSplit + Embargo 防泄漏契约下，用树模型评估整组候选因子的非线性边际贡献与组合增益。"""
     from sklearn.ensemble import HistGradientBoostingRegressor
 
+    from quant_system.research_os.cross_sectional import _can_trade_bar
+
     n = len(candles)
     horizon = max(1, min(48, int(forward_horizon)))
     embargo = max(horizon, int(embargo_bars)) if embargo_bars is not None else max(horizon, 6)
     if n < 100 + horizon + embargo:
         return {"ok": False, "error": f"因子库树模型评估至少需要 {100 + horizon + embargo} 根 K 线，当前仅 {n} 根"}
 
+    # 微结构特征允许前值估算，训练或验证的收益标签不能用估算价格替代。
+    last = -1
+    for bar in candles:
+        if not isinstance(bar, Mapping) or "c" not in bar or not _can_trade_bar(bar):
+            return {"ok": False, "error": "树模型行情缺少可交易的收盘价"}
+        try:
+            stamp = float(bar.get("t"))
+        except (TypeError, ValueError, OverflowError):
+            stamp = math.nan
+        if (isinstance(bar.get("t"), (bool, np.bool_)) or not stamp.is_integer()
+                or stamp <= last or stamp >= 2**63):
+            return {"ok": False, "error": "树模型行情时间无效、重复或逆序"}
+        last = stamp
     extracted = extract_microstructure_features(candles)
     fields = extracted["fields"]
-    closes = fields["close"]
-    y_full = np.full(n, np.nan, dtype=np.float64)
-    y_full[:-horizon] = np.log(closes[horizon:] / closes[:-horizon])
-
-    raw_list = list(formulas) if formulas else [{"name": p["name_cn"], "formula": p["formula"]} for p in PRESET_FACTORS]
-    compiled: list[tuple[str, str, np.ndarray]] = []
-    for idx, item in enumerate(raw_list[:14]):
-        if isinstance(item, dict):
-            name = str(item.get("name") or item.get("name_cn") or f"F{idx + 1}")
-            expr = str(item.get("formula") or "").strip()
-        else:
-            expr = str(item).strip()
-            name = expr[:34]
-        if not expr:
-            continue
-        try:
-            vals = compile_and_eval_factor(expr, fields)
-            if int(np.sum(np.isfinite(vals))) >= 40:
-                compiled.append((name, expr, vals))
-        except ValueError:
-            continue
-
-    if len(compiled) < 2:
-        return {"ok": False, "error": "至少需要 2 条有效因子公式才能运行因子库树模型评估"}
-
     warmup = 26
     valid_end = n - horizon
-    X = np.column_stack([np.nan_to_num(c[2][warmup:valid_end], nan=0.0, posinf=0.0, neginf=0.0) for c in compiled])
-    y = y_full[warmup:valid_end]
-    m, k = X.shape
+    log_close = np.log(np.asarray([float(bar["c"]) for bar in candles]))
+    y = log_close[warmup + horizon:] - log_close[warmup:valid_end]
+    m = len(y)
 
     splits = max(3, min(5, int(n_splits)))
     val_size = max(20, int((m - embargo * splits) // (splits + 2)))
@@ -2019,6 +2051,31 @@ def evaluate_factor_library_with_tree(
     if not folds:
         return {"ok": False, "error": "样本不足以切分带 Embargo 的多折因子库验证"}
 
+    # 扩张训练窗共用首折已成熟的候选集，后续折不能补选列或删掉早期表现。
+    first_train_end = warmup + folds[0][0]
+    raw_list = list(formulas) if formulas else [{"name": p["name_cn"], "formula": p["formula"]} for p in PRESET_FACTORS]
+    compiled: list[tuple[str, str, np.ndarray]] = []
+    for idx, item in enumerate(raw_list[:14]):
+        if isinstance(item, dict):
+            name = str(item.get("name") or item.get("name_cn") or f"F{idx + 1}")
+            expr = str(item.get("formula") or "").strip()
+        else:
+            expr = str(item).strip()
+            name = expr[:34]
+        if not expr:
+            continue
+        try:
+            vals = compile_and_eval_factor(expr, fields)
+            if np.count_nonzero(np.isfinite(vals[warmup:first_train_end])) >= 40:
+                compiled.append((name, expr, vals))
+        except ValueError:
+            continue
+
+    if len(compiled) < 2:
+        return {"ok": False, "error": "首折训练段至少需要 2 条各有 40 个有效观测的因子公式"}
+
+    X = np.column_stack([c[2][warmup:valid_end] for c in compiled])
+    k = len(compiled)
     rng = np.random.default_rng(20260405)
     perm_mat = np.zeros((len(folds), k), dtype=np.float64)
     single_oos_mat = np.zeros((len(folds), k), dtype=np.float64)
@@ -2027,10 +2084,11 @@ def evaluate_factor_library_with_tree(
     for fi, (te, vs, ve) in enumerate(folds):
         Xtr_raw, ytr = X[:te], y[:te]
         Xva_raw, yva = X[vs:ve], y[vs:ve]
-        med = np.median(Xtr_raw, axis=0)
-        sd = np.maximum(np.std(Xtr_raw, axis=0), 1e-8)
-        Xtr = np.clip((Xtr_raw - med) / sd, -5.0, 5.0)
-        Xva = np.clip((Xva_raw - med) / sd, -5.0, 5.0)
+        med = np.nanmedian(Xtr_raw, axis=0)
+        sd = np.maximum(np.nanstd(Xtr_raw, axis=0), 1e-8)
+        # 缺失特征只用本折训练中位数填补，保留真实零值及完整验证期。
+        Xtr = np.clip((np.where(np.isfinite(Xtr_raw), Xtr_raw, med) - med) / sd, -5.0, 5.0)
+        Xva = np.clip((np.where(np.isfinite(Xva_raw), Xva_raw, med) - med) / sd, -5.0, 5.0)
 
         model = HistGradientBoostingRegressor(
             max_iter=45,

@@ -8,7 +8,10 @@
   const _TT = {
     initialized: false,
     active: false,
-    venue: '',
+    venue: 'binance',
+    product: 'spot',
+    routeSeq: 0,
+    pollSeq: 0,
     market: 'crypto', // crypto | tradfi
     symbol: 'BTCUSDT',
     interval: '1m', // 1m | 5m | 30m | 1h | 4h
@@ -53,8 +56,6 @@
     reqSeq: 0,
     submitting: false,
     pendingLivePayload: null,
-    fastLiveOrder: false,
-    fastLivePendingConfirm: false,
     chartRafId: 0,
     resizeObserver: null,
     lastChartHostW: 0,
@@ -305,7 +306,82 @@
     el.textContent = msg;
   }
 
+  function _selection() {
+    return { venue: _TT.venue, product_type: _TT.product };
+  }
+
+  function _accountRoute() {
+    if (typeof _activeVenueId !== 'undefined' && _activeVenueId && String(_activeVenueId).toLowerCase() !== _TT.venue) return false;
+    return _TT.market === 'tradfi'
+      ? _TT.venue === 'schwab' && _TT.product === 'equity'
+      : _TT.venue === 'binance' && _TT.product === 'spot';
+  }
+
+  function _sameSource(row) {
+    return row && row.venue === _TT.venue && row.product_type === _TT.product &&
+      row.market === _TT.market && row.symbol === _TT.symbol;
+  }
+
+  function _validBook(data) {
+    const feed = data?.feed_source;
+    return data?.ok && data.venue === _TT.venue && data.product_type === _TT.product &&
+      _sameSource(data.book) && data.book.healthy === true && feed === data.book.feed_source &&
+      (_TT.market === 'crypto' ? feed === _TT.venue + '_' + _TT.product + '_l2' :
+        ({ schwab: ['schwab_l1_live', 'schwab_l1_reference'], ibkr: ['ibkr_l1'], moomoo: ['moomoo_opend'] })[_TT.venue]?.includes(feed));
+  }
+
+  function _canTrade() {
+    const b = _TT.book;
+    if (!_TT.active || !_accountRoute() || !_sameSource(b) || b.healthy !== true ||
+        b.realtime === false || b.feed_source === 'schwab_l1_reference') return false;
+    if (_TT.mode === 'paper') return !!_TT.account;
+    return _TT.mode === 'live' && _TT.liveSafety?.can_trade_live === true &&
+      b.quote_executable !== false && !['closed', 'maintenance', 'offline'].includes(b.market_session) &&
+      (!b.security_status || /^(normal|open|trading)$/i.test(b.security_status));
+  }
+
+  // 切换渠道时先清空旧报价、账户和确认框，不能等下一次网络应答再清理。
+  function _clearRoute() {
+    ++_TT.routeSeq;
+    ++_TT.reqSeq;
+    ++_TT.searchSeq;
+    window.clearTimeout(_TT.searchTimer);
+    _disconnectCryptoWs();
+    _closeSymbolSearch();
+    window.ttCloseLiveConfirm();
+    _TT.snapshot = _TT.book = _TT.account = _TT.liveSafety = null;
+    _TT.candles = [];
+    _TT.searchItems = [];
+    _TT.lastMidPrice = _TT.lastQuoteTimeMs = _TT.rightOffset = 0;
+    _TT.priceTouched = false;
+    _TT.priceFlashDir = '';
+    _TT_TV.advPendingKey = '';
+    _TT_TV.cache = null;
+    _TT_TV.idxMap.clear();
+    _clearAllCanvases();
+    if (typeof pqSetLoading === 'function') {
+      pqSetLoading('ttChartCol', false);
+      pqSetLoading('ttBookCol', false);
+    }
+    const price = document.getElementById('ttPriceInput');
+    if (price) price.value = '';
+    for (const id of ['ttPriceHud', 'ttSymResults', 'ttLiveConfirmDesc']) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = '';
+    }
+    _setFeedback(true, '');
+    _syncControlsDom();
+    _renderStatusHeader();
+    _renderOrderBookAndTrades();
+    _renderAccountSummary();
+    _renderBottomPanel();
+  }
+
   async function _ttPost(path, body) {
+    if (!_canTrade() || body.venue !== _TT.venue || body.product_type !== _TT.product ||
+        body.market !== _TT.market || (body.mode && body.mode !== _TT.mode)) {
+      return { ok: false, data: { error: _L('当前渠道仅供查看', 'Read-only feed') } };
+    }
     if (typeof postJsonApi === 'function') {
       const out = await postJsonApi(path, body, 15000);
       const httpOk = Boolean(out && out.res ? out.res.ok : (out && out.ok));
@@ -320,10 +396,11 @@
   }
 
   function _venueDisplayLabel() {
-    const v = String(_TT.venue || (typeof _activeVenueId !== 'undefined' ? _activeVenueId : '') || (_TT.market === 'tradfi' ? 'schwab' : 'binance')).toLowerCase();
+    const v = _TT.venue;
     const mapCn = {
       schwab: '嘉信 Schwab · 美股',
       ibkr: '盈透 IBKR · 美股',
+      moomoo: '富途 moomoo · 美股',
       alpaca: 'Alpaca · 美股',
       tradier: 'Tradier · 美股',
       binance: '币安 Binance · 加密',
@@ -337,6 +414,7 @@
     const mapEn = {
       schwab: 'Schwab · US Equity',
       ibkr: 'IBKR · US Equity',
+      moomoo: 'moomoo · US Equity',
       alpaca: 'Alpaca · US Equity',
       tradier: 'Tradier · US Equity',
       binance: 'Binance · Crypto',
@@ -369,8 +447,8 @@
       _TT.searchItems = symbols.map((s) => ({
         symbol: s,
         display: _TT.market === 'crypto' ? s.replace(/(USDT|USDC)$/i, '/$1') : `${s} · US`,
-        name: (typeof _symbolNames !== 'undefined' && _symbolNames[s]) ? _symbolNames[s] : (_TT.market === 'crypto' ? 'Spot Pair' : 'US Equity'),
-        exchange: _TT.market === 'crypto' ? 'BINANCE' : 'US',
+        name: (typeof _symbolNames !== 'undefined' && _symbolNames[s]) ? _symbolNames[s] : _TT.product,
+        exchange: _TT.venue.toUpperCase(),
       }));
     }
   }
@@ -392,7 +470,7 @@
           <span class="tt-sym-item-code">${_esc(it.display || sym)}</span>
           <span class="tt-sym-item-name">${_esc(it.name || '')}</span>
         </span>
-        <span class="tt-sym-item-exch">${_esc(it.exchange || (_TT.market === 'crypto' ? 'SPOT' : 'US'))}</span>
+        <span class="tt-sym-item-exch">${_esc(_TT.market === 'crypto' ? _TT.venue.toUpperCase() : (it.exchange || 'US'))}</span>
       </button>`;
     }).join('');
   }
@@ -404,7 +482,7 @@
       box.innerHTML = `<div class="tt-sym-empty">${_L('正在检索全市场标的…', 'Searching market symbols…')}</div>`;
     }
     try {
-      const qs = new URLSearchParams({ market: _TT.market, q: String(q || ''), limit: '20' });
+      const qs = new URLSearchParams({ ..._selection(), market: _TT.market, q: String(q || ''), limit: '20' });
       const r = await fetch(`/api/terminal/search?${qs.toString()}`, { cache: 'no-store' });
       const d = await r.json();
       if (seq !== _TT.searchSeq) return;
@@ -516,10 +594,7 @@
     _closeSymbolSearch();
     if (!clean || clean === _TT.symbol) return;
     _TT.symbol = clean;
-    _TT.priceTouched = false;
-    _TT.rightOffset = 0;
-    _TT.candles = [];
-    _TT.book = null;
+    _clearRoute();
     _syncSymbolSelect();
     _loadSnapshot();
   };
@@ -593,27 +668,19 @@
     }
 
     const subBtn = document.getElementById('ttSubmitOrderBtn');
+    const reset = document.querySelector('[onclick="ttResetPaperAccount()"]');
+    if (reset) reset.disabled = !_canTrade() || _TT.mode !== 'paper';
     if (subBtn) {
+      subBtn.disabled = !_canTrade() || _TT.submitting;
       subBtn.classList.toggle('is-buy', _TT.side === 'BUY');
       subBtn.classList.toggle('is-sell', _TT.side === 'SELL');
       subBtn.classList.toggle('is-live', _TT.mode === 'live');
-      subBtn.classList.toggle('is-fast', _TT.mode === 'live' && _TT.fastLiveOrder);
       const actionTxt = _TT.side === 'BUY'
         ? _L(`买入 ${_baseAsset()}`, `Buy ${_baseAsset()}`)
         : _L(`卖出 ${_baseAsset()}`, `Sell ${_baseAsset()}`);
-      if (_TT.mode === 'live' && _TT.fastLiveOrder) {
-        subBtn.textContent = `${_L('实盘极速', 'LIVE FAST')} · ${actionTxt}`;
-      } else {
-        subBtn.textContent = _TT.mode === 'live' ? `${_L('实盘', 'LIVE')} · ${actionTxt}` : actionTxt;
-      }
+      subBtn.textContent = !_accountRoute() ? _L('仅供查看', 'Read only') :
+        (_TT.mode === 'live' ? `${_L('实盘', 'LIVE')} · ${actionTxt}` : actionTxt);
     }
-
-    const fastRow = document.getElementById('ttFastLiveRow');
-    const fastChk = document.getElementById('ttFastLiveToggle');
-    const fastBar = document.getElementById('ttFastLiveConfirmBar');
-    if (fastRow) fastRow.style.display = _TT.mode === 'live' ? 'flex' : 'none';
-    if (fastChk) fastChk.checked = Boolean(_TT.fastLiveOrder);
-    if (fastBar) fastBar.style.display = (_TT.mode === 'live' && _TT.fastLivePendingConfirm) ? 'flex' : 'none';
 
     const liveWarn = document.getElementById('ttLiveSafetyNote');
     if (liveWarn) {
@@ -623,9 +690,7 @@
         if (sf.can_trade_live) {
           liveWarn.className = 'tt-live-note is-ok';
           const permTag = sf.vault_permanent ? _L(' · 金库永久解封', ' · Vault Permanent') : '';
-          const modeTip = _TT.fastLiveOrder
-            ? _L(' · 快速下单已开启（免二次确认，单笔上限与 4 重风控仍生效）', ' · 1-Click Fast Live ON (single cap & 4-gate locks remain active)')
-            : _L(' · 提交时需弹窗二次确认', ' · 2-Step Confirm on Submit');
+          const modeTip = _L(' · 逐笔确认，市价按对手价限价提交', ' · Confirm each order');
           liveWarn.textContent = _L(
             `实盘安全门禁已就绪${permTag} · 单笔上限 ${_fmtUsd(sf.max_order_usd || 250)}${modeTip}`,
             `Live Gate Ready${permTag} · Single Cap ${_fmtUsd(sf.max_order_usd || 250)}${modeTip}`
@@ -656,7 +721,8 @@
     const isWsLive = _TT.market === 'crypto' && _TT.wsConnected;
 
     if (pairEl) {
-      const venueTag = _TT.market === 'crypto' ? _L('现货', 'Spot') : _L('美股', 'US Equity');
+      const venueTag = _TT.product === 'perpetual' ? _L('永续', 'Perpetual') :
+        (_TT.product === 'spot' ? _L('现货', 'Spot') : _L('美股', 'US Equity'));
       pairEl.innerHTML = `<strong>${_esc(_TT.symbol)}</strong><span>/ ${venueTag}</span>`;
     }
     if (venueBadgeEl) {
@@ -669,7 +735,10 @@
       } else if (isClosed) {
         healthEl.className = 'tt-health-pill is-warn';
         healthEl.innerHTML = `<i class="tt-dot"></i>${session === 'maintenance' ? _L('清算维护 (20–21 ET)', 'Maintenance (20–21 ET)') : _L('美股休市', 'Market Closed')}`;
-      } else if (bk.healthy !== false) {
+      } else if (bk.realtime === false || bk.feed_source === 'schwab_l1_reference') {
+        healthEl.className = 'tt-health-pill is-warn';
+        healthEl.textContent = _L('仅供参考', 'Reference only');
+      } else if (bk.healthy === true) {
         const sessTxt = session === 'pre_market'
           ? _L('盘前实时 (23h)', 'Pre-Market (23h)')
           : (session === 'after_hours'
@@ -681,7 +750,7 @@
         healthEl.innerHTML = `<i class="tt-dot tt-dot-pulse"></i>${sessTxt}`;
       } else {
         healthEl.className = 'tt-health-pill is-warn';
-        healthEl.innerHTML = `<i class="tt-dot"></i>${_L('离线参考', 'Offline Ref')}`;
+        healthEl.innerHTML = `<i class="tt-dot"></i>${_L('暂无行情', 'No feed')}`;
       }
     }
     if (streamEl) {
@@ -693,7 +762,7 @@
         offline_reference: _L('离线参考', 'Offline Ref'),
       };
       const feedKey = isWsLive ? 'binance_ws_live' : bk.feed_source;
-      const srcTxt = srcMap[feedKey] || feedKey || _L('就绪', 'Ready');
+      const srcTxt = srcMap[feedKey] || feedKey || '—';
       const spreadTxt = bk.spread_bps != null ? `${Number(bk.spread_bps).toFixed(2)} bps` : '--';
       const qTime = bk.quote_time_ms ? _fmtClockHms(bk.quote_time_ms) : (bk.quote_time_str || '--:--:--');
       const switchHint = isClosed
@@ -726,11 +795,26 @@
     const bk = _TT.book;
     const obEl = document.getElementById('ttOrderBookBody');
     const trEl = document.getElementById('ttRecentTradesBody');
-    if (!bk || !obEl || !trEl) return;
+    if (!obEl || !trEl) return;
+    if (!bk || !bk.healthy || !['l1_nbbo', 'l1_book', 'l2_book'].includes(bk.depth_mode)) {
+      for (const el of [obEl, trEl]) {
+        el.textContent = '—';
+        const title = el.closest('.tt-book-card')?.querySelector('h3');
+        if (title) title.textContent = _L('暂无行情', 'No feed');
+      }
+      return;
+    }
 
     const pDec = bk.price_decimals != null ? bk.price_decimals : 2;
     const qDec = bk.qty_decimals != null ? bk.qty_decimals : 4;
-    const isL1 = bk.depth_mode === 'l1_nbbo';
+    const isL1 = bk.depth_mode !== 'l2_book';
+    const l1Tag = bk.depth_mode === 'l1_nbbo' ? 'L1 NBBO' : 'L1';
+    const unit = bk.size_unit === 'contracts' ? _L('张', 'contracts') :
+      (bk.size_unit === 'shares' ? _L('股', 'shares') : _baseAsset());
+    for (const el of [obEl, trEl]) {
+      const qty = el.closest('.tt-book-card')?.querySelector('.tt-ob-cols span:nth-child(2)');
+      if (qty) qty.textContent = _L('数量', 'Size') + ' (' + unit + ')';
+    }
 
     // 动态同步盘口与成交卡片的真实标题与表头（L2 深度 vs 诚实 L1 NBBO）
     const obCard = obEl.closest('.tt-book-card');
@@ -739,7 +823,7 @@
       const cols = obCard.querySelector('.tt-ob-cols');
       if (h3) {
         h3.textContent = isL1
-          ? _L('嘉信 L1 最优盘口 (NBBO)', 'Schwab L1 NBBO Quote')
+          ? _TT.venue.toUpperCase() + ' · ' + l1Tag
           : _L('实时买卖盘口 (L2)', 'Live Order Book (L2)');
       }
       if (cols) cols.style.display = isL1 ? 'none' : '';
@@ -748,7 +832,7 @@
     if (trCard) {
       const h3 = trCard.querySelector('h3');
       if (h3) {
-        h3.textContent = bk.tape_mode === 'bar_tape_1m'
+        h3.textContent = bk.tape_mode === 'unavailable' ? _L('暂无逐笔成交', 'Tape unavailable') : bk.tape_mode === 'bar_tape_1m'
           ? _L('近期分钟成交节拍 (1m)', 'Recent 1m Bar Tape')
           : _L('最新逐笔成交 (Tick)', 'Live Trade Tape (Tick)');
       }
@@ -763,14 +847,13 @@
       const bidPx = Number(bk.bid || 0);
       const askSz = Number(bk.ask_size || 0);
       const bidSz = Number(bk.bid_size || 0);
-      const totSz = Math.max(1, askSz + bidSz);
-      const bidPct = askSz + bidSz > 0 ? Math.round((bidSz / totSz) * 100) : 50;
+      const bidPct = askSz > 0 && bidSz > 0 ? Math.round((bidSz / (askSz + bidSz)) * 100) : null;
       const askPct = 100 - bidPct;
       const regClose = Number(bk.regular_close || 0);
       const regPct = Number(bk.regular_pct || 0);
       const ds = bk.day_stats || {};
       const hasExtDiff = regClose > 0 && Math.abs(Number(bk.last_price || 0) - regClose) >= 0.02;
-      const sessionBadge = bk.market_session === 'closed'
+      const sessionBadge = bk.market_session === 'unknown' || bk.realtime === false ? '' : bk.market_session === 'closed'
         ? `<span class="tt-l1-badge is-closed">${_L('休市 · 非交易时段', 'Market Closed')}</span>`
         : (bk.market_session === 'maintenance'
           ? `<span class="tt-l1-badge is-closed">${_L('清算维护 · 20:00–21:00 ET', 'Maintenance · 20:00–21:00 ET')}</span>`
@@ -785,7 +868,7 @@
       obEl.innerHTML = `
         <div class="tt-l1-wrap">
           <div class="tt-l1-head">
-            <span class="tt-l1-exch">${_esc(bk.exchange || 'US')} · L1 NBBO</span>
+            <span class="tt-l1-exch">${_esc(bk.exchange || 'US')} · ${l1Tag}</span>
             ${sessionBadge}
           </div>
 
@@ -802,7 +885,7 @@
             </div>
           </div>
 
-          <div class="tt-l1-imbalance" title="${_L('买一/卖一实时挂单量占比', 'L1 Bid/Ask Size Ratio')}">
+          ${bidPct === null ? '' : `<div class="tt-l1-imbalance" title="${_L('买一/卖一实时挂单量占比', 'L1 Bid/Ask Size Ratio')}">
             <div class="tt-l1-imb-labels">
               <span class="is-bid">${_L('买盘', 'Bid')} ${bidPct}%</span>
               <span class="tt-l1-sp">${_L('点差', 'Spread')} ${Number(bk.spread_bps || 0).toFixed(2)} bps</span>
@@ -812,7 +895,7 @@
               <i class="is-bid" style="width:${bidPct}%"></i>
               <i class="is-ask" style="width:${askPct}%"></i>
             </div>
-          </div>
+          </div>`}
 
           <div class="tt-ob-mid${flashCls}" onclick="ttPickBookPrice('${Number(bk.mid_price || 0).toFixed(pDec)}')" title="${_L('点击填入中间价', 'Click to fill mid price')}">
             <strong class="tt-ob-mid-px">${_fmtPx(bk.last_price || bk.mid_price, pDec)}</strong>
@@ -856,10 +939,10 @@
         const pct = Math.min(100, Math.max(6, ((Number(r.total) || 0) / maxTotal) * 100));
         const rawPx = Number(r.price).toFixed(pDec);
         return `<div class="tt-ob-row ${sideCls}" onclick="ttPickBookPrice('${rawPx}')" title="${_L(`点击回填限价 ${rawPx}`, `Click to fill limit price ${rawPx}`)}">
-          <span class="tt-ob-bar" style="width:${pct.toFixed(1)}%"></span>
+          ${r.total == null ? '' : `<span class="tt-ob-bar" style="width:${pct.toFixed(1)}%"></span>`}
           <span class="tt-ob-px">${_fmtPx(r.price, pDec)}</span>
           <span class="tt-ob-amt">${_fmtQty(r.amount, qDec)}</span>
-          <span class="tt-ob-tot">${_fmtPx(r.total, 2)}</span>
+          <span class="tt-ob-tot">${r.total == null ? '—' : _fmtPx(r.total, 2)}</span>
         </div>`;
       };
 
@@ -874,7 +957,7 @@
         bids.map((r) => rowHtml(r, 'is-bid')).join('');
     }
 
-    const trades = Array.isArray(bk.recent_trades) ? bk.recent_trades.slice(0, 14) : [];
+    const trades = bk.tape_mode !== 'unavailable' && Array.isArray(bk.recent_trades) ? bk.recent_trades.slice(0, 14) : [];
     const isBarTape = bk.tape_mode === 'bar_tape_1m';
     trEl.innerHTML = trades.length
       ? trades
@@ -895,7 +978,11 @@
     const box = document.getElementById('ttAccountStats');
     if (!box) return;
     if (!acct) {
-      box.innerHTML = `<div class="tt-empty-mini">${_L('正在加载账户状态…', 'Loading account status…')}</div>`;
+      const estimate = document.getElementById('ttOrderEstValue');
+      if (estimate) estimate.textContent = '—';
+      box.textContent = !_accountRoute() ? _L('仅显示行情，未连接交易账户', 'Read only · No connected account') : _TT.mode === 'live'
+        ? _L('实盘账户数据不可用，请到券商核对', 'Check the account with your broker')
+        : _L('正在加载账户状态…', 'Loading account status…');
       return;
     }
 
@@ -951,7 +1038,12 @@
     const cOrd = document.getElementById('ttCountOrders');
     const cPos = document.getElementById('ttCountPositions');
     const cFill = document.getElementById('ttCountFills');
-    if (!body || !acct) return;
+    if (!body) return;
+    if (!acct) {
+      body.textContent = '';
+      for (const cell of [cOrd, cPos, cFill]) if (cell) cell.textContent = '—';
+      return;
+    }
 
     const orders = Array.isArray(acct.open_orders) ? acct.open_orders : [];
     const positions = Array.isArray(acct.positions) ? acct.positions : [];
@@ -1411,8 +1503,7 @@
     if (!eng || !_ttEnsureTvHosts()) return false;
     const isLight = _isLight();
     const lang = (typeof currentLang === 'function' && String(currentLang()).startsWith('zh')) ? 'zh' : 'en';
-    const venue = _TT.venue || (_TT.market === 'crypto' ? 'binance' : 'schwab');
-    const key = `${_TT.market}|${venue}|${_TT.symbol}|${_TT.interval}|${isLight ? 'L' : 'D'}|${lang}`;
+    const key = `${_TT.routeSeq}|${_TT.symbol}|${_TT.interval}|${isLight ? 'L' : 'D'}|${lang}`;
     if (_TT_TV.advWidget && _TT_TV.advKey === key) {
       if (_TT_TV.advFeed && _TT.candles.length) {
         const lc = _TT.candles[_TT.candles.length - 1];
@@ -1440,7 +1531,8 @@
     _ttDestroyTvAdv();
     _TT_TV.advHost.style.display = 'block';
     const refPrice = _TT.candles.length ? Number(_TT.candles[_TT.candles.length - 1].c) : 0;
-    const feed = eng.createTvDatafeed({ market: _TT.market, venue, symbol: _TT.symbol, interval: _TT.interval, refPrice });
+    const feed = eng.createTvDatafeed({ ..._selection(), market: _TT.market, symbol: _TT.symbol,
+      interval: _TT.interval, refPrice, isCurrent: () => _TT_TV.advKey === key });
     _TT_TV.advFeed = feed;
     _TT_TV.advKey = key;
     try {
@@ -1471,7 +1563,7 @@
     const mode = eng ? eng.getEffectiveEngine() : 'canvas';
     if (candles && candles.length >= 2 && mode === 'tv_advanced_byol') {
       _ttRenderAdvByol().then((ok) => {
-        if (!ok && !_ttRenderLwc(candles)) _renderAllChartsCanvas(candles, hudEl);
+        if (!ok && _TT.active && candles === _TT.candles && !_ttRenderLwc(candles)) _renderAllChartsCanvas(candles, hudEl);
       });
       return;
     }
@@ -1990,7 +2082,7 @@
   }
 
   function _connectCryptoWs() {
-    if (!_TT.active || _TT.market !== 'crypto' || typeof WebSocket === 'undefined') {
+    if (!_TT.active || _TT.market !== 'crypto' || !_accountRoute() || !_TT.book?.healthy || typeof WebSocket === 'undefined') {
       _disconnectCryptoWs();
       return;
     }
@@ -2029,7 +2121,7 @@
       }
       const stream = String(msg.stream || '');
       const d = msg.data;
-      if (!d) return;
+      if (!d || !stream.startsWith(symLow + '@')) return;
 
       if (stream.includes('@depth')) {
         const asksRaw = Array.isArray(d.asks) ? d.asks.slice(0, 6) : [];
@@ -2173,6 +2265,7 @@
     }
     try {
       const qs = new URLSearchParams({
+        ..._selection(),
         market: reqMarket,
         symbol: reqSymbol,
         interval: _TT.interval,
@@ -2182,21 +2275,24 @@
       const r = await fetch(`/api/terminal/snapshot?${qs.toString()}`, { cache: 'no-store' });
       const data = await r.json();
       if (seq !== _TT.reqSeq) return; // 丢弃过时竞态响应
-      if (!data || !data.ok) {
-        _setFeedback(false, (data && data.error) || _L('加载独立交易终端失败', 'Failed to load trading terminal'));
+      if (!_sameSource(data) || data.mode !== _TT.mode || data.interval !== _TT.interval || !_validBook(data)) {
+        _clearRoute();
+        _setFeedback(false, data?.error || _L('所选渠道暂无匹配行情', 'No matching feed'));
         return;
       }
       _TT.snapshot = data;
-      _TT.symbol = data.symbol || _TT.symbol;
-      _TT.book = data.book || null;
+      _TT.book = data.book;
       _TT.lastQuoteTimeMs = 0;
       if (_TT.book && _TT.book.quote_time_ms) {
         _TT.book.quote_time_ms = _monotonicQuoteTimeMs(_TT.book.quote_time_ms);
       }
       _TT.lastMidPrice = _TT.book ? Number(_TT.book.mid_price || 0) : 0;
-      _TT.account = data.account || null;
-      _TT.liveSafety = data.live_safety || null;
-      _TT.candles = (data.klines && Array.isArray(data.klines.candles)) ? data.klines.candles : [];
+      _TT.account = _accountRoute() && data.book.realtime !== false && _TT.mode === 'paper' && data.account_source === 'paper' ? data.account : null;
+      _TT.liveSafety = _accountRoute() ? data.live_safety : null;
+      const bars = data.klines;
+      _TT.candles = _sameSource(bars) && bars.ok && bars.interval === _TT.interval &&
+        bars.feed_source === _TT.venue + (_TT.market === 'crypto' ? '_' + _TT.product + '_klines' : '_broker_live') &&
+        Array.isArray(bars.candles) ? bars.candles : [];
       if (reqMarket === 'tradfi') {
         _applyLiveQuoteToCandles(reqMarket);
       }
@@ -2227,6 +2323,7 @@
       }
     } catch (err) {
       if (seq === _TT.reqSeq) {
+        _clearRoute();
         _setFeedback(false, _L('网络异常：', 'Network error: ') + String(err && err.message ? err.message : err));
       }
     } finally {
@@ -2240,24 +2337,29 @@
   async function _pollBookAndTrades() {
     if (!_TT.active || document.hidden) return;
     const seq = _TT.reqSeq;
+    if (_TT.pollSeq === seq) return;
+    _TT.pollSeq = seq;
     const reqMarket = _TT.market;
     const reqSymbol = _TT.symbol;
     const wsActive = reqMarket === 'crypto' && _TT.wsConnected;
     try {
       const qs = new URLSearchParams({
+        ..._selection(),
         market: reqMarket,
         symbol: reqSymbol,
         interval: wsActive ? '' : _TT.interval,
+        mode: _TT.mode,
         force: wsActive ? '0' : '1',
       });
       const r = await fetch(`/api/terminal/book-trades?${qs.toString()}`, { cache: 'no-store' });
       const data = await r.json();
-      if (seq !== _TT.reqSeq || !data || !data.ok) return;
-      _TT.account = data.account || _TT.account;
-      _TT.liveSafety = data.live_safety || _TT.liveSafety;
+      if (seq !== _TT.reqSeq) return;
+      if (!_validBook(data)) return _clearRoute();
+      _TT.account = _accountRoute() && data.book.realtime !== false && _TT.mode === 'paper' && data.account_source === 'paper' ? data.account : null;
+      _TT.liveSafety = _accountRoute() ? data.live_safety : null;
 
       if (!wsActive) {
-        const nextBook = data.book || _TT.book;
+        const nextBook = data.book;
         if (nextBook) {
           const nextMid = Number(nextBook.mid_price || 0);
           if (_TT.lastMidPrice > 0 && nextMid > 0 && nextMid !== _TT.lastMidPrice) {
@@ -2270,7 +2372,7 @@
           _TT.book = nextBook;
         }
         const merged = _mergeTailCandles(data.tail_candles);
-        const ticked = _applyLiveQuoteToCandles(reqMarket);
+        const ticked = _TT.product !== 'perpetual' && _applyLiveQuoteToCandles(reqMarket);
         if (_TT.orderType === 'MARKET' && _TT.book) {
           const pxInp = document.getElementById('ttPriceInput');
           if (pxInp) {
@@ -2282,9 +2384,14 @@
         _renderOrderBookAndTrades();
         if (merged || ticked) _renderAllCharts();
       }
+      _syncControlsDom();
       _renderAccountSummary();
       _renderBottomPanel();
-    } catch (_) {}
+    } catch (_) {
+      if (seq === _TT.reqSeq) _clearRoute();
+    } finally {
+      if (_TT.pollSeq === seq) _TT.pollSeq = 0;
+    }
   }
 
   function _startPolling() {
@@ -2315,27 +2422,25 @@
   window.initTradingTerminal = function initTradingTerminal(opts) {
     _TT.active = true;
     const prevMarket = _TT.market;
-    if (opts && opts.venue) {
-      _TT.venue = String(opts.venue).toLowerCase();
-    } else if (typeof _activeVenueId !== 'undefined' && _activeVenueId) {
-      _TT.venue = String(_activeVenueId).toLowerCase();
-    }
+    const prevVenue = _TT.venue, prevProduct = _TT.product;
     if (opts && opts.market) {
       const m = opts.market === 'tradfi' ? 'tradfi' : 'crypto';
       const marketChanged = !_TT.initialized || (opts.forceMarket && m !== prevMarket);
       if (marketChanged) {
         _TT.market = m;
         _TT.symbol = m === 'tradfi' ? 'NVDA' : 'BTCUSDT';
-        _TT.priceTouched = false;
-        _TT.rightOffset = 0;
-        _TT.candles = [];
-        _TT.book = null;
-        _TT.searchItems = [];
-        _clearAllCanvases();
         const amtInp = document.getElementById('ttAmountInput');
         if (amtInp) amtInp.value = m === 'tradfi' ? '5' : '0.02';
       }
     }
+    const activeVenue = typeof _activeVenueId !== 'undefined' && _activeVenueId;
+    const fallback = _TT.market === 'tradfi' ? 'schwab' : 'binance';
+    const venue = String(opts?.venue || opts?.broker || activeVenue || (prevMarket === _TT.market ? prevVenue : fallback)).trim().toLowerCase();
+    _TT.venue = venue === 'futu' ? 'moomoo' : venue;
+    const changed = prevVenue !== _TT.venue || prevMarket !== _TT.market;
+    const product = _TT.market === 'tradfi' ? 'equity' : (_TT.venue === 'binance' ? 'spot' : 'perpetual');
+    _TT.product = String(opts?.product_type ?? (changed ? product : prevProduct)).trim().toLowerCase();
+    if (changed || prevProduct !== _TT.product || !_TT.initialized) _clearRoute();
     if (!_TT.initialized) {
       _TT.initialized = true;
       _bindChartInteractions();
@@ -2389,6 +2494,7 @@
       _TT.chartRafId = 0;
     }
     _stopPolling();
+    _clearRoute();
   };
 
   window.refreshTradingTerminalI18n = function refreshTradingTerminalI18n() {
@@ -2407,62 +2513,18 @@
   window.ttSetMarket = function ttSetMarket(mkt) {
     const clean = mkt === 'tradfi' ? 'tradfi' : 'crypto';
     if (clean === _TT.market) return;
-    _TT.market = clean;
-    _TT.symbol = clean === 'tradfi' ? 'NVDA' : 'BTCUSDT';
-    _TT.priceTouched = false;
-    _TT.rightOffset = 0;
-    _TT.fastLiveOrder = false;
-    _TT.fastLivePendingConfirm = false;
-    const amtInp = document.getElementById('ttAmountInput');
-    if (amtInp) amtInp.value = clean === 'tradfi' ? '5' : '0.02';
-    _syncSymbolSelect();
-    _setFeedback(true, '');
-    _syncControlsDom();
-    _renderStatusHeader();
-    _loadSnapshot();
+    window.initTradingTerminal({ market: clean, forceMarket: true, venue: _TT.venue });
   };
 
   window.ttSetMode = function ttSetMode(mode) {
     _TT.mode = mode === 'live' ? 'live' : 'paper';
-    if (_TT.mode !== 'live') {
-      _TT.fastLiveOrder = false;
-      _TT.fastLivePendingConfirm = false;
-    }
-    _setFeedback(true, '');
-    _syncControlsDom();
-  };
-
-  window.ttToggleFastLiveOrder = function ttToggleFastLiveOrder(checked) {
-    if (_TT.mode !== 'live') return;
-    if (!checked) {
-      _TT.fastLiveOrder = false;
-      _TT.fastLivePendingConfirm = false;
-      _syncControlsDom();
-      _setFeedback(true, _L('已关闭实盘快速下单，恢复下单前二次弹窗确认。', '1-Click Fast Live Order disabled; 2-step modal restored.'));
-      return;
-    }
-    // 首次开启：先展示卡内轻量确认条，防止误触
-    _TT.fastLivePendingConfirm = true;
-    _TT.fastLiveOrder = false;
-    _syncControlsDom();
-  };
-
-  window.ttConfirmFastLiveEnable = function ttConfirmFastLiveEnable(confirm) {
-    _TT.fastLivePendingConfirm = false;
-    _TT.fastLiveOrder = Boolean(confirm) && _TT.mode === 'live';
-    _syncControlsDom();
-    if (_TT.fastLiveOrder) {
-      _setFeedback(
-        true,
-        _L('已开启本次会话实盘快速下单：点击买入/卖出将直接发送，单笔上限与 4 重风控锁仍全程生效。', 'Session 1-Click Fast Live Order enabled. Single-order cap & 4-gate safety locks remain enforced.')
-      );
-    }
+    _clearRoute();
+    _loadSnapshot();
   };
 
   window.ttSetInterval = function ttSetInterval(iv) {
     _TT.interval = iv || '1m';
-    _TT.rightOffset = 0;
-    _syncControlsDom();
+    _clearRoute();
     _loadSnapshot();
   };
 
@@ -2563,9 +2625,21 @@
     _TT.pendingLivePayload = null;
   };
 
+  function _matchesLiveOrder(p) {
+    return _canTrade() && _TT.mode === 'live' && _sameSource(p) && p.side === _TT.side &&
+      p.order_type === _TT.orderType && p.size_mode === _TT.sizeMode &&
+      p.amount === Number(document.getElementById('ttAmountInput')?.value) &&
+      (p.order_type !== 'LIMIT' || p.limit_price === Number(document.getElementById('ttPriceInput')?.value));
+  }
+
   window.ttConfirmLiveSubmit = async function ttConfirmLiveSubmit() {
     const payload = _TT.pendingLivePayload;
     if (!payload) return;
+    if (!_matchesLiveOrder(payload)) {
+      window.ttCloseLiveConfirm();
+      _setFeedback(false, _L('委托内容已变化，请重新确认', 'Order changed. Please confirm again.'));
+      return;
+    }
     const symInp = document.getElementById('ttLiveConfirmSymInput');
     const chk = document.getElementById('ttLiveConfirmCheck');
     const entered = symInp ? symInp.value.trim().toUpperCase() : '';
@@ -2585,14 +2659,53 @@
 
   async function _executeOrderPayload(payload) {
     if (_TT.submitting) return;
+    const seq = _TT.routeSeq;
     _TT.submitting = true;
     const btn = document.getElementById('ttSubmitOrderBtn');
     if (btn) btn.disabled = true;
     try {
+      // 回执丢失时，同一份确认重用编号。报价变化不能把重试变成新委托。
+      let intent;
+      if (payload.mode === 'live') {
+        try {
+          const {market, symbol, side, order_type, size_mode, amount, limit_price} = payload;
+          const fields = JSON.stringify([market, symbol, side, order_type, size_mode, amount, limit_price]);
+          const digest = await window.crypto.subtle.digest('SHA-256', new TextEncoder().encode(fields));
+          intent = 'pq-order-' + Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('');
+          const reserve = () => {
+            if (seq !== _TT.routeSeq || !_matchesLiveOrder(payload)) return null;
+            const id = localStorage.getItem(intent) || window.crypto.randomUUID();
+            localStorage.setItem(intent, id);
+            return id;
+          };
+          const id = window.navigator?.locks ? await window.navigator.locks.request(intent, reserve) : reserve();
+          if (seq !== _TT.routeSeq) return;
+          if (!id || !_matchesLiveOrder(payload)) {
+            _setFeedback(false, _L('委托或授权已变化，已停止下单', 'Order or authorization changed'));
+            return;
+          }
+          payload = { ...payload, client_intent_id: id };
+        } catch {
+          _setFeedback(false, _L('无法安全保存委托编号，已停止下单', 'Cannot save order reference'));
+          return;
+        }
+      }
+      // 等待委托编号锁时，用户可能已切换账户或产品，甚至又切回原渠道。
+      if (seq !== _TT.routeSeq) return;
       const out = await _ttPost('/api/terminal/order', payload);
+      if (seq !== _TT.routeSeq) return;
       const d = out && out.data ? out.data : {};
-      if (!out.ok || !d.ok) {
-        const errMsg = d.error || _L('下单失败', 'Order rejected');
+      const r = d.result || {};
+      const orderId = id => typeof id === 'string' && id.trim();
+      const matched = [d, r].every(row => typeof row === 'object' &&
+        ['venue', 'market', 'product_type', 'mode', 'symbol', 'side', 'order_type', 'client_intent_id']
+          .every(k => !(k in row) || row[k] === payload[k]));
+      const validBook = !d.book || _validBook({...d.book, ...d});
+      if (intent && matched && out.status === 409 && d.code === 'ORDER_RECONCILED' && orderId(d.order_id) &&
+          localStorage.getItem(intent) === payload.client_intent_id) localStorage.removeItem(intent);
+      if (!out.ok || d.ok !== true || !matched || !validBook || (intent && (!orderId(r.order_id) ||
+          !(r.status === 'SUBMITTED' || (r.status === 'FILLED' && r.symbol === payload.symbol && r.side === payload.side))))) {
+        const errMsg = d.error || _L('未确认委托，请先核对订单', 'Order unconfirmed');
         _setFeedback(false, errMsg);
         if (typeof pushNotification === 'function') {
           pushNotification({
@@ -2605,15 +2718,15 @@
         }
         return;
       }
-      if (d.account) _TT.account = d.account;
+      if (_TT.mode === 'paper' && payload.mode === 'paper' && payload.market === _TT.market && d.account) _TT.account = d.account;
       if (d.book) _TT.book = d.book;
-      const isOpenOrder = Boolean(d.result && d.result.status === 'OPEN');
-      const stTxt = isOpenOrder
-        ? _L('限价挂单已提交，正在盘口排队撮合', 'Limit order resting on book')
-        : _L('订单已成交', 'Order filled');
+      if (intent && localStorage.getItem(intent) === payload.client_intent_id) localStorage.removeItem(intent);
+      const filled = d.result?.status === 'FILLED';
+      const stTxt = filled
+        ? _L('订单已成交', 'Order filled')
+        : _L('委托已提交，成交待确认', 'Order submitted, fill unconfirmed');
       _setFeedback(true, `${payload.side} ${payload.symbol} · ${stTxt}`);
       if (typeof pushNotification === 'function') {
-        const r = d.result || {};
         const pxVal = Number(r.fill_price ?? r.price ?? r.limit_price ?? payload.limit_price ?? 0);
         const qtyVal = Number(r.filled_qty ?? r.quantity ?? payload.quantity ?? 0);
         const pxStr = pxVal > 0 ? ` @ $${pxVal.toFixed(pxVal >= 1 ? 2 : 4)}` : '';
@@ -2621,10 +2734,10 @@
         pushNotification({
           id: `tt-ord-${r.order_id || Date.now()}`,
           category: 'trade',
-          level: isOpenOrder ? 'info' : 'ok',
-          title: isOpenOrder
-            ? _L(`独立下单台挂单 · ${payload.symbol}`, `Terminal Order Placed · ${payload.symbol}`)
-            : _L(`独立下单台成交 · ${payload.symbol}`, `Terminal Order Filled · ${payload.symbol}`),
+          level: filled ? 'ok' : 'info',
+          title: filled
+            ? _L(`独立下单台成交 · ${payload.symbol}`, `Terminal Order Filled · ${payload.symbol}`)
+            : _L(`独立下单台委托 · ${payload.symbol}`, `Terminal Order Placed · ${payload.symbol}`),
           body: `${payload.side} ${payload.symbol}${qtyStr}${pxStr} · ${stTxt}`,
           source: _TT.mode === 'live' ? 'LIVE' : 'TERMINAL',
         });
@@ -2635,11 +2748,12 @@
       _renderAllCharts();
     } finally {
       _TT.submitting = false;
-      if (btn) btn.disabled = false;
+      if (btn) btn.disabled = !_canTrade();
     }
   }
 
   window.ttSubmitOrder = async function ttSubmitOrder() {
+    if (!_canTrade()) return;
     const amt = Number((document.getElementById('ttAmountInput') || {}).value);
     const lpx = Number((document.getElementById('ttPriceInput') || {}).value);
     if (!Number.isFinite(amt) || amt <= 0) {
@@ -2651,6 +2765,7 @@
       return;
     }
     const payload = {
+      ..._selection(),
       market: _TT.market,
       symbol: _TT.symbol,
       side: _TT.side,
@@ -2662,13 +2777,6 @@
     };
 
     if (_TT.mode === 'live') {
-      if (_TT.fastLiveOrder) {
-        payload.live_confirmed = true;
-        payload.confirm_symbol = _TT.symbol;
-        payload.fast_order = true;
-        await _executeOrderPayload(payload);
-        return;
-      }
       _TT.pendingLivePayload = payload;
       const modal = document.getElementById('ttLiveConfirmModal');
       const desc = document.getElementById('ttLiveConfirmDesc');
@@ -2676,9 +2784,10 @@
       const chk = document.getElementById('ttLiveConfirmCheck');
       if (desc) {
         const unit = _TT.sizeMode === 'usd' ? _quoteCur() : _baseAsset();
+        const limit = payload.order_type === 'LIMIT' ? _L(`，限价 ${lpx} ${_quoteCur()}`, `, limit ${lpx} ${_quoteCur()}`) : '';
         desc.textContent = _L(
-          `即将向实盘通道发送：${payload.side} ${payload.symbol}（${payload.order_type}，数量/金额 ${amt} ${unit}）。此操作涉及真实资金。`,
-          `About to route LIVE order: ${payload.side} ${payload.symbol} (${payload.order_type}, size ${amt} ${unit}). Real capital is at risk.`
+          `即将向实盘通道发送 ${payload.side} ${payload.symbol}（${payload.order_type}${limit}，数量/金额 ${amt} ${unit}）。此操作涉及真实资金。`,
+          `About to route LIVE order: ${payload.side} ${payload.symbol} (${payload.order_type}${limit}, size ${amt} ${unit}). Real capital is at risk.`
         );
       }
       if (symInp) symInp.value = '';
@@ -2691,18 +2800,22 @@
   };
 
   window.ttCancelOrder = async function ttCancelOrder(orderId) {
+    if (!_canTrade()) return;
+    const seq = _TT.routeSeq;
     const out = await _ttPost('/api/terminal/cancel', {
+      ..._selection(),
       market: _TT.market,
       symbol: _TT.symbol,
       order_id: orderId,
       mode: _TT.mode,
     });
+    if (seq !== _TT.routeSeq) return;
     const d = out && out.data ? out.data : {};
     if (!out.ok || !d.ok) {
       _setFeedback(false, d.error || _L('撤单失败', 'Cancel failed'));
       return;
     }
-    if (d.account) _TT.account = d.account;
+    if (_TT.mode === 'paper' && d.account) _TT.account = d.account;
     _setFeedback(true, _L(`已撤销挂单 ${orderId}`, `Cancelled order ${orderId}`));
     if (typeof pushNotification === 'function') {
       pushNotification({
@@ -2720,18 +2833,22 @@
   };
 
   window.ttFlattenSymbol = async function ttFlattenSymbol(sym) {
+    if (!_canTrade()) return;
+    const seq = _TT.routeSeq;
     const target = sym || _TT.symbol;
     const out = await _ttPost('/api/terminal/flatten', {
+      ..._selection(),
       market: _TT.market,
       symbol: target,
       mode: _TT.mode,
     });
+    if (seq !== _TT.routeSeq) return;
     const d = out && out.data ? out.data : {};
     if (!out.ok || !d.ok) {
       _setFeedback(false, d.error || _L('平仓失败', 'Flatten failed'));
       return;
     }
-    if (d.account) _TT.account = d.account;
+    if (_TT.mode === 'paper' && d.account) _TT.account = d.account;
     _setFeedback(true, _L(`已市价平仓 ${target}`, `Flattened ${target} at market`));
     if (typeof pushNotification === 'function') {
       pushNotification({
@@ -2749,16 +2866,20 @@
   };
 
   window.ttResetPaperAccount = async function ttResetPaperAccount() {
+    if (_TT.mode !== 'paper' || !_canTrade()) return;
+    const seq = _TT.routeSeq;
     const out = await _ttPost('/api/terminal/reset-paper', {
+      ..._selection(),
       market: _TT.market,
       symbol: _TT.symbol,
     });
+    if (seq !== _TT.routeSeq) return;
     const d = out && out.data ? out.data : {};
     if (!out.ok || !d.ok) {
       _setFeedback(false, d.error || _L('重置模拟盘失败', 'Paper reset failed'));
       return;
     }
-    if (d.account) _TT.account = d.account;
+    if (_TT.mode === 'paper' && d.account) _TT.account = d.account;
     _setFeedback(true, _L('独立模拟盘已重置为 $10,000 初始虚拟本金', 'Independent paper account reset to $10,000 virtual cash'));
     _renderAccountSummary();
     _renderBottomPanel();

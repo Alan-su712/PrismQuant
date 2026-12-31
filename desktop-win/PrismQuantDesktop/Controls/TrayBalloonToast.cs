@@ -30,14 +30,14 @@ public sealed class TrayBalloonToast : Window
         {
             Width = 30,
             Height = 30,
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Medium,
             Background = new SolidColorBrush(Color.Parse("#2422C55E")),
             VerticalAlignment = VerticalAlignment.Top,
             Child = UiFactory.MakePrismLogo(18),
         };
-        var txtSp = new StackPanel { Spacing = 3 };
-        txtSp.Children.Add(new TextBlock { Text = title, FontSize = 12.5, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-        txtSp.Children.Add(new TextBlock { Text = message, FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap, LineHeight = 16 });
+        var txtSp = new StackPanel { Spacing = UiScale.Unit };
+        txtSp.Children.Add(new TextBlock { Text = title, FontSize = UiScale.Body, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        txtSp.Children.Add(new TextBlock { Text = message, FontSize = UiScale.Caption, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap, LineHeight = 16 });
 
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,10,*") };
         Grid.SetColumn(ico, 0); Grid.SetColumn(txtSp, 2);
@@ -45,7 +45,7 @@ public sealed class TrayBalloonToast : Window
 
         var card = new Border
         {
-            CornerRadius = new CornerRadius(8),
+            CornerRadius = UiScale.Medium,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(13, 11),
             Cursor = new Cursor(StandardCursorType.Hand),

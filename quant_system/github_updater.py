@@ -8,6 +8,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import threading
 import time
@@ -18,15 +19,21 @@ from pathlib import Path
 from typing import Any, Callable
 
 from quant_system import __version__
-from quant_system.io_utils import atomic_write_json, safe_read_json
+from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import ROOT, RUNTIME
-from quant_system.runtime_config import load_runtime_config
+from quant_system.runtime_config import (
+    DEFAULT_RUNTIME_CONFIG_PATH,
+    _runtime_config_lock_path,
+    load_runtime_config,
+    parse_strict_json,
+)
 from quant_system.secrets_store import get_secret
 
 GITHUB_API_BASE = "https://api.github.com"
 UPDATE_STATE_PATH = RUNTIME / "github_update_state.json"
 
 _REPO_RE = re.compile(r"^([A-Za-z0-9_.-]{1,64}/[A-Za-z0-9_.-]{1,100})$")
+_COMMIT_ID = re.compile(r"(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})")
 _SEMVER_RE = re.compile(r"^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[-.]?([A-Za-z][A-Za-z0-9.-]*))?$")
 
 # 传输签名: (url, headers, timeout) -> (status_code, resp_headers_lower, body_bytes)
@@ -142,11 +149,14 @@ def detect_local_git_info(repo_root: Path = ROOT) -> dict[str, Any]:
         info["branch"] = br
 
     rc_r, origin_u, _ = _run_git(["remote", "get-url", "origin"], cwd=repo_root)
-    if rc_r == 0 and origin_u:
-        info["origin_url"] = origin_u
-        info["inferred_repo"] = normalize_github_repo(origin_u)
+    # 仅展示可验证的 GitHub 仓库，避免将用户信息、查询串或本地路径带入状态和通知。
+    if rc_r == 0 and re.match(r"(?:https?://(?:www\.)?github\.com/|git@github\.com:)", origin_u, re.I):
+        if repo := normalize_github_repo(origin_u):
+            info["inferred_repo"] = repo
+            info["origin_url"] = f"https://github.com/{repo}.git"
 
-    rc_s, status_out, _ = _run_git(["status", "--porcelain"], cwd=repo_root)
+    rc_s, status_out, _ = _run_git(["status", "--porcelain", "--untracked-files=all"], cwd=repo_root)
+    info["status_ok"] = rc_s == 0
     if rc_s == 0:
         lines = [ln for ln in status_out.splitlines() if ln.strip()]
         info["dirty"] = bool(lines)
@@ -225,17 +235,11 @@ def get_update_status(
     token_set = bool(get_secret("github_update_token", env_var="GITHUB_TOKEN", path=secrets_path))
     wh_secret_set = bool(get_secret("github_webhook_secret", env_var="PRISMQUANT_GITHUB_WEBHOOK_SECRET", path=secrets_path))
 
-    live_blocked = bool(cfg.execution_mode == "live" or cfg.live_auto_trade_enabled)
-    can_apply = bool(local["is_git_repo"] and not local["dirty"] and not live_blocked and eff_repo)
-    apply_block_reason = ""
-    if live_blocked:
-        apply_block_reason = "实盘运行期间禁止自动拉取代码更新，请先切回模拟盘"
-    elif not local["is_git_repo"]:
-        apply_block_reason = "当前目录不是 Git 仓库，请通过源码 git clone 或发行版安装包升级"
-    elif local["dirty"]:
-        apply_block_reason = f"检测到本机存在 {local['dirty_files_count']} 处未提交修改，为防覆盖本地改动已保护锁定"
-    elif not eff_repo:
-        apply_block_reason = "尚未配置 GitHub 仓库（owner/repo），请先填写后检查更新"
+    preflight = _update_preflight(Path(config_path or DEFAULT_RUNTIME_CONFIG_PATH), repo_root, local)
+    apply_block_reason = preflight.get("error", "")
+    if preflight["ok"] and (eff_repo, eff_branch) != (preflight["repo"], preflight["branch"]):
+        apply_block_reason = "查询的仓库或分支与本机更新配置不一致"
+    can_apply = not apply_block_reason
 
     return {
         "ok": True,
@@ -532,8 +536,8 @@ def handle_github_webhook_event(
         return 403, {"ok": False, "error": "Webhook X-Hub-Signature-256 签名验证失败"}
 
     try:
-        payload = json.loads(raw_body.decode("utf-8") or "{}")
-    except (UnicodeDecodeError, json.JSONDecodeError):
+        payload = parse_strict_json(raw_body)
+    except (ValueError, RecursionError):
         return 400, {"ok": False, "error": "Webhook 请求体非合法 JSON"}
     if not isinstance(payload, dict):
         return 400, {"ok": False, "error": "Webhook 请求体必须为 JSON 对象"}
@@ -553,7 +557,7 @@ def handle_github_webhook_event(
         return 200, {"ok": True, "event": "ping", "message": "PrismQuant GitHub Webhook 握手成功"}
 
     if eff_repo and ev_repo and ev_repo.lower() != eff_repo.lower():
-        return 403, {"ok": False, "error": f"事件仓库 ({ev_repo}) 与已配置监控仓库 ({eff_repo}) 不一致，已忽略"}
+        return 403, {"ok": False, "error": "事件仓库与已配置监控仓库不一致，已忽略"}
 
     saved = _load_state(state_path)
     saved["last_webhook_utc"] = now_iso
@@ -631,6 +635,63 @@ def handle_github_webhook_event(
     }
 
 
+def _blocked_update(code: str, message: str) -> dict[str, Any]:
+    return {"ok": False, "blocked_reason": code, "error": message}
+
+
+def _check_update_tree(local: dict[str, Any], branch: str, expected: str | None = None) -> dict[str, Any] | None:
+    if not local.get("is_git_repo"):
+        return _blocked_update("not_git_repo", "当前目录不是 Git 仓库，请通过发行版安装包升级")
+    if local.get("dirty") is not False:
+        return _blocked_update("dirty_worktree", "本机存在未提交修改，已拒绝自动覆盖")
+    if local.get("status_ok") is not True:
+        return _blocked_update("status_unknown", "无法确认本机工作区是否干净")
+    if local.get("branch") != branch:
+        return _blocked_update("branch_changed", "当前分支与已配置的目标分支不一致")
+    sha = local.get("head_sha")
+    if not isinstance(sha, str) or not _COMMIT_ID.fullmatch(sha) or (expected and sha != expected):
+        return _blocked_update("head_changed", "无法确认当前提交或本地提交已变化")
+    return None
+
+
+def _update_preflight(path: Path, repo_root: Path, local: dict[str, Any] | None = None) -> dict[str, Any]:
+    """仅使用本地信息，界面预检与实际应用共用同一套准入规则。"""
+    try:
+        snapshot = path.read_bytes()
+        cfg = parse_strict_json(snapshot)
+    except (OSError, ValueError, RecursionError):
+        cfg = None
+    if not isinstance(cfg, dict):
+        return _blocked_update("invalid_config", "无法核实更新配置，已拒绝更新")
+    if (cfg.get("execution_mode") != "paper" or cfg.get("live_auto_trade_enabled") is not False
+            or cfg.get("prediction_live_enabled") is not False):
+        return _blocked_update("live_mode_active", "必须明确处于模拟模式并关闭实盘后才能更新")
+
+    # 使用原始配置，不从本地远端推断，也不以清洗、截断或默认值替换非法输入。
+    repo = cfg.get("github_update_repo")
+    branch = cfg.get("github_update_branch")
+    if not repo:
+        return _blocked_update("missing_repo", "请先在设置中填写 GitHub 仓库（owner/repo）")
+    if (not isinstance(repo, str) or not _REPO_RE.fullmatch(repo)
+            or any(p in (".", "..") for p in repo.split("/"))):
+        return _blocked_update("invalid_repo", "仓库标识格式非法，应为 owner/repo")
+    if (not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,63}", branch)
+            or ".." in branch or branch.endswith(".") or branch == "HEAD"
+            or any(not p or p.startswith(".") or p.endswith(".lock") for p in branch.split("/"))):
+        return _blocked_update("invalid_branch", "目标分支无效")
+    if local is None:
+        local = detect_local_git_info(repo_root=repo_root)
+    if problem := _check_update_tree(local, branch):
+        return problem
+    remote = f"https://github.com/{repo}.git"
+    # --get-url 只解析本机重写规则，不连接远端。凭据不得发往改写后的地址。
+    rc, resolved, _ = _run_git(["ls-remote", "--get-url", remote], cwd=repo_root)
+    if rc or resolved != remote:
+        return _blocked_update("source_changed", "更新源无法核实或已被本地规则重写")
+    return {"ok": True, "repo": repo, "branch": branch, "remote": remote,
+            "head": local["head_sha"], "config_digest": hashlib.sha256(snapshot).hexdigest()}
+
+
 def apply_github_update(
     *,
     config_path: Path | None = None,
@@ -639,72 +700,55 @@ def apply_github_update(
     repo_root: Path = ROOT,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
-    """安全执行快进拉取更新（git pull --ff-only）：实盘模式与脏工作区硬拦截，绝不覆盖本地未提交代码。"""
-    cfg = load_runtime_config(config_path)
-    if cfg.execution_mode == "live" or cfg.live_auto_trade_enabled:
-        return {
-            "ok": False,
-            "blocked_reason": "live_mode_active",
-            "error": "安全门禁：当前处于实盘模式，禁止在线覆盖代码！请先切回模拟盘后再执行更新。",
-        }
+    """只把已配置分支一次获取的完整提交快进到同名本地分支。"""
 
-    local = detect_local_git_info(repo_root=repo_root)
-    if not local["is_git_repo"]:
-        return {
-            "ok": False,
-            "blocked_reason": "not_git_repo",
-            "error": "当前安装目录不是 Git 仓库，请从 GitHub Releases 下载最新版本替换安装。",
-        }
-    if local["dirty"]:
-        return {
-            "ok": False,
-            "blocked_reason": "dirty_worktree",
-            "error": (
-                f"安全保护：检测到本机有 {local['dirty_files_count']} 个未提交文件修改，"
-                "已拒绝自动覆盖。请先在终端执行 `git stash` 或提交改动后再试。"
-            ),
-        }
-
-    # 供应链防护：更新源必须是用户显式配置的官方仓库。本机 git origin/分支属于
-    # 同 OS 用户可改写的元数据（插件、解压、任意脚本都能重定向），绝不能决定
-    # 代码从何处拉取。
-    eff_repo = str(cfg.github_update_repo or "").strip()
-    eff_branch = str(cfg.github_update_branch or "").strip() or "master"
-    if not eff_repo:
-        return {
-            "ok": False,
-            "blocked_reason": "missing_repo",
-            "error": (
-                "安全门禁：尚未在设置中填写官方 GitHub 仓库（owner/repo）。"
-                "为防止供应链劫持，在线更新不再使用本机 git origin 作为拉取源，请先配置后重试。"
-            ),
-        }
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", eff_repo):
-        return {
-            "ok": False,
-            "blocked_reason": "invalid_repo",
-            "error": f"安全门禁：仓库标识格式非法（{eff_repo!r}），应为 owner/repo。",
-        }
-
-    remote_ref = f"https://github.com/{eff_repo}.git"
+    path = Path(config_path or DEFAULT_RUNTIME_CONFIG_PATH)
+    plan = _update_preflight(path, repo_root)
+    if not plan["ok"]:
+        return plan
+    before_sha, remote, branch = plan["head"], plan["remote"], plan["branch"]
     token = get_secret("github_update_token", env_var="GITHUB_TOKEN", path=secrets_path)
-    before_sha = local.get("head_sha", "")
-    pyproj_before = _file_sha256(Path(repo_root) / "pyproject.toml")
+    # 每次使用独立本地引用，抵御其他拉取操作覆盖共享的 FETCH_HEAD。
+    ref = "refs/prismquant/updates/" + secrets.token_hex(16)
+    rc, _, _ = _run_git_authenticated(
+        ["fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+         remote, f"refs/heads/{branch}:{ref}"],
+        token=token, cwd=repo_root, timeout=timeout,
+    )
+    if rc:
+        return _blocked_update("fetch_failed", "获取指定分支失败，请核对网络和访问权限")
+    rc, target, _ = _run_git(["rev-parse", "--verify", ref + "^{commit}"], cwd=repo_root)
+    if rc or not isinstance(target, str) or not _COMMIT_ID.fullmatch(target) or len(target) != len(before_sha):
+        return _blocked_update("target_unknown", "无法核实获取的提交")
+    # 仅在临时引用仍指向本次提交时清理。后续只按完整编号快进。
+    rc, _, _ = _run_git(["update-ref", "-d", ref, target], cwd=repo_root)
+    if rc:
+        return _blocked_update("target_changed", "临时引用已改变或无法清理，已取消更新")
+    if before_sha != target:
+        rc, _, _ = _run_git(["merge-base", "--is-ancestor", before_sha, target], cwd=repo_root)
+        if rc:
+            return _blocked_update("ff_only_failed", "本地提交无法快进到指定版本")
 
-    rc_f, _, err_f = _run_git_authenticated(["fetch", remote_ref, eff_branch], token=token, cwd=repo_root, timeout=timeout)
-    if rc_f != 0:
-        return {"ok": False, "error": f"git fetch 失败：{err_f[:240]}"}
-
-    rc_p, out_p, err_p = _run_git_authenticated(["pull", "--ff-only", remote_ref, eff_branch], token=token, cwd=repo_root, timeout=timeout)
-    if rc_p != 0:
-        return {
-            "ok": False,
-            "blocked_reason": "ff_only_failed",
-            "error": f"快进合并失败（本机存在分叉提交，已中止以防冲突）：{err_p[:240]}",
-        }
-
-    after_local = detect_local_git_info(repo_root=repo_root)
-    after_sha = after_local.get("head_sha", "")
+    # 获取期间允许切换运行模式，仅在本地最终确认和快进时保持配置锁。
+    try:
+        with FileLock(_runtime_config_lock_path(path)):
+            pyproj_before = _file_sha256(Path(repo_root) / "pyproject.toml")
+            if problem := _check_update_tree(detect_local_git_info(repo_root=repo_root), branch, before_sha):
+                return problem
+            if _file_sha256(path) != plan["config_digest"]:
+                return _blocked_update("config_changed", "更新期间配置已变化，请重新确认")
+            if before_sha != target:
+                rc, _, _ = _run_git(
+                    ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", target],
+                    cwd=repo_root, timeout=timeout,
+                )
+                if rc:
+                    return _blocked_update("ff_only_failed", "快进失败，请核查本地状态")
+                if problem := _check_update_tree(detect_local_git_info(repo_root=repo_root), branch, target):
+                    return problem
+    except OSError:
+        return _blocked_update("config_unknown", "无法重新核实配置，请核查本地状态")
+    after_sha = target
     pyproj_after = _file_sha256(Path(repo_root) / "pyproject.toml")
     deps_changed = bool(pyproj_before and pyproj_after and pyproj_before != pyproj_after)
 
@@ -721,7 +765,7 @@ def apply_github_update(
         "after_sha": after_sha[:7],
         "deps_changed": deps_changed,
         "restart_required": bool(after_sha and after_sha != before_sha),
-        "output": (out_p or "Already up to date.")[:400],
+        "output": "已完成快进更新" if after_sha != before_sha else "已是最新版本",
         "message": (
             f"更新完成：{before_sha[:7]} -> {after_sha[:7]}。"
             + ("检测到 pyproject.toml 依赖变动，建议运行 `pip install -e .` 后重启看板。" if deps_changed else "请重启 PrismQuant 看板与模拟盘以加载最新代码。")

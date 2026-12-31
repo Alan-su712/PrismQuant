@@ -3,7 +3,7 @@
 use prismquant_engine::binance::{BinanceRest, WsHub};
 use prismquant_engine::http::{build_router, AppCtx};
 use prismquant_engine::log;
-use prismquant_engine::state::{evict_idle, EngineState, IDLE_EVICT_MS};
+use prismquant_engine::state::{evict_idle, EngineState, Venue, IDLE_EVICT_MS};
 use prismquant_engine::win;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -103,6 +103,11 @@ async fn main() {
         _ => None,
     };
 
+    #[cfg(windows)]
+    if let Err(e) = prismquant_engine::tunnel::start().await {
+        log!("虚拟网卡专用通道启动失败: {e}");
+        std::process::exit(1);
+    }
     let state = Arc::new(EngineState::new());
     let rest = Arc::new(BinanceRest::new());
     let ws = Arc::new(WsHub::new(state.clone(), args.no_ws));
@@ -147,10 +152,36 @@ async fn main() {
     };
     log!("listening on http://{addr} (pid={}, no_ws={})", std::process::id(), args.no_ws);
 
+    // 桌面端启动后先取公开首图。和前台共用同一序列及在途锁，首个请求可直接等待。
+    let warm = cfg!(windows) && !args.no_ws && std::env::var("PRISMQUANT_RS_WARM_SPOT").as_deref() == Ok("1");
+    if warm {
+        let key = (Venue::Spot, "BTCUSDT".to_string(), "1h");
+        state.touch_book(&(key.0, key.1.clone()));
+        state.touch_kline(&key);
+        let warm_state = state.clone();
+        let history = rest.clone();
+        tokio::spawn(async move {
+            history.ensure_klines(&warm_state, key.0, &key.1, key.2, 800).await;
+        });
+        // 首图先进入网络队列，避免和推送首包同时争用虚拟网卡解析。
+        let hub = ws.clone();
+        let initial = state.clone();
+        let market = rest.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            hub.subscribe_book(Venue::Spot, "BTCUSDT");
+            hub.subscribe_kline(Venue::Spot, "BTCUSDT", "1h");
+            // 盘口与最近成交同时填充，后续请求复用在途锁。
+            tokio::time::sleep(Duration::from_millis(85)).await;
+            market.ensure_book(&initial, Venue::Spot, "BTCUSDT").await;
+        });
+    }
+
     let app = build_router(ctx);
     if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await {
         log!("server error: {e}");
     }
+    if warm { rest.save_first_chart(&state); }
     // _supervised Drop 关闭 Job Object，OS 自动清理子进程树
     drop(_supervised);
     log!("stopped cleanly");

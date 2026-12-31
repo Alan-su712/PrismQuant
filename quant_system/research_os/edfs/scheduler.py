@@ -18,7 +18,7 @@ from quant_system.research_os.edfs.models import (
     TriggerEventType,
 )
 from quant_system.research_os.edfs.policy import EDFSPolicy
-from quant_system.research_os.edfs.triggers import EventTriggerQueue
+from quant_system.research_os.edfs.triggers import EventTriggerQueue, _to_utc
 
 TaskProviderFn = Callable[[TriggerEvent], list[HypothesisTask]]
 PaperDriftHandlerFn = Callable[[TriggerEvent], dict[str, Any]]
@@ -56,6 +56,7 @@ class EDFSScheduler:
             SchedulerState.TRIPPED if self.breakers.is_tripped else SchedulerState.SLEEPING
         )
         self._last_event: dict[str, Any] | None = None
+        self._last_action: str | None = None
 
     @property
     def state(self) -> SchedulerState:
@@ -77,7 +78,7 @@ class EDFSScheduler:
 
     def tick(self, *, now_utc: datetime | None = None, dry_run: bool = False) -> dict[str, Any]:
         """单步状态机驱动：无事件停在 SLEEPING，有事件走 TRIAGING -> FUNNEL_RUNNING -> SLEEPING。"""
-        now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        now = _to_utc(now_utc or datetime.now(timezone.utc))
         with self._lock:
             if self.breakers.is_tripped:
                 self._state = SchedulerState.TRIPPED
@@ -89,7 +90,7 @@ class EDFSScheduler:
                     "records": [],
                 }
 
-            ev = self.trigger_queue.pop_next()
+            ev = self.trigger_queue.pop_next(now_utc=now)
             if ev is None:
                 self._state = SchedulerState.SLEEPING
                 return {
@@ -100,6 +101,7 @@ class EDFSScheduler:
                 }
 
             self._state = SchedulerState.TRIAGING
+            self._last_action = None
             self._last_event = {
                 "event_id": ev.event_id,
                 "event_type": ev.event_type.value,
@@ -128,9 +130,10 @@ class EDFSScheduler:
                     self.trigger_queue.resume_exploration()
                 self._state = SchedulerState.SLEEPING
                 self.breakers.persist_trigger_state(self.trigger_queue.export_state())
+                self._last_action = "paper_drift_audited"
                 return {
                     "ok": True,
-                    "action": "paper_drift_audited",
+                    "action": self._last_action,
                     "state": self._state.value,
                     "event": self._last_event,
                     "audit": audit_out,
@@ -147,9 +150,10 @@ class EDFSScheduler:
             if not tasks:
                 self._state = SchedulerState.SLEEPING
                 self.breakers.persist_trigger_state(self.trigger_queue.export_state())
+                self._last_action = "triaged_no_tasks"
                 return {
                     "ok": True,
-                    "action": "triaged_no_tasks",
+                    "action": self._last_action,
                     "state": self._state.value,
                     "event": self._last_event,
                     "records": [],
@@ -164,9 +168,10 @@ class EDFSScheduler:
             except CircuitBreakerTrippedError as exc:
                 self._state = SchedulerState.TRIPPED if self.breakers.is_tripped else SchedulerState.SLEEPING
                 self.breakers.persist_trigger_state(self.trigger_queue.export_state())
+                self._last_action = "tripped" if self.breakers.is_tripped else "rejected_frozen"
                 return {
                     "ok": False,
-                    "action": "tripped" if self.breakers.is_tripped else "rejected_frozen",
+                    "action": self._last_action,
                     "state": self._state.value,
                     "reason": str(exc),
                     "event": self._last_event,
@@ -179,6 +184,7 @@ class EDFSScheduler:
 
             self._state = SchedulerState.TRIPPED if self.breakers.is_tripped else SchedulerState.SLEEPING
             self.breakers.persist_trigger_state(self.trigger_queue.export_state())
+            self._last_action = "funnel_executed"
             return {
                 "ok": True,
                 "action": "funnel_completed",
@@ -189,6 +195,9 @@ class EDFSScheduler:
 
     def get_status(self, *, now_utc: datetime | None = None) -> dict[str, Any]:
         today = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc).strftime("%Y-%m-%d")
+        with self._lock:
+            event = dict(self._last_event) if self._last_event else None
+            action = self._last_action
         return {
             "ok": True,
             "mode": self.policy.mode,
@@ -207,5 +216,6 @@ class EDFSScheduler:
             "cumulative_effective_n": self.ledger.get_cumulative_effective_n(),
             "holdout_seal_after_date": self.policy.breakers.holdout_seal_after_date,
             "rolling_holdout_days": self.policy.breakers.rolling_holdout_days,
-            "last_event": self._last_event,
+            "last_event": event,
+            "last_action": action,
         }

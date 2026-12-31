@@ -26,16 +26,24 @@ from typing import Any
 
 from quant_system.engine.runner import is_kill_switch_active
 from quant_system.paths import PREDICTION_SLOW_LP_STATE_PATH
-from quant_system.prediction.auto_runner import load_prediction_auto_status
-from quant_system.prediction.polymarket_client import PolymarketClient
+from quant_system.prediction.auto_runner import compute_loss_streak_guard, load_prediction_auto_status
+from quant_system.prediction.calibration_engine import (
+    DEFAULT_MAX_BOOK_AGE_SEC,
+    compute_online_brier_guard,
+    compute_paired_skill_significance as grouped_skill,
+    conflicting_markets,
+    official_binary_evidence,
+)
 from quant_system.prediction.prediction_ledger import (
     DIRECTIONAL_PILLARS,
     infer_record_pillar,
     load_prediction_paper_ledger,
     summarize_ledger_by_pillar,
+    verified_pillar_events,
+    visible_strategy_pnl,
 )
 from quant_system.prediction.slow_lp_maker import load_slow_lp_state
-from quant_system.runtime_config import UserRuntimeConfig, load_runtime_config
+from quant_system.runtime_config import RuntimeConfigConflict, UserRuntimeConfig, load_runtime_config
 from quant_system.secrets_store import get_secret, get_vault_for_secrets_path
 
 POLYGON_CHAIN_ID = 137
@@ -47,7 +55,6 @@ USDC_DECIMALS = 1_000_000
 # 不可被任何用户配置覆写的预测实盘硬性风控上限常量
 HARD_SINGLE_ORDER_CAP_USD: float = 50.0
 DEFAULT_MAX_TOTAL_OPEN_EXPOSURE_USD: float = 200.0
-DEFAULT_MAX_BOOK_AGE_SEC: float = 5.0
 DEFAULT_MAX_PRICE_DEVIATION_BPS: float = 500.0
 SIGNATURE_TYPE_EOA = 0
 SIGNATURE_TYPE_POLY_PROXY = 1
@@ -193,85 +200,49 @@ def compute_paired_skill_significance(
     *,
     n_boot: int = 400,
     seed: int = 42,
+    strategy_pillar: str | None = None,
 ) -> dict[str, Any]:
-    """对方向性支柱结算样本执行逐笔配对 Bootstrap 显著性检验（阻止噪声碰巧赢 Brier 穿透门禁）。"""
-    dir_rows = [
-        r for r in (rows or [])
-        if isinstance(r, dict)
-        and infer_record_pillar(r) in DIRECTIONAL_PILLARS
-        and _parse_finite_float(r.get("model_brier")) is not None
-        and _parse_finite_float(r.get("market_brier")) is not None
-    ]
-    n = len(dir_rows)
-    if n == 0:
-        return {
-            "n": 0,
-            "mean_diff": None,
-            "ll_mean_diff": None,
-            "ci95_low": None,
-            "ci95_high": None,
-            "p_value": 1.0,
-            "significant_outperform": False,
-            "required_n_est": 250,
-            "model_brier_mean": None,
-            "market_brier_mean": None,
-        }
-
-    diffs = [float(r["model_brier"]) - float(r["market_brier"]) for r in dir_rows]
-    b_m = sum(float(r["model_brier"]) for r in dir_rows) / n
-    b_mkt = sum(float(r["market_brier"]) for r in dir_rows) / n
-    mean_d = sum(diffs) / n
-    var_d = sum((d - mean_d) ** 2 for d in diffs) / max(1, n - 1) if n > 1 else 0.0
-    std_d = math.sqrt(max(0.0, var_d))
-
-    # 若含真实概率与结局则一并计算配对 Log-Loss 差作为参考
-    ll_diffs: list[float] = []
-    for r in dir_rows:
-        if r.get("outcome_won") is None or r.get("calibrated_prob_side") is None:
+    """实盘要求事件独立、证据完整，原逐笔不显著的样本不能因去重获准。"""
+    accepted = []
+    invalid = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            invalid += 1
             continue
-        p_m = max(0.01, min(0.99, float(r["calibrated_prob_side"])))
-        p_k = max(0.01, min(0.99, float(r.get("mid_market_prob_side") or r.get("entry_prob") or 0.5)))
-        y = 1.0 if bool(r["outcome_won"]) else 0.0
-        ll_m = -(y * math.log(p_m) + (1.0 - y) * math.log(1.0 - p_m))
-        ll_k = -(y * math.log(p_k) + (1.0 - y) * math.log(1.0 - p_k))
-        ll_diffs.append(ll_m - ll_k)
-    ll_mean_diff = round(sum(ll_diffs) / len(ll_diffs), 4) if ll_diffs else None
-
-    if std_d < 1e-12:
-        ci_low = mean_d
-        ci_high = mean_d
-        p_val = 0.0 if mean_d < 0.0 else 1.0
-    else:
+        if row.get("model_brier") is None and row.get("market_brier") is None:
+            continue
+        if infer_record_pillar(row) not in DIRECTIONAL_PILLARS:
+            continue
+        if not official_binary_evidence(row):
+            if not strategy_pillar or infer_record_pillar(row) == strategy_pillar:
+                invalid += 1
+            continue
+        accepted.append(row)
+    conflicts = conflicting_markets(accepted)
+    if strategy_pillar:
+        accepted = [row for row in accepted if infer_record_pillar(row) == strategy_pillar]
+    if conflicts:
+        clean = [row for row in accepted if str(row["market_id"]).strip() not in conflicts]
+        invalid += len(accepted) - len(clean)
+        accepted = clean
+    sig = grouped_skill(accepted, n_boot=n_boot, seed=seed)
+    sig["invalid_rows"] += invalid
+    if len({r["strategy_pillar"] for r in accepted}) != 1:
+        sig["significant_outperform"] = False
+    if sig["invalid_rows"] or sig["anonymous_clusters"]:
+        sig["significant_outperform"] = False
+    if sig["significant_outperform"] and sig["n_slices"] > sig["n"]:
+        # 旧门槛只作额外否决，独立样本数始终取聚簇结果。
+        diffs = [
+            float(r["model_brier"]) - float(r["market_brier"])
+            for r in accepted
+        ]
+        n = len(diffs)
         rng = random.Random(seed)
-        boots: list[float] = []
-        iters = max(50, int(n_boot))
-        for _ in range(iters):
-            s = sum(diffs[rng.randrange(n)] for _ in range(n)) / n
-            boots.append(s)
-        boots.sort()
-        lo_idx = max(0, min(iters - 1, int(0.025 * iters)))
-        hi_idx = max(0, min(iters - 1, int(0.975 * iters)))
-        ci_low = boots[lo_idx]
-        ci_high = boots[hi_idx]
-        p_val = sum(1 for x in boots if x >= 0.0) / float(iters)
-
-    significant = bool(n >= 10 and ci_high < 0.0)
-    std_eff = std_d if (n >= 5 and std_d > 1e-6) else 0.18
-    delta_eff = max(abs(mean_d), 0.005)
-    required_n_est = int(max(30, min(50_000, math.ceil(6.18 * (std_eff ** 2) / (delta_eff ** 2)))))
-
-    return {
-        "n": n,
-        "mean_diff": round(mean_d, 4),
-        "ll_mean_diff": ll_mean_diff,
-        "ci95_low": round(ci_low, 4),
-        "ci95_high": round(ci_high, 4),
-        "p_value": round(p_val, 4),
-        "significant_outperform": significant,
-        "required_n_est": required_n_est,
-        "model_brier_mean": round(b_m, 4),
-        "market_brier_mean": round(b_mkt, 4),
-    }
+        iters = max(100, int(n_boot))
+        boots = sorted(sum(diffs[rng.randrange(n)] for _ in range(n)) / n for _ in range(iters))
+        sig["significant_outperform"] = boots[int(0.975 * iters)] < 0.0
+    return sig
 
 
 def compute_maker_post_only_price(
@@ -469,6 +440,31 @@ def build_clob_eip712_order_typed_data(
     }
 
 
+def _daily_loss_clear(ledger: dict, auto: dict, cfg: UserRuntimeConfig, now: datetime) -> bool:
+    """按自动模拟同一口径重算当日盈亏，旧状态中的未熔断标记不能覆盖账本。"""
+    capital = ledger.get("initial_capital_usd")
+    limit = cfg.prediction_daily_loss_cap_pct
+    if (ledger.get("venue") != "polymarket_paper" or not ledger.get("updated_utc")
+            or type(capital) not in (float, int) or not 0 < capital < math.inf
+            or type(limit) not in (float, int) or not 0 < limit <= 100
+            or type(ledger.get("unrealized_pnl_usd")) not in (int, float)):
+        return False
+    try:
+        risk = compute_loss_streak_guard(ledger, now=now, init_cap=capital)
+        if not risk["evidence_valid"]:
+            return False
+        total = math.fsum(row["pnl_usd"] for key in ("settled", "settled_arb_baskets")
+                          for row in ledger.get(key, []))
+        # 未独立核价的浮盈不得抵消止损，已报出的亏损同样有否决权。
+        threshold = -capital * (limit / 100)
+        observed = auto.get("daily_pnl_usd", risk["daily_pnl_usd"])
+        return (round(total, 2) == ledger.get("realized_pnl_usd")
+                and type(observed) in (int, float) and threshold < observed < math.inf
+                and round(risk["daily_pnl_usd"] - max(0., ledger["unrealized_pnl_usd"]), 2) > threshold)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def evaluate_prediction_live_gate(
     *,
     ledger_state: dict[str, Any] | None = None,
@@ -484,26 +480,49 @@ def evaluate_prediction_live_gate(
     provider: str | None = None,
     allow_env_key_for_test: bool = False,
 ) -> dict[str, Any]:
-    """逐项核验预测市场实盘 5 重不可绕过硬性安全闸门（5 项全部硬过 live_unlocked == True 为唯一放行标准）。"""
+    """模拟盘资格预检。保留旧开关使用的 live_unlocked 字段，资金操作还须独立核验授权和实盘敞口。"""
     rt_cfg = cfg or load_runtime_config(runtime_config_path)
     raw_prov = provider if provider is not None else getattr(rt_cfg, "prediction_live_provider", "polymarket")
-    active_provider = str(raw_prov or "polymarket").strip().lower()
-    if active_provider not in {"polymarket", "binance_prediction"}:
-        active_provider = "polymarket"
+    active_provider = str(raw_prov or "").strip().lower()
     lg = ledger_state if ledger_state is not None else load_prediction_paper_ledger(
         path=ledger_path,
         initial_capital=rt_cfg.prediction_paper_capital_usd,
     )
     auto = auto_status if auto_status is not None else load_prediction_auto_status(path=status_path, cfg=rt_cfg)
 
+    mode = getattr(rt_cfg, "prediction_alpha_mode", "")
+    pillar = {"legacy_5m_twap": "LEGACY_5M", "route_a_multi_alpha": "DERIBIT_SURFACE"}.get(mode)
+    # 请求渠道、自动入口和到期裁决必须属于同一条链路。其他渠道没有同源证据时保持锁定。
     settled = list(lg.get("settled") or [])
-    sig = compute_paired_skill_significance(settled)
-    n_brier = int(sig["n"])
-    brier_m = sig["model_brier_mean"] if sig["model_brier_mean"] is not None else lg.get("brier_score")
-    brier_mkt = sig["market_brier_mean"] if sig["market_brier_mean"] is not None else lg.get("market_baseline_brier")
-    realized = _parse_finite_float(lg.get("realized_pnl_usd"))
-    if realized is None:
-        realized = 0.0
+    now = datetime.now(timezone.utc)
+    groups, duplicates = (verified_pillar_events(lg, pillar, now)
+                          if active_provider == "polymarket" and pillar else ([], set()))
+    selected = [row for group in groups for row in group]
+    strategy_rows = [r for r in settled if isinstance(r, dict) and infer_record_pillar(r) == pillar]
+    strategy_net, gate_net = visible_strategy_pnl(strategy_rows, selected, now)
+    net_display = (f"同策略净额 {strategy_net:+.2f} 美元 · 准入保守估计 {gate_net:+.2f} 美元"
+                   if strategy_net is not None and gate_net is not None else "同策略净额待核验")
+    if duplicates:
+        settled = [r for r in settled if not (isinstance(r, dict) and infer_record_pillar(r) == pillar
+                   and str(r.get("event_id")).strip() in duplicates)]
+    sig = compute_paired_skill_significance(settled if selected else [], strategy_pillar=pillar)
+    n_brier = len(groups)
+    sig["duplicate_events"] = len(duplicates)
+    if duplicates or sig["n"] - sig["anonymous_clusters"] != n_brier:
+        sig["significant_outperform"] = False
+    brier_m, brier_mkt = sig["model_brier_mean"], sig["market_brier_mean"]
+    total = lg.get("realized_pnl_usd")
+    whole_ledger_pnl = _parse_finite_float(total) if type(total) in (float, int) else None
+    profits = [_parse_finite_float(r.get("pnl_usd")) for r in selected]
+    realized = round(math.fsum(profits), 2) if None not in profits else 0.0
+    guard = compute_online_brier_guard(lg if selected else {}, as_of_utc=now, strategy_pillar=pillar)
+    recent_scale = _parse_finite_float(guard.get("kelly_scale_mult"))
+    reported_scale = _parse_finite_float(auto.get("brier_kelly_mult", 1.0))
+    calibration_halted = bool(
+        guard.get("circuit_breaker_tripped") or guard.get("status") == "CIRCUIT_BREAKER_HALT"
+        or recent_scale is None or recent_scale <= 0 or reported_scale is None or reported_scale <= 0
+        or auto.get("brier_guard_status") == "CIRCUIT_BREAKER_HALT" or auto.get("circuit_breaker_tripped")
+    )
     rf_pct = _parse_finite_float(getattr(rt_cfg, "prediction_risk_free_rate_pct", 4.5)) or 4.5
     slow_lp_st = load_slow_lp_state(PREDICTION_SLOW_LP_STATE_PATH)
     pillar_breakdown = summarize_ledger_by_pillar(
@@ -513,7 +532,11 @@ def evaluate_prediction_live_gate(
     )
 
     c1_pass = n_brier >= LIVE_REQUIRED_BRIER_SAMPLES
-    c2_pass = bool(sig["significant_outperform"] and realized > 0.0)
+    c2_pass = bool(
+        sig["significant_outperform"] and math.isfinite(realized) and realized > 0.0
+        and strategy_net is not None and strategy_net > 0 and gate_net is not None and gate_net > 0
+        and whole_ledger_pnl is not None and whole_ledger_pnl > 0.0
+    )
 
     # 安全读取私钥：默认禁止未启用 PrismVault 时静默回退明文环境变量 POLYMARKET_PRIVATE_KEY
     pk_tmp = ""
@@ -566,8 +589,8 @@ def evaluate_prediction_live_gate(
 
     kill_active = bool(is_kill_switch_active(kill_switch_path) if kill_switch_path is not None else is_kill_switch_active())
     vault_emergency = bool(v_status.get("emergency_locked"))
-    daily_halted = bool(auto.get("daily_loss_halted"))
-    c4_pass = (not kill_active) and (not vault_emergency) and (not daily_halted)
+    daily_halted = auto.get("daily_loss_halted") is not False or not _daily_loss_clear(lg, auto, rt_cfg, now)
+    c4_pass = not (kill_active or vault_emergency or daily_halted or calibration_halted)
 
     stk = _parse_finite_float(stake_usd)
     raw_user_cap = getattr(rt_cfg, "prediction_max_stake_usd", HARD_SINGLE_ORDER_CAP_USD)
@@ -581,7 +604,7 @@ def evaluate_prediction_live_gate(
         and cap_within_hard_limit
         and 0.5 <= stk <= HARD_SINGLE_ORDER_CAP_USD
         and stk <= float(configured_max_stake or 0.0)
-        and bool(post_only)
+        and post_only is True
     )
     eff_cap_display = configured_max_stake if configured_max_stake is not None else float("nan")
 
@@ -592,11 +615,11 @@ def evaluate_prediction_live_gate(
             "advisory": False,
             "passed": c1_pass,
             "current": (
-                f"{n_brier} / {LIVE_REQUIRED_BRIER_SAMPLES} 笔 (方向样本 · 功效≈{sig['required_n_est']})"
+                f"{n_brier} / {LIVE_REQUIRED_BRIER_SAMPLES} 个独立事件 (功效≈{sig['required_n_est']})"
             ),
-            "required": f"必须 >= {LIVE_REQUIRED_BRIER_SAMPLES} 笔（功效估算 {sig['required_n_est']} 笔）",
+            "required": f"必须 >= {LIVE_REQUIRED_BRIER_SAMPLES} 个独立事件（功效估算 {sig['required_n_est']} 个）",
             "detail": (
-                f"仅统计方向性支柱（套利/尾盘债息已物理隔离）；按当前 Brier 差波动，达到 95% 显著性约需 {sig['required_n_est']} 笔"
+                f"仅统计本渠道当前策略的官方二元到期事件，按当前 Brier 差波动，达到 95% 显著性约需 {sig['required_n_est']} 个事件"
             ),
         },
         {
@@ -605,11 +628,11 @@ def evaluate_prediction_live_gate(
             "advisory": False,
             "passed": c2_pass,
             "current": (
-                f"Brier {float(brier_m):.4f} vs 市场 {float(brier_mkt):.4f} (CI上界 {sig['ci95_high']:+.4f}) · ${realized:+.2f}"
+                f"Brier {float(brier_m):.4f} vs 市场 {float(brier_mkt):.4f} (CI上界 {sig['ci95_high']:+.4f}) · {net_display}"
                 if (isinstance(brier_m, (int, float)) and isinstance(brier_mkt, (int, float)) and sig["ci95_high"] is not None)
-                else f"待结算 · 盈亏 ${realized:+.2f}"
+                else f"待结算 · {net_display}"
             ),
-            "required": "CI95 上界 < 0 (显著优于市场) 且已实现盈利 > 0",
+            "required": "CI95 上界 < 0，同策略净额、剔除未核验盈利后的保守估计和总账净额均 > 0",
             "detail": (
                 f"配对 Bootstrap p={sig['p_value']:.3f}，95% CI [{sig['ci95_low']:+.4f}, {sig['ci95_high']:+.4f}]（上界<0才算显著优胜）"
                 if sig["ci95_low"] is not None and sig["ci95_high"] is not None
@@ -627,7 +650,7 @@ def evaluate_prediction_live_gate(
         },
         {
             "id": "risk_circuit",
-            "title": "急停开关与单日熔断状态",
+            "title": "急停开关、单日回撤和近期校准熔断",
             "advisory": False,
             "passed": c4_pass,
             "current": (
@@ -636,11 +659,12 @@ def evaluate_prediction_live_gate(
                 else (
                     "KILL_SWITCH 已激活"
                     if kill_active
-                    else ("金库急停锁死" if vault_emergency else "已触发单日回撤暂停")
+                    else "金库急停锁死" if vault_emergency else "单日回撤已触限或账本无法核实" if daily_halted
+                    else "近期校准熔断或仓位乘数无效"
                 )
             ),
             "required": "未处于急停或熔断状态",
-            "detail": "急停或触发用户自设单日回撤线时暂停自动开仓",
+            "detail": "急停、单日回撤、近期校准熔断或仓位乘数非正时禁止开仓",
         },
         {
             "id": "maker_order_cap",
@@ -667,6 +691,8 @@ def evaluate_prediction_live_gate(
         "vault_enrolled": v_enrolled,
         "vault_unsealed": v_unsealed,
         "live_unlocked": live_unlocked,
+        "preflight_only": True,
+        "live_exposure_verified": False,
         "all_passed": live_unlocked,
         "security_passed": security_passed,
         "passed_count": passed_n,
@@ -679,37 +705,32 @@ def evaluate_prediction_live_gate(
         "configured_max_stake_usd": configured_max_stake,
         "hard_single_order_cap_usd": HARD_SINGLE_ORDER_CAP_USD,
         "significance": sig,
+        "strategy_realized_pnl_usd": strategy_net,
+        "conservative_gate_pnl_usd": gate_net,
         "pillar_breakdown": pillar_breakdown,
         "checks": checks,
         "summary": (
-            "全部 5 重硬性实盘安全闸门已通过"
+            "模拟盘资格预检已通过，实盘敞口尚未核实，禁止资金操作"
             if live_unlocked
-            else f"实盘门禁未解锁：仅通过 {passed_n}/{len(checks)} 项（必须 5 项全过方可放行实盘）"
+            else f"模拟盘资格预检只通过 {passed_n}/{len(checks)} 项，禁止资金操作"
         ),
     }
 
 
 def _compute_ledger_open_exposure_usd(ledger_state: dict[str, Any] | None) -> float | None:
-    """汇总预测账本当前在途敞口（发现非有限数值立即 Fail-Closed 返回 None）。"""
+    """模拟仓位与待裁决篮子只能增加拒绝理由，无法证明真实账户敞口。"""
     if not isinstance(ledger_state, dict):
-        return 0.0
+        return None
     total = 0.0
-    for pos in ledger_state.get("positions") or []:
-        if not isinstance(pos, dict):
-            continue
-        stk = _parse_finite_float(pos.get("stake_usd"))
-        if stk is None or stk < 0.0:
+    for group, key in (("positions", "stake_usd"), ("arb_baskets", "cost_usd")):
+        rows = ledger_state.get(group)
+        if not isinstance(rows, list):
             return None
-        total += stk
-    for b in ledger_state.get("arb_baskets") or []:
-        if not isinstance(b, dict):
-            continue
-        if str(b.get("status") or "OPEN").strip().upper() != "OPEN":
-            continue
-        cost = _parse_finite_float(b.get("cost_usd"))
-        if cost is None or cost < 0.0:
-            return None
-        total += cost
+        for row in rows:
+            if (not isinstance(row, dict) or type(row.get(key)) not in (int, float) or not 0 < row[key] < math.inf
+                    or group == "arb_baskets" and row.get("status") not in ("OPEN", "PENDING_OFFICIAL_RESOLUTION")):
+                return None
+            total += row[key]
     return total if math.isfinite(total) else None
 
 
@@ -739,7 +760,8 @@ def enforce_prediction_live_order_guard(
     3. 0 < stake_usd <= HARD_SINGLE_ORDER_CAP_USD ($50 硬红线，不可被用户配置覆写)；
     4. KILL_SWITCH 未激活；
     5. evaluate_prediction_live_gate()["live_unlocked"] is True（5 项全过）；
-    6. 总在途敞口（含本次下单）<= max_total_open_exposure_usd。
+    6. 总在途敞口（含本次下单）不超限。须有同渠道授权且模拟自动已关闭。
+    7. 当前没有独立实盘敞口回执，不能凭调用方提供的数字放行。
     """
     stk = _parse_finite_float(stake_usd)
     max_exp = _parse_finite_float(max_total_open_exposure_usd)
@@ -751,7 +773,7 @@ def enforce_prediction_live_order_guard(
         }
 
     norm_type = str(order_type or "").strip().upper()
-    if norm_type == "MARKET" or norm_type not in _ALLOWED_LIMIT_ORDER_TYPES or not bool(post_only):
+    if norm_type == "MARKET" or norm_type not in _ALLOWED_LIMIT_ORDER_TYPES or post_only is not True:
         return {
             "ok": False,
             "code": "MARKET_ORDER_FORBIDDEN",
@@ -773,7 +795,11 @@ def enforce_prediction_live_order_guard(
             "error": "实盘风控拦截：全局 KILL_SWITCH 已激活，禁止一切预测实盘委托",
         }
 
-    rt_cfg = cfg or load_runtime_config(runtime_config_path)
+    try:
+        rt_cfg = cfg or load_runtime_config(runtime_config_path, strict_prediction=True)
+    except RuntimeConfigConflict:
+        return {"ok": False, "code": "LIVE_AUTHORIZATION_INVALID", "error": "预测实盘授权配置无法核实"}
+    auto = auto_status if auto_status is not None else load_prediction_auto_status(path=status_path, cfg=rt_cfg)
     lg = ledger_state if ledger_state is not None else load_prediction_paper_ledger(
         path=ledger_path,
         initial_capital=rt_cfg.prediction_paper_capital_usd,
@@ -781,7 +807,7 @@ def enforce_prediction_live_order_guard(
 
     gate = evaluate_prediction_live_gate(
         ledger_state=lg,
-        auto_status=auto_status,
+        auto_status=auto,
         cfg=rt_cfg,
         runtime_config_path=runtime_config_path,
         secrets_path=secrets_path,
@@ -802,18 +828,18 @@ def enforce_prediction_live_order_guard(
             "error": f"实盘门禁拦截：尚未满足全部 5 重安全条件（未通过：{', '.join(failed_titles)}）",
         }
 
-    if current_open_exposure_usd is not None:
-        open_exp = _parse_finite_float(current_open_exposure_usd)
-    else:
-        open_exp = _compute_ledger_open_exposure_usd(lg)
-    if open_exp is None or open_exp < 0.0:
+    max_exp = min(max_exp, DEFAULT_MAX_TOTAL_OPEN_EXPOSURE_USD)
+    open_exp = _compute_ledger_open_exposure_usd(lg)
+    reported = _parse_finite_float(current_open_exposure_usd) if current_open_exposure_usd is not None else 0.
+    if open_exp is None or reported is None or reported < 0.0:
         return {
             "ok": False,
             "code": "NON_FINITE_EXPOSURE",
             "gate": gate,
-            "error": "实盘风控拦截：当前在途敞口存在非有限数值，拒绝下单",
+            "error": "敞口金额或未结持仓状态无效，拒绝下单",
         }
 
+    open_exp = max(open_exp, reported)
     projected_exp = open_exp + stk
     if not math.isfinite(projected_exp) or projected_exp > max_exp + 1e-9:
         return {
@@ -826,15 +852,15 @@ def enforce_prediction_live_order_guard(
             "error": f"实盘风控拦截：在途总敞口 ${projected_exp:.2f} 超出硬上限 ${max_exp:.2f}",
         }
 
+    if (rt_cfg.prediction_live_enabled is not True or rt_cfg.prediction_auto_enabled is not False
+            or provider != rt_cfg.prediction_live_provider or auto.get("running", False) is not False
+            or auto.get("enabled", False) is not False):
+        return {"ok": False, "code": "LIVE_AUTHORIZATION_INVALID", "gate": gate,
+                "error": "预测实盘授权未开启、渠道不符或模拟自动仍在运行"}
     return {
-        "ok": True,
-        "code": "OK",
-        "provider": gate["provider"],
-        "stake_usd": round(stk, 4),
-        "open_exposure_usd": round(open_exp, 4),
-        "projected_exposure_usd": round(projected_exp, 4),
-        "max_total_open_exposure_usd": round(max_exp, 4),
-        "hard_single_order_cap_usd": HARD_SINGLE_ORDER_CAP_USD,
+        "ok": False,
+        "code": "LIVE_EXPOSURE_UNVERIFIED",
+        "error": "缺少同一实盘账户的持仓和未结委托证明，禁止签名和提交",
         "gate": gate,
     }
 
@@ -920,12 +946,6 @@ def preview_or_submit_clob_maker_order(
 
     # 1) 解析实时 L2 盘口（严禁使用 0.49/0.51 假默认值）
     eff_book = dict(order_book) if isinstance(order_book, dict) else None
-    if eff_book is None and (best_bid is None or best_ask is None) and clob_client is not None:
-        fetch_bk = getattr(clob_client, "fetch_clob_book", None)
-        if callable(fetch_bk):
-            fetched_bk = fetch_bk(str(token_id or "").strip())
-            if isinstance(fetched_bk, dict) and fetched_bk:
-                eff_book = fetched_bk
 
     bid_val = _parse_finite_float(best_bid if best_bid is not None else (eff_book.get("best_bid") if eff_book else None))
     ask_val = _parse_finite_float(best_ask if best_ask is not None else (eff_book.get("best_ask") if eff_book else None))
@@ -1038,26 +1058,16 @@ def preview_or_submit_clob_maker_order(
                 "error": f"限价偏离参考价过大 ({ref_dev_bps:.1f}bps > {max_dev_bps:.1f}bps)",
             }
 
-    # 5) 动态费率查询（接入 fetch_clob_fee_rate_bps，实盘模式禁止静默写死 0）
+    # 5) 手填费率和演练默认值均未经核实。资格与敞口通过前不请求外部客户端。
     resolved_fee_bps: int | None = None
     fee_verified = False
     if fee_rate_bps is not None:
         if isinstance(fee_rate_bps, bool):
             return {"ok": False, "code": "INVALID_FEE_RATE", "mode": "BLOCKED", "error": "非法 fee_rate_bps"}
         f_val = _parse_finite_float(fee_rate_bps)
-        if f_val is None or f_val < 0 or f_val > 10_000:
+        if f_val is None or not f_val.is_integer() or f_val < 0 or f_val > 10_000:
             return {"ok": False, "code": "INVALID_FEE_RATE", "mode": "BLOCKED", "error": "非法 fee_rate_bps"}
-        resolved_fee_bps = int(round(f_val))
-        fee_verified = True
-    else:
-        fee_client = clob_client
-        if fee_client is None and not dry_run:
-            fee_client = PolymarketClient(timeout=4.0)
-        if fee_client is not None and callable(getattr(fee_client, "fetch_clob_fee_rate_bps", None)):
-            fetched_fee = fee_client.fetch_clob_fee_rate_bps(str(token_id or "").strip())
-            if fetched_fee is not None and int(fetched_fee) >= 0:
-                resolved_fee_bps = int(fetched_fee)
-                fee_verified = True
+        resolved_fee_bps = int(f_val)
 
     gate = evaluate_prediction_live_gate(
         ledger_state=ledger_state,
@@ -1097,7 +1107,7 @@ def preview_or_submit_clob_maker_order(
             "fee_rate_verified": fee_verified,
             "message": (
                 f"已生成 EIP-712 Maker Post-Only 演练单（限价 {maker_q['maker_limit_price']*100:.1f}¢ · "
-                f"预计节省滑点 {maker_q['estimated_slippage_saved_bps']:.0f}bps · 未向链上广播）"
+                f"预计节省滑点 {maker_q['estimated_slippage_saved_bps']:.0f}bps · 费率未核验 · 未向链上广播）"
             ),
         }
 
@@ -1119,16 +1129,25 @@ def preview_or_submit_clob_maker_order(
         allow_env_key_for_test=allow_env_key_for_test,
     )
     if not guard.get("ok"):
+        # 动态费率请求也被拦截时同时报告资金守卫的原始拒绝原因。
+        fee_blocked = resolved_fee_bps is None and clob_client is not None and gate.get("live_unlocked") is True
         return {
             "ok": False,
-            "code": str(guard.get("code") or "LIVE_GATE_BLOCKED"),
+            "code": "FEE_RATE_UNAVAILABLE" if fee_blocked else str(guard.get("code") or "LIVE_GATE_BLOCKED"),
+            "guard_code": guard.get("code"),
+            "fee_rate_verified": False,
             "mode": "BLOCKED",
             "gate": guard.get("gate") or gate,
             "maker_quote": maker_q,
-            "error": str(guard.get("error") or "实盘风控闸口拦截"),
+            "error": ("费率未核验，" if fee_blocked else "") + str(guard.get("error") or "实盘风控闸口拦截"),
         }
 
-    if resolved_fee_bps is None:
+    fetch_fee = getattr(clob_client, "fetch_clob_fee_rate_bps", None)
+    actual_fee = fetch_fee(str(token_id or "").strip()) if callable(fetch_fee) else None
+    if type(actual_fee) is int and 0 <= actual_fee <= 10_000 and resolved_fee_bps in (None, actual_fee):
+        resolved_fee_bps = actual_fee
+        fee_verified = True
+    if not fee_verified:
         return {
             "ok": False,
             "code": "FEE_RATE_UNAVAILABLE",

@@ -11,6 +11,10 @@ public sealed class OobePreferences
     public string Persona { get; set; } = "novice";
     /// <summary>home | market | engine | research</summary>
     public string DefaultWorkspace { get; set; } = "home";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string StartupMode => Completed && OobeVersion >= 3 && Persona == "novice" ? "novice" : "dev";
+    public string StrategyFilter { get; set; } = "all";
+    public string Market { get; set; } = "tradfi-broker";
     public bool ThemeDark { get; set; } = true;
     public string Language { get; set; } = "zh-CN";
     public string CompletedAtUtc { get; set; } = string.Empty;
@@ -48,7 +52,7 @@ public static class FirstRunDetector
     public static void SaveCompleted(OobePreferences prefs)
     {
         prefs.Completed = true;
-        prefs.OobeVersion = 2;
+        prefs.OobeVersion = 3;
         if (string.IsNullOrWhiteSpace(prefs.CompletedAtUtc))
             prefs.CompletedAtUtc = DateTime.UtcNow.ToString("O");
         DesktopPaths.WriteJsonAtomic(OobeFileName, prefs, indented: true);
@@ -72,7 +76,7 @@ public static class FirstRunDetector
             if (File.Exists(pyExe))
             {
                 string pyVer = "3.12";
-                string pkgVer = "0.41.0";
+                string pkgVer = "0.42.0";
                 if (File.Exists(manifestPath))
                 {
                     try
@@ -101,7 +105,7 @@ public static class FirstRunDetector
         return new EmbeddedEngineInfo(
             false,
             "local-venv",
-            "0.41.0",
+            "0.42.0",
             string.Empty,
             "检测到本地开发/独立 Python 引擎环境（自动守护拉起）");
     }

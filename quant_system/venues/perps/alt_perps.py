@@ -35,6 +35,8 @@ from quant_system.venues.perps.base import (
     is_order_not_found_error,
     normalize_open_order_record,
     normalize_perp_client_order_id,
+    observed_funding_pct,
+    observed_perp_prices,
     parse_bool_flag,
     quantize_step,
     unconfigured_account_summary,
@@ -166,6 +168,8 @@ class BitgetOmniAdapter(BaseOmniPerpAdapter):
             index = to_float(r.get("indexPrice"), mark)
             fr = to_float(r.get("fundingRate"), 0.0)
             out[sym] = {
+                "observed_funding_pct": observed_funding_pct(r.get("fundingRate")),
+                **observed_perp_prices(r.get("markPrice"), r.get("indexPrice")),
                 "symbol": sym, "mark_price": mark, "index_price": index,
                 "basis_bps": round(((mark - index) / index * 10000.0) if index > 1e-12 else 0.0, 2),
                 "last_funding_rate": fr, "last_funding_pct": round(fr * 100.0, 4),
@@ -667,6 +671,8 @@ class GateIOOmniAdapter(BaseOmniPerpAdapter):
             index = to_float(r.get("index_price"), mark)
             fr = to_float(r.get("funding_rate"), 0.0)
             out[sym] = {
+                "observed_funding_pct": observed_funding_pct(r.get("funding_rate")),
+                **observed_perp_prices(r.get("mark_price"), r.get("index_price")),
                 "symbol": sym, "mark_price": mark, "index_price": index,
                 "basis_bps": round(((mark - index) / index * 10000.0) if index > 1e-12 else 0.0, 2),
                 "last_funding_rate": fr, "last_funding_pct": round(fr * 100.0, 4),
@@ -697,7 +703,10 @@ class GateIOOmniAdapter(BaseOmniPerpAdapter):
                 oldest = to_float(lst[0].get("open_interest_usd") or lst[0].get("open_interest"), 0.0)
                 latest = to_float(lst[-1].get("open_interest_usd") or lst[-1].get("open_interest"), 0.0)
                 chg = ((latest - oldest) / oldest * 100.0) if oldest > 1e-12 else 0.0
-                return {"symbol": sym, "open_interest": round(to_float(lst[-1].get("open_interest"), 0.0), 4), "open_interest_usd": round(latest, 2), "oi_change_pct": round(chg, 3), "period": period}
+                usd = to_float(lst[-1].get("open_interest_usd"), -1.0)
+                return {"symbol": sym, "open_interest": round(to_float(lst[-1].get("open_interest"), 0.0), 4),
+                        "observed_open_interest_usd": usd if usd >= 0 else None,
+                        "open_interest_usd": round(latest, 2), "oi_change_pct": round(chg, 3), "period": period}
         except Exception:  # noqa: BLE001
             pass
         return self._empty_oi(sym, period)
@@ -1048,6 +1057,8 @@ class KuCoinOmniAdapter(BaseOmniPerpAdapter):
             index = to_float(r.get("indexPrice"), mark)
             fr = to_float(r.get("fundingFeeRate"), 0.0)
             out[sym] = {
+                "observed_funding_pct": observed_funding_pct(r.get("fundingFeeRate")),
+                **observed_perp_prices(r.get("markPrice"), r.get("indexPrice")),
                 "symbol": sym, "mark_price": mark, "index_price": index,
                 "basis_bps": round(((mark - index) / index * 10000.0) if index > 1e-12 else 0.0, 2),
                 "last_funding_rate": fr, "last_funding_pct": round(fr * 100.0, 4),
@@ -1401,6 +1412,9 @@ class HyperliquidOmniAdapter(BaseOmniPerpAdapter):
             oracle = to_float(ctx.get("oraclePx"), mark)
             fr_1h = to_float(ctx.get("funding"), 0.0)
             out[sym] = {
+                "observed_funding_pct": observed_funding_pct(ctx.get("funding")),
+                **observed_perp_prices(ctx.get("markPx"), ctx.get("oraclePx")),
+                "observed_funding_interval_sec": 3600,
                 "symbol": sym, "mark_price": mark, "index_price": oracle,
                 "basis_bps": round(((mark - oracle) / oracle * 10000.0) if oracle > 1e-12 else 0.0, 2),
                 "last_funding_rate": fr_1h * 8.0, "last_funding_pct": round(fr_1h * 8.0 * 100.0, 4),

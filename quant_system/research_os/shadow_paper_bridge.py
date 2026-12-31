@@ -9,14 +9,17 @@
 
 from __future__ import annotations
 
+import ast
+import copy
 import hashlib
 import json
 import math
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import numpy as np
 
@@ -26,6 +29,7 @@ from quant_system.io_utils import FileLock, atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
 from quant_system.research_os.cta_engine import run_pure_math_cta_pipeline
 from quant_system.research_os.cta_execution import plan_cta_execution_slices
+from quant_system.research_os.data_warehouse import _INTERVAL_SEC, check_panel_timing, load_rich_bars_many
 from quant_system.research_os.factor_lab import compile_and_eval_factor
 from quant_system.research_os.orderflow_features import extract_microstructure_features
 from quant_system.research_os.purged_validation import ledoit_wolf_sharpe_diff_test
@@ -35,10 +39,21 @@ from quant_system.research_os.service import (
     resolve_universe_panel,
 )
 from quant_system.research_os.two_stage_sim import _build_signal_z
+from quant_system.runtime_config import RuntimeConfigConflict, read_strict_settings_json
 
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _arena_domain(recipe: Mapping[str, Any]) -> tuple[str, str]:
+    market = str(recipe.get("market") or "tradfi")
+    return market.removesuffix("_50").removesuffix("_broad"), str(recipe.get("interval") or "15m")
+
+
+def _cross_section_required(formula: str) -> bool:
+    return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id.startswith("cs_")
+               for n in ast.walk(ast.parse(formula, mode="eval")))
 
 
 def _try_fetch_live_quotes(market: str, symbols: list[str], fallback_prices: Mapping[str, float]) -> tuple[dict[str, Quote], str]:
@@ -52,15 +67,15 @@ def _try_fetch_live_quotes(market: str, symbols: list[str], fallback_prices: Map
             from quant_system.broker.schwab_client import SchwabClient
 
             sc = SchwabClient()
-            live = sc.quotes(symbols[:25])
+            live = sc.quotes(symbols[:25], require_realtime=True)
+            now = datetime.now(timezone.utc)
             if live:
                 for sym, q in live.items():
                     px = float(q.last or q.mid or 0.0)
-                    if px > 0:
-                        bid = float(q.bid) if float(q.bid or 0.0) > 0 else px * 0.9998
-                        ask = float(q.ask) if float(q.ask or 0.0) > 0 else px * 1.0002
-                        quotes[sym.upper()] = Quote(symbol=sym.upper(), bid=bid, ask=ask, last=px, timestamp=now)
-                if quotes:
+                    if (px > 0 and math.isfinite(px) and q.symbol == sym.upper() and 0 < q.bid <= q.ask and math.isfinite(q.ask)
+                            and q.timestamp.tzinfo is not None and 0 <= (now - q.timestamp).total_seconds() <= 15):
+                        quotes[sym.upper()] = q
+                if quotes and all(s.upper() in quotes for s in symbols):
                     src = "schwab_live_quotes"
         except Exception:
             pass
@@ -91,7 +106,9 @@ class ShadowPaperBridge:
         self.warehouse_path = Path(warehouse_path) if warehouse_path is not None else (self.base_dir / "market_warehouse.duckdb")
         self.ledger_path = self.base_dir / "shadow_paper_ledger.json"
         self.state_path = self.base_dir / "shadow_paper_state.json"
+        self.state_generation_path = self.base_dir / "shadow_state_generation.json"
         self.candidates_path = self.base_dir / "live_candidates.json"
+        self.review_steps_path = self.base_dir / "shadow_review_steps.json"
         self.arena_state_path = self.base_dir / "shadow_arena_state.json"
         self._state_lock_path = self.base_dir / ".shadow_paper_state.lock"
         self._arena_lock_path = self.base_dir / ".shadow_arena_state.lock"
@@ -119,6 +136,10 @@ class ShadowPaperBridge:
             "recent_trades": [],
             "last_step_errors": [],
             "parity_history": [],
+            "deployment_start_step": 0,
+            "activation_seq": 0,
+            "approved_step": None,
+            "rejected_step": None,
             "last_parity_audit": None,
             "expected_benchmarks": {
                 "oos_return_pct": 0.0,
@@ -130,15 +151,76 @@ class ShadowPaperBridge:
     def _load_state(self) -> dict[str, Any]:
         st = self._default_state()
         raw = safe_read_json(self.state_path, default={})
+        self._saved_state_id = self._evidence_id(raw)
+        self._state_generation = raw.get("state_generation", 0) if isinstance(raw, dict) else None
         if isinstance(raw, dict):
             for k in st:
                 if k in raw:
                     st[k] = raw[k]
         return st
 
-    def _save_state(self) -> None:
-        with FileLock(self._state_lock_path):
-            atomic_write_json(self.state_path, self._state)
+    def _check_expected(self, expected: Mapping[str, Any] | None) -> None:
+        if expected is None:
+            return
+        if (not isinstance(expected, Mapping) or set(expected) != {"deployment_id", "state_generation"}
+                or not isinstance(expected["deployment_id"], str) or not expected["deployment_id"].strip()
+                or type(expected["state_generation"]) is not int or expected["state_generation"] < 0):
+            raise ValueError("影跑部署条件无效")
+        if (expected["deployment_id"] != self._state["deployment_id"]
+                or expected["state_generation"] != self._state_generation or not self._state_is_current()):
+            raise RuntimeConfigConflict("影跑部署或代次已变化，请刷新后重新确认")
+
+    @contextmanager
+    def _updating_state(self, expected: Mapping[str, Any] | None = None):
+        # 在动账前核对版本，整拍串行，避免旧实例回写覆盖新部署或新审核。
+        with self._lock, FileLock(self._state_lock_path):
+            self._check_expected(expected)
+            if expected is None and not self._state_is_current():
+                raise RuntimeError("影跑状态已被其他实例更新，请重新加载")
+            yield
+
+    def _save_state(self, *, commit_guard: Callable[[], None] | None = None) -> None:
+        generation = self._state_generation + 1
+        payload = dict(self._state, state_generation=generation)
+        state_id = self._evidence_id(payload)
+        marker = {key: payload[key] for key in ("state_generation", "deployment_id", "step_count", "activation_seq")}
+        # 先写独立代次。中途断电或只恢复一份文件时，旧状态只能查看，不能审批。
+        try:
+            previous = safe_read_json(self.state_generation_path, default=None) if commit_guard is not None else None
+            try:
+                atomic_write_json(self.state_generation_path, dict(marker, state_id=state_id), before_replace=commit_guard)
+            except OSError:
+                if self._state["active"]:
+                    raise
+            try:
+                atomic_write_json(self.state_path, payload, before_replace=commit_guard)
+            except RuntimeConfigConflict:
+                # 整段持有状态文件锁。仅撤回本次已写入、但部署未提交的代次。
+                if previous is None:
+                    self.state_generation_path.unlink(missing_ok=True)
+                else:
+                    atomic_write_json(self.state_generation_path, previous)
+                raise
+        except Exception:
+            # 不让未写入的启用、部署或裁决在当前进程继续生效。
+            self._state = self._load_state()
+            raise
+        self._saved_state_id = state_id
+        self._state_generation = generation
+
+    def _state_is_current(self) -> bool:
+        raw = safe_read_json(self.state_path, default=None) if self.state_path.exists() else {}
+        if not isinstance(raw, dict) or self._saved_state_id != self._evidence_id(raw):
+            return False
+        if not self.state_generation_path.exists():
+            # 首次建账和旧版仅在下一次正常写入时升级，不在读取时追认缺失的代次。
+            return "state_generation" not in raw
+        head = safe_read_json(self.state_generation_path, default=None)
+        return (isinstance(head, dict)
+                and all(type(head.get(k)) is int and type(raw.get(k)) is int and head[k] == raw[k]
+                        for k in ("state_generation", "activation_seq", "step_count"))
+                and self._state_generation > 0 and head.get("deployment_id") == raw.get("deployment_id")
+                and head.get("state_id") == self._saved_state_id)
 
     def _broker(self) -> PaperBroker:
         return PaperBroker(
@@ -146,11 +228,27 @@ class ShadowPaperBridge:
             initial_capital=self.initial_capital,
             max_gross_leverage=1.0,
             fee_bps=3.0,
+            clock=lambda: datetime.now(timezone.utc),
         )
 
-    def deploy_recipe(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def _archive_ledger(self) -> bool:
+        if not self.ledger_path.is_file():
+            return True
+        folder = self.base_dir / "archive" / uuid.uuid4().hex
+        try:
+            folder.mkdir(parents=True)
+            self.ledger_path.rename(folder / self.ledger_path.name)
+        except OSError:
+            return False
+        return True
+
+    def deploy_recipe(
+        self, payload: Mapping[str, Any], *, commit_guard: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
         """将研究台/AI 调度台选出的纯数学 CTA 配方一键热部署至隔离模拟盘影跑（兼容扁平或嵌套 recipe 载荷与 crypto_broad）。"""
-        with self._lock:
+        with self._updating_state():
+            if commit_guard is not None:
+                commit_guard()
             nested = payload.get("recipe") if isinstance(payload.get("recipe"), Mapping) else {}
             src: dict[str, Any] = {
                 **dict(nested),
@@ -182,16 +280,19 @@ class ShadowPaperBridge:
                 "high_vol_scale": max(0.1, min(1.0, float(src.get("high_vol_scale", 0.35)))),
                 "allow_short": False,  # PaperBroker 为严格现货/多头无裸卖空隔离账本
             }
-            reset_book = bool(src.get("reset_ledger", False))
-            if reset_book and self.ledger_path.is_file():
-                try:
-                    self.ledger_path.unlink()
-                except OSError:
-                    pass
+            reset_book = src.get("reset_ledger", False)
+            if type(reset_book) is not bool:
+                return {"ok": False, "error": "重置选项必须为布尔值"}
+            if reset_book:
+                if commit_guard is not None:
+                    return {"ok": False, "error": "自动部署不能重置已有模拟账本"}
+                if not self._archive_ledger():
+                    return {"ok": False, "error": "原模拟账本归档失败，未切换配方"}
                 self._state = self._default_state()
 
             self._state["active"] = True
             self._state["deployment_id"] = f"shadow-{uuid.uuid4().hex[:8]}"
+            self._state.update(parity_history=[], last_parity_audit=None, deployment_start_step=self._state["step_count"])
             self._state["deployed_utc"] = _utc_now_iso()
             self._state["recipe"] = recipe
             self._state["expected_benchmarks"] = {
@@ -201,12 +302,12 @@ class ShadowPaperBridge:
             }
             # 确保独立账本立即初始化
             self._broker()
-            self._save_state()
+            self._save_state(commit_guard=commit_guard)
             return self.get_status()
 
     def deploy_factor_strategy(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """将研究台「因子研究 / 快速回测」产出的自定义 AST 公式部署至隔离模拟盘前向影跑。"""
-        with self._lock:
+        with self._updating_state():
             formula = str(payload.get("formula") or "").strip()
             if not formula or len(formula) > 400:
                 return {"ok": False, "error": "因子公式不能为空且长度需不超过 400 字符"}
@@ -247,15 +348,17 @@ class ShadowPaperBridge:
                 "no_trade_band": 0.03,
                 "allow_short": False,
             }
-            if bool(payload.get("reset_ledger", True)) and self.ledger_path.is_file():
-                try:
-                    self.ledger_path.unlink()
-                except OSError:
-                    pass
+            reset_book = payload.get("reset_ledger", True)
+            if type(reset_book) is not bool:
+                return {"ok": False, "error": "重置选项必须为布尔值"}
+            if reset_book:
+                if not self._archive_ledger():
+                    return {"ok": False, "error": "原模拟账本归档失败，未切换配方"}
                 self._state = self._default_state()
 
             self._state["active"] = True
             self._state["deployment_id"] = f"shadow-fac-{uuid.uuid4().hex[:8]}"
+            self._state.update(parity_history=[], last_parity_audit=None, deployment_start_step=self._state["step_count"])
             self._state["deployed_utc"] = _utc_now_iso()
             self._state["recipe"] = recipe
             self._state["expected_benchmarks"] = {
@@ -267,6 +370,60 @@ class ShadowPaperBridge:
             self._save_state()
             return self.get_status()
 
+    @staticmethod
+    def _cta_weights(recipe, panel) -> dict[str, float]:
+        """两条路径始终使用同一份计算和仓位上限。"""
+        mkt, iv = recipe["market"], recipe["interval"]
+        target_weights = {}
+        cta = run_pure_math_cta_pipeline(
+            panel,
+            market="tradfi" if mkt.startswith("tradfi") else "crypto",
+            interval=iv,
+            top_k=int(recipe.get("top_k", 3)),
+            allow_short=False,
+            w_csmom=float(recipe.get("w_csmom", 0.35)),
+            w_tsmom=float(recipe.get("w_tsmom", 0.35)),
+            w_orderflow=float(recipe.get("w_orderflow", 0.20)),
+            w_oi_fr=float(recipe.get("w_oi_fr", 0.10)),
+            w_carry=float(recipe.get("w_carry", 0.15)),
+            corr_cluster_threshold=float(recipe.get("corr_cluster_threshold", 0.70)),
+            rebalance_bars=int(recipe.get("rebalance_bars", 12)),
+            no_trade_band=float(recipe.get("no_trade_band", 0.04)),
+            mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
+            recency_gate=bool(recipe.get("recency_gate", False)),
+            elite_factor_formulas=recipe.get("elite_factor_formulas"),
+            elite_blend_weight=float(recipe.get("elite_blend_weight", 0.28)),
+            rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
+            trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
+            high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
+        )
+        if not cta.get("ok"):
+            raise ValueError(str(cta.get("error") or "影跑权重计算失败"))
+
+        # 提取目标多头权重字典（归一化至 <= 0.95 保留 5% 现金缓冲）
+        for pos in cta.get("latest_sim_allocation") or []:
+            if pos.get("side") == "LONG":
+                target_weights[str(pos["symbol"]).upper()] = float(pos["weight_pct"]) / 100.0
+        w_tot = sum(target_weights.values())
+        if w_tot > 0.95:
+            scale = 0.95 / w_tot
+            target_weights = {k: round(v * scale, 4) for k, v in target_weights.items()}
+        return target_weights
+
+    @staticmethod
+    def _evidence_id(value: Any) -> str:
+        raw = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _audit_id(self, state: Mapping[str, Any]) -> str:
+        fields = [state.get(k) for k in (
+            "active", "activation_seq",
+            "deployment_id", "recipe", "step_count", "parity_history", "expected_benchmarks",
+            "slippage_samples_bps", "last_step_bar_ts", "deployment_start_step",
+            "max_drawdown_pct", "equity_curve", "peak_equity_usd", "initial_capital",
+        )]
+        return self._evidence_id([fields, safe_read_json(self.ledger_path, default=None)])
+
     def _compute_factor_target_weights(
         self,
         recipe: Mapping[str, Any],
@@ -274,6 +431,8 @@ class ShadowPaperBridge:
         panel_override: Mapping[str, list[dict[str, Any]]] | None = None,
         as_of_ts: int | None = None,
         return_last_ts: bool = False,
+        held_at_step: bool | None = None,
+        captured_panel: dict | None = None,
     ) -> tuple[Any, ...]:
         """按与 two_stage_sim.py 100% 同源的 _build_signal_z 规则计算最新前向仓位权重（杜绝 Double Z-score，支持 PIT 截断）。"""
         mkt = str(recipe.get("market") or "tradfi")
@@ -303,6 +462,8 @@ class ShadowPaperBridge:
             return (*err_res, 0) if return_last_ts else err_res
 
         last_ts_bar = int(bars[-1].get("t") or 0)
+        if captured_panel is not None:
+            captured_panel[sym] = bars
         fields = extract_microstructure_features(bars)["fields"]
         sig_z = _build_signal_z(formula, fields, direction)
         if sig_z.size == 0 or not math.isfinite(float(sig_z[-1])):
@@ -311,11 +472,12 @@ class ShadowPaperBridge:
         z_now = float(sig_z[-1])
 
         # 滞回信号（隔离纸盘采用多头现货口径，保留 10% 现金缓冲）
-        broker = self._broker()
-        currently_held = sym in broker.positions() and broker.positions()[sym].quantity > 1e-6
+        if held_at_step is None:
+            positions = self._broker().positions()
+            held_at_step = sym in positions and positions[sym].quantity > 1e-6
         if z_now >= entry_z:
             tgt_w = 0.85
-        elif currently_held and z_now >= exit_z:
+        elif held_at_step and z_now >= exit_z:
             tgt_w = 0.85
         else:
             tgt_w = 0.0
@@ -441,10 +603,17 @@ class ShadowPaperBridge:
         max_slip_drift = 15.0
         checks = {
             "has_recipe": isinstance(recipe, dict),
+            "active": src.get("active") is True,
             "steps_ok": step_count >= min_steps,
+            "fills_observed": any(r.get("orders", 0) > 0 for r in (src.get("parity_history") or [])),
             "drawdown_ok": max_dd_pct <= max_dd_limit,
             "slippage_ok": slip_drift <= max_slip_drift,
-            "parity_clean": parity_verdict in {"VERIFIED_CLEAN", "DRIFT_WARNING"},
+            "parity_clean": parity_verdict == "VERIFIED_CLEAN" and (last_parity or {}).get("weight_l1_drift") == 0,
+            "timing_verified": (
+                (last_parity or {}).get("timing_verified") is True
+                and last_parity.get("checked_steps", 0) == len(src.get("parity_history") or []) >= min_steps
+                and last_parity.get("evidence_id") == self._audit_id(src)
+            ),
             "decay_clean": not bool(alpha_decay["decay_alert"]),
         }
         ready = all(checks.values())
@@ -470,14 +639,95 @@ class ShadowPaperBridge:
         raw = safe_read_json(self.candidates_path, default=[])
         return list(raw) if isinstance(raw, list) else []
 
-    def promote_to_live_candidate(self, *, note: str = "", force: bool = False) -> dict[str, Any]:
-        """将当前模拟盘前向影跑策略导出为带 SHA-256 指纹的「实盘待人工审批候选策略包」。"""
+    def review_queue(self, verify_id: str = "") -> list[dict[str, Any]]:
+        """只向展示副本补充可操作状态，原始凭证不参与任何改写。"""
         with self._lock:
+            items = self.list_live_candidates()
+            current = self._state_is_current()
+            audit = self._state.get("last_parity_audit") or {}
+            result = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                metrics = item.get("shadow_metrics") if isinstance(item.get("shadow_metrics"), dict) else {}
+                steps = metrics.get("step_count")
+                reason = "LEGACY" if item.get("status") == "pending_approval" else ""
+                if item.get("status") == "pending_human_approval":
+                    if item.get("preview_only") is True:
+                        reason = "PREVIEW"
+                    elif item.get("preview_only") is not False or not item.get("package_id") or not item.get("evidence_id"):
+                        reason = "LEGACY"
+                    elif metrics.get("gate_passed") is not True or type(steps) is not int or steps < 5:
+                        reason = "GATE_NOT_PASSED"
+                    elif (not current or steps != self._state.get("step_count")
+                          or item.get("deployment_id") != self._state.get("deployment_id")
+                          or item.get("recipe") != self._state.get("recipe")
+                          or item.get("evidence_id") != audit.get("evidence_id")
+                          or item["package_id"] != self._evidence_id({k: v for k, v in item.items() if k != "package_id"})
+                          or self._evidence_reviewed(items)):
+                        reason = "STALE_EVIDENCE"
+                    elif verify_id and item.get("candidate_id") == verify_id:
+                        if not self.get_status()["live_promotion"]["ready"]:
+                            reason = "GATE_NOT_PASSED"
+                        elif not self._approval_proof_current():
+                            reason = "STALE_EVIDENCE"
+                result.append(dict(item, review_block=reason))
+            return result
+
+    def _review_steps(self, items: list[dict[str, Any]]) -> dict[str, int]:
+        """仅保留每个部署已裁决的最大步数，独立于预览滚动和暂停次数。"""
+        steps = safe_read_json(self.review_steps_path, default=None) if self.review_steps_path.exists() else {}
+        if not isinstance(steps, dict) or any(type(v) is not int or v < 5 for v in steps.values()):
+            raise ValueError("影跑审批记录不完整，禁止重新审批")
+        for item in items:
+            if (not isinstance(item, dict) or item.get("preview_only") is not False
+                    or item.get("status") not in ("approved", "rejected")):
+                continue
+            deployment = item.get("deployment_id")
+            count = (item.get("shadow_metrics") or {}).get("step_count")
+            if deployment and type(count) is int and count >= 5:
+                steps[deployment] = max(steps.get(deployment, 0), count)
+        return steps
+
+    def _save_candidates(self, items: list[dict[str, Any]]) -> None:
+        steps = self._review_steps(items)
+        if steps:
+            atomic_write_json(self.review_steps_path, steps)
+        atomic_write_json(self.candidates_path, items[:30])
+
+    def _evidence_reviewed(self, items: list[dict[str, Any]]) -> bool:
+        """同时核对两份记录，避免只恢复其中一份就能重复审批。"""
+        step = self._state["step_count"]
+        if (step in (self._state.get("approved_step"), self._state.get("rejected_step"))
+                or step <= self._review_steps(items).get(self._state["deployment_id"], -1)):
+            return True
+        evidence = (self._state.get("last_parity_audit") or {}).get("evidence_id")
+        return bool(evidence) and any(
+            isinstance(item, dict) and item.get("evidence_id") == evidence
+            and item.get("preview_only") is False and item.get("status") in ("approved", "rejected")
+            for item in items
+        )
+
+    def promote_to_live_candidate(
+        self, *, note: str = "", force: bool = False, expected: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """将当前模拟盘前向影跑策略导出为带 SHA-256 指纹的「实盘待人工审批候选策略包」。"""
+        with self._lock, FileLock(self._state_lock_path), FileLock(self._candidates_lock_path):
+            self._check_expected(expected)
+            if expected is None and not self._state_is_current():
+                return {"ok": False, "code": "STALE_STATE", "error": "影跑状态已更新，请重新加载"}
             status = self.get_status()
             recipe = status.get("recipe")
             if not isinstance(recipe, dict):
                 return {"ok": False, "error": "当前尚未在模拟盘前向影跑中部署策略，无法生成实盘候选包"}
             promo = status.get("live_promotion") or {}
+            if type(force) is not bool:
+                return {"ok": False, "error": "预览选项必须为布尔值"}
+            items = self.list_live_candidates()
+            if not force and self._evidence_reviewed(items):
+                return {"ok": False, "code": "ALREADY_REVIEWED", "error": "当前影跑证据已审批"}
+            if promo.get("ready") and not self._approval_proof_current():
+                return {"ok": False, "code": "STALE_EVIDENCE", "error": "原始凭证无法复验，请重新审核"}
             if not force and not promo.get("ready"):
                 checks = promo.get("checks") or {}
                 p_verdict = str(promo.get("parity_verdict") or "UNAUDITED")
@@ -503,6 +753,9 @@ class ShadowPaperBridge:
                 "status": "pending_human_approval",
                 "requires_human_unlock": True,
                 "fingerprint_sha256": fp_hash,
+                "preview_only": force is True or not promo.get("ready"),
+                "live_execution_enabled": False,
+                "evidence_id": (self._state.get("last_parity_audit") or {}).get("evidence_id"),
                 "deployment_id": status.get("deployment_id", ""),
                 "strategy_type": str(recipe.get("strategy_type") or "pure_math_cta"),
                 "label_cn": str(recipe.get("label_cn") or recipe.get("id") or "研究台候选策略"),
@@ -522,10 +775,9 @@ class ShadowPaperBridge:
                 },
                 "note": str(note or "").strip()[:240],
             }
-            items = self.list_live_candidates()
+            cand["package_id"] = self._evidence_id(cand)
             items.insert(0, cand)
-            with FileLock(self._candidates_lock_path):
-                atomic_write_json(self.candidates_path, items[:30])
+            self._save_candidates(items)
             return {
                 "ok": True,
                 "candidate": cand,
@@ -549,22 +801,35 @@ class ShadowPaperBridge:
         if dec not in {"approve", "approved", "reject", "rejected"}:
             return {"ok": False, "code": "INVALID_DECISION", "error": "审批决策仅支持 approve 或 reject"}
         new_status = "approved" if dec in {"approve", "approved"} else "rejected"
-        if new_status == "approved" and not confirm_approval:
+        if new_status == "approved" and confirm_approval is not True:
             return {
                 "ok": False,
                 "code": "APPROVAL_CONFIRM_REQUIRED",
                 "error": "批准实盘候选包必须显式传入 confirm_approval=True 二次确认，禁止无确认普通 POST 直接审批。",
             }
-        with self._lock:
+        with self._lock, FileLock(self._state_lock_path), FileLock(self._candidates_lock_path):
             items = self.list_live_candidates()
             target = None
             for it in items:
                 if isinstance(it, dict) and str(it.get("candidate_id") or "") == cid:
+                    if it.get("status") != "pending_human_approval":
+                        return {"ok": False, "code": "ALREADY_REVIEWED", "error": "该候选已经完成审批"}
                     if new_status == "approved":
                         sm = it.get("shadow_metrics") if isinstance(it.get("shadow_metrics"), dict) else {}
-                        gate_passed = bool(sm.get("gate_passed"))
-                        steps = int(sm.get("step_count") or 0)
-                        if (not gate_passed) or steps < 5:
+                        gate_passed = sm.get("gate_passed") is True
+                        steps = sm.get("step_count")
+                        audit = self._state.get("last_parity_audit") or {}
+                        if (not gate_passed or type(steps) is not int or steps < 5
+                                or self._evidence_reviewed(items)
+                                or not self._state_is_current()
+                                or it.get("package_id") != self._evidence_id({k: v for k, v in it.items() if k != "package_id"})
+                                or it.get("preview_only") is not False
+                                or it.get("deployment_id") != self._state.get("deployment_id")
+                                or it.get("recipe") != self._state.get("recipe")
+                                or steps != self._state.get("step_count")
+                                or it.get("evidence_id") != audit.get("evidence_id")
+                                or not self.get_status()["live_promotion"]["ready"]
+                                or not self._approval_proof_current()):
                             return {
                                 "ok": False,
                                 "code": "GATE_NOT_PASSED",
@@ -573,6 +838,17 @@ class ShadowPaperBridge:
                                     "严禁强制批准（仅允许 reject）。"
                                 ),
                             }
+                        self._state["approved_step"] = steps
+                        self._save_state()
+                    elif it.get("preview_only") is False:
+                        steps = (it.get("shadow_metrics") or {}).get("step_count")
+                        if (not self._state_is_current() or it.get("deployment_id") != self._state["deployment_id"]
+                                or type(steps) is not int or steps != self._state["step_count"] or steps < 5
+                                or it.get("package_id") != self._evidence_id({k: v for k, v in it.items() if k != "package_id"})
+                                or self._evidence_reviewed(items)):
+                            return {"ok": False, "code": "STALE_EVIDENCE", "error": "影跑证据已变更或已经审批"}
+                        self._state["rejected_step"] = steps
+                        self._save_state()
                     it["status"] = new_status
                     it["requires_human_unlock"] = True if new_status != "approved" else False
                     it["live_execution_enabled"] = False
@@ -584,34 +860,52 @@ class ShadowPaperBridge:
                     break
             if target is None:
                 return {"ok": False, "code": "CANDIDATE_NOT_FOUND", "error": f"未找到候选策略包：{cid}"}
-            with FileLock(self._candidates_lock_path):
-                atomic_write_json(self.candidates_path, items[:30])
+            self._save_candidates(items)
             return {
                 "ok": True,
                 "candidate": target,
                 "live_candidates": items[:10],
             }
 
-    def toggle_active(self, enabled: bool) -> dict[str, Any]:
-        with self._lock:
+    def toggle_active(self, enabled: bool, *, expected: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        with self._lock, FileLock(self._state_lock_path):
+            self._check_expected(expected)
+            if type(enabled) is not bool:
+                return {"ok": False, "error": "影跑开关必须为布尔值"}
+            if not enabled and expected is None:
+                # 即使从旧窗口发起暂停，也只操作最新部署。
+                self._state = self._load_state()
+            stale = not self._state_is_current()
+            if stale:
+                if enabled:
+                    return {"ok": False, "code": "STALE_STATE", "error": "影跑状态与代次不符，禁止启用"}
+                head = safe_read_json(self.state_generation_path, default=None)
+                if (not isinstance(head, dict) or type(self._state_generation) is not int
+                        or any(type(head.get(k)) is not int for k in ("state_generation", "activation_seq"))
+                        or any(head.get(k) != self._state[k] for k in ("deployment_id", "step_count"))):
+                    return self.get_status()
+                # 仅同一部署、同一步数允许显式暂停后重新核验，不回拨代次或启停序号。
+                self._state_generation = max(self._state_generation, head["state_generation"])
+                self._state["activation_seq"] = max(self._state["activation_seq"], head["activation_seq"])
             if enabled and not self._state.get("recipe"):
                 return {"ok": False, "error": "尚未部署任何研究台配方，请先一键部署冠军配方"}
-            self._state["active"] = bool(enabled)
+            if stale or enabled is not self._state["active"]:
+                self._state["last_parity_audit"] = None
+                self._state["activation_seq"] += 1
+                self._state["active"] = enabled
             self._save_state()
             return self.get_status()
 
     def reset_ledger(self) -> dict[str, Any]:
-        with self._lock:
-            if self.ledger_path.is_file():
-                try:
-                    self.ledger_path.unlink()
-                except OSError:
-                    pass
+        with self._updating_state():
+            if not self._archive_ledger():
+                return {"ok": False, "error": "原模拟账本归档失败，未重置"}
             recipe_keep = self._state.get("recipe")
             bench_keep = self._state.get("expected_benchmarks")
             self._state = self._default_state()
             if recipe_keep:
                 self._state["recipe"] = recipe_keep
+                self._state["deployment_id"] = f"shadow-{uuid.uuid4().hex[:8]}"
                 self._state["expected_benchmarks"] = bench_keep
             self._broker()
             self._save_state()
@@ -620,14 +914,21 @@ class ShadowPaperBridge:
     def step_forward_paper(
         self,
         *,
+        expected: Mapping[str, Any] | None = None,
         quotes_override: Mapping[str, Quote] | None = None,
         panel_override: Mapping[str, list[dict[str, Any]]] | None = None,
+        commit_guard: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """推进一拍前向模拟盘影跑：重算目标权重 → 按实时盘口执行隔离 PaperBroker 调仓 → 更新 Reality Gap。"""
-        with self._lock:
+        with self._updating_state(expected):
             recipe = self._state.get("recipe")
             if not isinstance(recipe, dict):
                 return {"ok": False, "error": "影跑尚未部署配方，请先部署冠军或自定义纯数学 CTA 配方"}
+            if self._state["active"] is not True:
+                return {"ok": False, "code": "INACTIVE", "error": "影跑已暂停"}
+            history = self._state["parity_history"]
+            if history and history[-1].get("ledger_id") != self._evidence_id(safe_read_json(self.ledger_path, default=None)):
+                return {"ok": False, "code": "LEDGER_CHANGED", "error": "模拟账本与上一步不符，拒绝推进"}
 
             mkt = str(recipe.get("market") or "tradfi")
             iv = str(recipe.get("interval") or "15m")
@@ -637,27 +938,22 @@ class ShadowPaperBridge:
 
             panel_meta_bars: dict[str, list[dict[str, Any]]] = {}
             latest_bar_ts = 0
-            sig_parts: list[str] = []
-
-            if str(recipe.get("strategy_type") or "") == "factor_ast":
-                target_weights, fallback_px, last_z, err, fac_last_ts = self._compute_factor_target_weights(
+            decision_ts = int(datetime.now(timezone.utc).timestamp())
+            held_at_step = False
+            factor_step = str(recipe.get("strategy_type") or "") == "factor_ast"
+            if factor_step:
+                pos = self._broker().positions().get(recipe["symbol"])
+                held_at_step = pos is not None and pos.quantity > 1e-6
+                target_weights, fallback_px, last_z, err, latest_bar_ts = self._compute_factor_target_weights(
                     recipe,
                     panel_override=panel_override,
                     return_last_ts=True,
+                    held_at_step=held_at_step,
+                    captured_panel=panel_meta_bars,
                 )
                 if err:
                     return {"ok": False, "error": err}
-                self._state["last_signal_z"] = last_z
                 panel_syms = list(fallback_px.keys())
-                latest_bar_ts = max(latest_bar_ts, int(fac_last_ts or 0))
-                if panel_override:
-                    for s_k, rows in panel_override.items():
-                        if rows:
-                            latest_bar_ts = max(latest_bar_ts, int(rows[-1].get("t") or 0))
-                            sig_parts.append(f"{s_k}:{rows[-1].get('t')}:{rows[-1].get('c')}")
-                elif fallback_px:
-                    for s_k, px_v in sorted(fallback_px.items()):
-                        sig_parts.append(f"{s_k}:{latest_bar_ts}:{px_v}")
             else:
                 panel, _ = resolve_universe_panel(
                     market=mkt,
@@ -669,40 +965,10 @@ class ShadowPaperBridge:
                 panel_meta_bars = {k: list(v) for k, v in panel.items() if v}
                 for s_k, rows in sorted(panel_meta_bars.items()):
                     latest_bar_ts = max(latest_bar_ts, int(rows[-1].get("t") or 0))
-                    sig_parts.append(f"{s_k}:{rows[-1].get('t')}:{round(float(rows[-1].get('c') or 0.0), 4)}")
-                cta = run_pure_math_cta_pipeline(
-                    panel,
-                    market="tradfi" if mkt.startswith("tradfi") else "crypto",
-                    interval=iv,
-                    top_k=int(recipe.get("top_k", 3)),
-                    allow_short=False,
-                    w_csmom=float(recipe.get("w_csmom", 0.35)),
-                    w_tsmom=float(recipe.get("w_tsmom", 0.35)),
-                    w_orderflow=float(recipe.get("w_orderflow", 0.20)),
-                    w_oi_fr=float(recipe.get("w_oi_fr", 0.10)),
-                    w_carry=float(recipe.get("w_carry", 0.15)),
-                    corr_cluster_threshold=float(recipe.get("corr_cluster_threshold", 0.70)),
-                    rebalance_bars=int(recipe.get("rebalance_bars", 12)),
-                    no_trade_band=float(recipe.get("no_trade_band", 0.04)),
-                    mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
-                    recency_gate=bool(recipe.get("recency_gate", False)),
-                    elite_factor_formulas=recipe.get("elite_factor_formulas"),
-                    elite_blend_weight=float(recipe.get("elite_blend_weight", 0.28)),
-                    rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
-                    trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
-                    high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
-                )
-                if not cta.get("ok"):
-                    return {"ok": False, "error": str(cta.get("error") or "影跑权重计算失败")}
-
-                # 提取目标多头权重字典（归一化至 <= 0.95 保留 5% 现金缓冲）
-                for pos in cta.get("latest_sim_allocation") or []:
-                    if pos.get("side") == "LONG":
-                        target_weights[str(pos["symbol"]).upper()] = float(pos["weight_pct"]) / 100.0
-                w_tot = sum(target_weights.values())
-                if w_tot > 0.95:
-                    scale = 0.95 / w_tot
-                    target_weights = {k: round(v * scale, 4) for k, v in target_weights.items()}
+                try:
+                    target_weights = self._cta_weights(recipe, panel)
+                except ValueError as err:
+                    return {"ok": False, "error": str(err)}
                 fallback_px = {
                     sym.upper(): float(bars[-1]["c"])
                     for sym, bars in panel.items()
@@ -732,9 +998,19 @@ class ShadowPaperBridge:
                     "last_step_bar_ts": prev_bar_ts,
                     "step_count": int(self._state.get("step_count", 0)),
                 }
-            for stale_order in list(broker.open_orders()):
-                broker.cancel(stale_order.order_id)
-
+            try:
+                data_sig = self._evidence_id(panel_meta_bars)
+                recipe_id = self._evidence_id(recipe)
+                receipts_id = None
+                if panel_override is None:
+                    receipts_id = check_panel_timing(
+                        panel_meta_bars, mkt, iv, db_path=self.warehouse_path,
+                        as_of_ts=decision_ts, include_receipts=True,
+                    )["receipts_id"]
+                    if not receipts_id:
+                        return {"ok": False, "code": "UNVERIFIED_PANEL", "error": "无法证明本次行情在决策时可得，拒绝动账"}
+            except (TypeError, ValueError, OverflowError):
+                return {"ok": False, "code": "INVALID_PANEL", "error": "影跑行情或配方无效，拒绝动账"}
             held_syms = set(broker.positions().keys())
             all_syms = sorted(held_syms | set(target_weights.keys()) | set(panel_syms))
             if quotes_override is not None:
@@ -742,6 +1018,13 @@ class ShadowPaperBridge:
                 q_src = "caller_quotes"
             else:
                 quotes, q_src = _try_fetch_live_quotes(mkt, all_syms, fallback_px)
+
+            if commit_guard is not None:
+                commit_guard()
+            if factor_step:
+                self._state["last_signal_z"] = last_z
+            for stale_order in list(broker.open_orders()):
+                broker.cancel(stale_order.order_id)
 
             # 1) 先估值当前权益，再按换手死区提交 PaperBroker 调仓，滑点严格按真实成交价相对下单前 mid 核计
             equity_before = broker.mark_equity(quotes)
@@ -753,6 +1036,22 @@ class ShadowPaperBridge:
             step_errors: list[dict[str, Any]] = []
             pending_meta: dict[str, dict[str, Any]] = {}
             exec_mkt = "tradfi" if mkt.startswith("tradfi") else "crypto"
+            revoked = False
+
+            def submit(symbol: str, side: str, qty: float, price: float) -> str | None:
+                # 已成交的卖单必须完成对账，撤销后不再发出本轮后续委托。
+                nonlocal revoked
+                if revoked:
+                    return None
+                try:
+                    if commit_guard is not None:
+                        commit_guard()
+                        return broker.submit_limit(symbol, side, qty, price, commit_guard=commit_guard)
+                    return broker.submit_limit(symbol, side, qty, price)
+                except RuntimeConfigConflict:
+                    revoked = True
+                    step_errors.append({"error": "影跑调度已撤销，取消后续委托"})
+                    return None
 
             # 先减仓/平仓（全清或大幅降仓视为保护性退出）
             for sym, pos in list(cur_positions.items()):
@@ -783,7 +1082,9 @@ class ShadowPaperBridge:
                         raw_limit_s = q.bid * 0.9995
                         broker_limit_px = round(raw_limit_s, 8 if raw_limit_s < 1.0 else 4)
                         try:
-                            oid = broker.submit_limit(sym, "SELL", round(sell_qty, 6), broker_limit_px)
+                            oid = submit(sym, "SELL", round(sell_qty, 6), broker_limit_px)
+                            if oid is None:
+                                break
                             pending_meta[oid] = {
                                 "symbol": sym,
                                 "side": "SELL",
@@ -836,7 +1137,9 @@ class ShadowPaperBridge:
                         raw_limit_b = q.ask * 1.0005
                         broker_limit_px = round(raw_limit_b, 8 if raw_limit_b < 1.0 else 4)
                         try:
-                            oid = broker.submit_limit(sym, "BUY", round(buy_qty, 6), broker_limit_px)
+                            oid = submit(sym, "BUY", round(buy_qty, 6), broker_limit_px)
+                            if oid is None:
+                                break
                             pending_meta[oid] = {
                                 "symbol": sym,
                                 "side": "BUY",
@@ -922,25 +1225,50 @@ class ShadowPaperBridge:
             self._state["recent_trades"] = recent[-30:]
 
             # 记录模拟盘逐笔对齐验毒快照（用于后续与历史回测引擎重放逐笔对账）
-            data_sig = hashlib.sha256("|".join(sig_parts).encode("utf-8")).hexdigest()[:16] if sig_parts else ""
             p_hist = list(self._state.get("parity_history") or [])
             p_hist.append({
                 "step_idx": step_num,
                 "t_utc": now_iso,
                 "last_bar_ts": latest_bar_ts,
+                "decision_ts": decision_ts,
                 "data_signature": data_sig,
+                "window": {s: [rows[0]["t"], rows[-1]["t"], len(rows)] for s, rows in panel_meta_bars.items()},
+                "held_at_step": held_at_step,
+                "recipe_id": recipe_id,
+                "receipts_id": receipts_id,
+                "source_verified": bool(receipts_id) and q_src == "schwab_live_quotes" and not step_errors,
+                "orders": len(executed_orders),
+                "fill_ids": [order["order_id"] for order in executed_orders],
+                "ledger_id": self._evidence_id(safe_read_json(self.ledger_path, default=None)),
                 "target_weights": {str(k).upper(): round(float(v), 4) for k, v in target_weights.items()},
                 "realized_slippage_bps": round(sum(step_slips) / len(step_slips), 4) if step_slips else 0.0,
                 "last_signal_z": self._state.get("last_signal_z"),
             })
             self._state["parity_history"] = p_hist[-60:]
+            self._state["last_parity_audit"] = None
 
-            self._save_state()
+            # 即使无成交，模拟账本同步也已更新日权益和修订号。撤回后只保留对账，不能作为审批证据。
+            reconciled = self._state
+            try:
+                self._save_state(commit_guard=None if revoked else commit_guard)
+            except RuntimeConfigConflict:
+                # 保存失败会重载上一步。确认代次完整后，按本拍实际账本保存未获授权的记录。
+                if not self._state_is_current():
+                    raise
+                revoked = True
+                step_errors.append({"error": "影跑调度已撤销，仅保留本拍对账"})
+                reconciled["last_step_errors"] = step_errors[-20:]
+                reconciled["parity_history"][-1]["source_verified"] = False
+                self._state = reconciled
+                self._save_state()
 
             status = self.get_status(quotes=quotes)
             status["step_orders"] = executed_orders
             status["step_errors"] = step_errors
-            if step_errors and not executed_orders:
+            if revoked:
+                status["ok"] = False
+                status["error"] = "影跑调度已撤销，仅保留已提交委托的对账结果"
+            elif step_errors and not executed_orders:
                 status["ok"] = False
                 status["error"] = f"本拍存在 {len(step_errors)} 笔订单被拒或未成交: {step_errors[0]['error']}"
             return status
@@ -948,6 +1276,7 @@ class ShadowPaperBridge:
     def audit_paper_backtest_parity(
         self,
         *,
+        expected: Mapping[str, Any] | None = None,
         panel_override: Mapping[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """模拟盘-回测重放逐笔对齐「验毒与查漏」审计器。
@@ -956,166 +1285,198 @@ class ShadowPaperBridge:
         而是把模拟盘产出的目标权重/成交滑点，与完全相同代码在相同历史 K 线上重跑一遍的结果
         逐笔对比：只要两边出现信号漂移或滑点低估，说明回测存在隐蔽未来函数、重绘或执行假设失真。
         """
-        with self._lock:
-            recipe = self._state.get("recipe")
-            if not isinstance(recipe, dict):
-                return {"ok": False, "error": "尚未部署任何策略配方，无法执行模拟盘-回测对齐验毒"}
+        with self._updating_state(expected):
+            self._state["last_parity_audit"] = None
+            self._save_state()
+            result = self._replay_audit(panel_override)
+            if result.get("ok"):
+                self._state["last_parity_audit"] = result
+                self._save_state()
+            return result
 
-            p_hist = list(self._state.get("parity_history") or [])
-            exp_bench = self._state.get("expected_benchmarks") or {}
-            exp_slip = float(exp_bench.get("expected_slippage_bps", 3.0))
-            slips = list(self._state.get("slippage_samples_bps") or [])
-            realized_slip = round(sum(slips) / len(slips), 2) if slips else 0.0
-            slip_drift_bps = round(realized_slip - exp_slip, 2) if slips else 0.0
+    def _approval_proof_current(self) -> bool:
+        # 仅在导出和审批时重新读取历史凭证，避免状态轮询反复计算。
+        try:
+            audit = self._replay_audit(None)
+        except Exception:
+            return False
+        return (audit.get("timing_verified") is True and audit.get("verdict") == "VERIFIED_CLEAN"
+                and audit.get("evidence_id") == self._state["last_parity_audit"].get("evidence_id"))
 
-            if not p_hist:
-                out_empty = {
-                    "ok": True,
-                    "verdict": "NO_SAMPLES_YET",
-                    "signal_agreement_pct": 100.0,
-                    "weight_l1_drift": 0.0,
-                    "slippage_drift_bps": slip_drift_bps,
-                    "expected_slippage_bps": round(exp_slip, 2),
-                    "realized_slippage_bps": realized_slip,
-                    "checked_steps": 0,
-                    "summary_cn": "暂无模拟盘推进记录，请先推进至少 1 步后再执行回测逐笔对齐验毒。",
-                    "summary_en": "No paper steps recorded yet; step forward at least once before running backtest parity verification.",
-                    "sample_horizon_warning_cn": "CTA 统计验证需跨越完整牛熊震荡与黑天鹅周期（3~5年），禁止用短期模拟盘样本自动改参；本模块专职代码验毒与滑点对齐查漏。",
-                    "sample_horizon_warning_en": "CTA statistical significance spans multi-year bull/bear/chop/crisis regimes; paper trading strictly audits code parity & execution slippage.",
-                }
-                return out_empty
+    def _replay_audit(self, panel_override) -> dict[str, Any]:
+        recipe = self._state.get("recipe")
+        if not isinstance(recipe, dict):
+            return {"ok": False, "error": "尚未部署任何策略配方，无法执行模拟盘-回测对齐验毒"}
 
-            last_rec = p_hist[-1]
-            paper_w = {str(k).upper(): float(v) for k, v in (last_rec.get("target_weights") or {}).items()}
-            mkt = str(recipe.get("market") or "tradfi")
-            iv = str(recipe.get("interval") or "15m")
-            last_ts = int(last_rec.get("last_bar_ts") or 0)
+        p_hist = list(self._state.get("parity_history") or [])
+        exp_bench = self._state.get("expected_benchmarks") or {}
+        exp_slip = float(exp_bench.get("expected_slippage_bps", 3.0))
+        slips = list(self._state.get("slippage_samples_bps") or [])
+        realized_slip = round(sum(slips) / len(slips), 2) if slips else 0.0
+        slip_drift_bps = round(realized_slip - exp_slip, 2) if slips else 0.0
 
-            # 用完全相同的代码重放模拟盘快照对应的历史 K 线窗口（严格按 last_ts PIT 截断，绝不偷看未来 bar）
-            replay_w: dict[str, float] = {}
-            if str(recipe.get("strategy_type") or "") == "factor_ast":
-                r_w, _, _, r_err = self._compute_factor_target_weights(
-                    recipe,
-                    panel_override=panel_override,
-                    as_of_ts=(last_ts if last_ts > 0 else None),
-                )
-                if r_err:
-                    return {"ok": False, "error": f"回测重放数据不足: {r_err}"}
-                replay_w = {str(k).upper(): round(float(v), 4) for k, v in r_w.items()}
-            else:
-                panel, _ = resolve_universe_panel(
-                    market=mkt,
-                    interval=iv,
-                    limit=1500,
-                    warehouse_path=self.warehouse_path,
-                    panel_override=panel_override,
-                )
-                if last_ts > 0:
-                    trimmed: dict[str, list[dict[str, Any]]] = {}
-                    for sym_k, bars in panel.items():
-                        sub = [b for b in bars if int(b.get("t") or 0) <= last_ts]
-                        if len(sub) >= 140:
-                            trimmed[sym_k] = sub
-                    if len(trimmed) >= 2:
-                        panel = trimmed
-                cta = run_pure_math_cta_pipeline(
-                    panel,
-                    market="tradfi" if mkt.startswith("tradfi") else "crypto",
-                    interval=iv,
-                    top_k=int(recipe.get("top_k", 3)),
-                    allow_short=False,
-                    w_csmom=float(recipe.get("w_csmom", 0.35)),
-                    w_tsmom=float(recipe.get("w_tsmom", 0.35)),
-                    w_orderflow=float(recipe.get("w_orderflow", 0.20)),
-                    w_oi_fr=float(recipe.get("w_oi_fr", 0.10)),
-                    w_carry=float(recipe.get("w_carry", 0.15)),
-                    corr_cluster_threshold=float(recipe.get("corr_cluster_threshold", 0.70)),
-                    rebalance_bars=int(recipe.get("rebalance_bars", 12)),
-                    no_trade_band=float(recipe.get("no_trade_band", 0.04)),
-                    mtf_trend_filter=bool(recipe.get("mtf_trend_filter", True)),
-                    recency_gate=bool(recipe.get("recency_gate", False)),
-                    elite_factor_formulas=recipe.get("elite_factor_formulas"),
-                    elite_blend_weight=float(recipe.get("elite_blend_weight", 0.28)),
-                    rebalance_mode=str(recipe.get("rebalance_mode") or "qp_static"),
-                    trend_response_mode=str(recipe.get("trend_response_mode") or "tanh"),
-                    high_vol_scale=float(recipe.get("high_vol_scale", 0.35)),
-                )
-                if not cta.get("ok"):
-                    return {"ok": False, "error": str(cta.get("error") or "回测重放失败")}
-                for pos in cta.get("latest_sim_allocation") or []:
-                    if pos.get("side") == "LONG":
-                        replay_w[str(pos["symbol"]).upper()] = float(pos["weight_pct"]) / 100.0
-                w_tot = sum(replay_w.values())
-                if w_tot > 0.95:
-                    scale = 0.95 / w_tot
-                    replay_w = {k: round(v * scale, 4) for k, v in replay_w.items()}
-
-            all_syms = sorted(set(paper_w.keys()) | set(replay_w.keys()))
-            l1_drift = sum(abs(paper_w.get(s, 0.0) - replay_w.get(s, 0.0)) for s in all_syms)
-            if not all_syms:
-                agreement_pct = 100.0
-            else:
-                active_p = {s for s, w in paper_w.items() if abs(w) > 1e-4}
-                active_r = {s for s, w in replay_w.items() if abs(w) > 1e-4}
-                if not active_p and not active_r:
-                    agreement_pct = 100.0
-                else:
-                    inter_cnt = len(active_p & active_r)
-                    union_cnt = len(active_p | active_r)
-                    set_agree = (inter_cnt / max(union_cnt, 1)) * 100.0
-                    weight_agree = max(0.0, 100.0 - l1_drift * 100.0)
-                    agreement_pct = round(0.6 * set_agree + 0.4 * weight_agree, 1)
-
-            if l1_drift > 0.35 or agreement_pct < 80.0 or slip_drift_bps > 15.0:
-                verdict = "POISON_DETECTED_BLOCK"
-                summary_cn = (
-                    f"验毒拦截：模拟盘与同代码历史回测重放出现显著偏差（一致率 {agreement_pct:.1f}% / 权重L1漂移 {l1_drift:.3f} / "
-                    f"滑点偏差 {slip_drift_bps:+.1f}bp），怀疑存在隐蔽重绘、未来函数或回测滑点假设过分乐观，已冻结实盘晋升。"
-                )
-                summary_en = (
-                    f"POISON BLOCK: Paper vs backtest replay diverged (agreement {agreement_pct:.1f}% / weight L1 drift {l1_drift:.3f} / "
-                    f"slippage drift {slip_drift_bps:+.1f}bps); suspect lookahead/repainting or optimistic friction."
-                )
-            elif l1_drift > 0.12 or slip_drift_bps > 6.0:
-                verdict = "DRIFT_WARNING"
-                summary_cn = (
-                    f"轻度漂移预警：一致率 {agreement_pct:.1f}%，权重漂移 {l1_drift:.3f}，实盘滑点比回测高出 {slip_drift_bps:+.1f}bp，建议上调回测摩擦参数。"
-                )
-                summary_en = (
-                    f"Drift warning: {agreement_pct:.1f}% agreement, weight drift {l1_drift:.3f}, slippage +{slip_drift_bps:.1f}bps vs model."
-                )
-            else:
-                verdict = "VERIFIED_CLEAN"
-                summary_cn = (
-                    f"验毒通过：模拟盘与同代码回测重放 100% 逐笔一致性达标（一致率 {agreement_pct:.1f}% · 权重漂移 {l1_drift:.3f} · 滑点偏差 {slip_drift_bps:+.1f}bp）。"
-                )
-                summary_en = (
-                    f"Parity verified clean: {agreement_pct:.1f}% signal agreement, weight drift {l1_drift:.3f}, slippage drift {slip_drift_bps:+.1f}bps."
-                )
-
-            audit_res = {
+        if not p_hist:
+            out_empty = {
                 "ok": True,
-                "audited_utc": _utc_now_iso(),
-                "verdict": verdict,
-                "signal_agreement_pct": agreement_pct,
-                "weight_l1_drift": round(l1_drift, 4),
+                "verdict": "NO_SAMPLES_YET",
+                "signal_agreement_pct": 100.0,
+                "weight_l1_drift": 0.0,
                 "slippage_drift_bps": slip_drift_bps,
                 "expected_slippage_bps": round(exp_slip, 2),
                 "realized_slippage_bps": realized_slip,
-                "checked_steps": len(p_hist),
-                "paper_weights": paper_w,
-                "replay_weights": replay_w,
-                "summary_cn": summary_cn,
-                "summary_en": summary_en,
+                "checked_steps": 0,
+                "summary_cn": "暂无模拟盘推进记录，请先推进至少 1 步后再执行回测逐笔对齐验毒。",
+                "summary_en": "No paper steps recorded yet; step forward at least once before running backtest parity verification.",
                 "sample_horizon_warning_cn": "CTA 统计验证需跨越完整牛熊震荡与黑天鹅周期（3~5年），禁止用短期模拟盘样本自动改参；本模块专职代码验毒与滑点对齐查漏。",
                 "sample_horizon_warning_en": "CTA statistical significance spans multi-year bull/bear/chop/crisis regimes; paper trading strictly audits code parity & execution slippage.",
             }
-            self._state["last_parity_audit"] = audit_res
-            self._save_state()
-            return audit_res
+            return out_empty
+
+        checked = 0
+        mkt, iv = recipe["market"], recipe["interval"]
+        factor = recipe.get("strategy_type") == "factor_ast"
+        recipe_id = self._evidence_id(recipe)
+        previous_ts = 0
+        previous_decision = 0
+        verified = panel_override is None
+        l1_drift, agreement_pct = 0.0, 100.0
+        paper_w, replay_w = {}, {}
+        try:
+            if not math.isfinite(exp_slip) or not all(math.isfinite(float(s)) for s in slips):
+                raise ValueError("无效滑点")
+            if len(p_hist) != min(60, self._state["step_count"] - self._state["deployment_start_step"]):
+                raise ValueError("逐步记录缺失")
+            ledger = safe_read_json(self.ledger_path, default=None)
+            if not isinstance(ledger, dict) or self._evidence_id(ledger) != p_hist[-1].get("ledger_id"):
+                raise ValueError("账本已变化，不能用新账本为旧步骤背书")
+            fills = [f["order_id"] for f in ledger["fills"]]
+            ids = [oid for rec in p_hist for oid in rec["fill_ids"]]
+            if (len(fills) != len(set(fills)) or (ids and fills[-len(ids):] != ids)
+                    or any(len(rec["fill_ids"]) != rec["orders"] for rec in p_hist)):
+                raise ValueError("逐步成交凭证与账本不一致")
+            for rec in p_hist:
+                last_ts = rec["last_bar_ts"]
+                decision = rec["decision_ts"]
+                completed = datetime.fromisoformat(rec["t_utc"])
+                if (type(decision) is not int or decision <= 0 or decision < previous_decision
+                        or not completed.tzinfo or not decision <= completed.timestamp() <= datetime.now(timezone.utc).timestamp()):
+                    raise ValueError("决策时点无效")
+                previous_decision = decision
+                if (type(last_ts) is not int or last_ts <= previous_ts or rec["recipe_id"] != recipe_id
+                        or type(rec["held_at_step"]) is not bool or not rec["window"]
+                        or rec["step_idx"] != self._state["step_count"]-len(p_hist)+checked+1):
+                    raise ValueError("缺少有效的逐步时点或配方不符")
+                previous_ts = last_ts
+                windows = rec["window"]
+                if (factor and set(windows) != {recipe["symbol"]}) or (not factor and len(windows) < 2):
+                    raise ValueError("标的集合不符")
+                source = panel_override
+                if source is None:
+                    source = load_rich_bars_many(
+                        mkt, list(windows), iv, limit=400 if factor else 1500, db_path=self.warehouse_path,
+                        as_of_ts=rec["decision_ts"],
+                    )
+                aligned = {}
+                for symbol, (first, last, count) in windows.items():
+                    if last > last_ts or first <= 0 or count < (40 if factor else 140):
+                        raise ValueError("回放窗口不足")
+                    series = [b for b in source[symbol] if first <= b["t"] <= last]
+                    if (len(series) != count or series[0]["t"] != first or series[-1]["t"] != last
+                            or any(a["t"] >= b["t"] for a, b in zip(series, series[1:]))):
+                        raise ValueError("回放窗口不完整")
+                    aligned[symbol] = series
+                if (max(r[-1]["t"] for r in aligned.values()) != last_ts
+                        or self._evidence_id(aligned) != rec["data_signature"]):
+                    raise ValueError("逐步行情版本不一致")
+                if verified and rec.get("source_verified") is True:
+                    proof = check_panel_timing(aligned, mkt, iv, db_path=self.warehouse_path,
+                                               as_of_ts=decision, include_receipts=True)
+                    if not proof["verified"] or proof["receipts_id"] != rec.get("receipts_id"):
+                        raise ValueError("首次可得版本不一致")
+                else:
+                    verified = False
+                if factor:
+                    recalculated, _, _, error = self._compute_factor_target_weights(
+                        recipe, panel_override=aligned, held_at_step=rec["held_at_step"],
+                    )
+                    if error:
+                        raise ValueError("单因子回放失败")
+                else:
+                    recalculated = self._cta_weights(recipe, aligned)
+                saved = rec["target_weights"]
+                current = {k: round(v, 4) for k, v in recalculated.items()}
+                if not isinstance(saved, dict) or not all(math.isfinite(v) for v in (*saved.values(), *current.values())):
+                    raise ValueError("无效的历史权重")
+                drift = sum(abs(saved.get(s, 0.0)-current.get(s, 0.0)) for s in saved.keys() | current.keys())
+                active_p = {s for s, w in saved.items() if abs(w)>1e-4}
+                active_r = {s for s, w in current.items() if abs(w)>1e-4}
+                union = active_p | active_r
+                overlap = len(active_p & active_r) / len(union) if union else 1.0
+                pct = round(60 * overlap + 40 * max(0.0, 1.0-drift), 1)
+                if drift >= l1_drift:
+                    paper_w, replay_w = saved, current
+                l1_drift = max(l1_drift, drift)
+                agreement_pct = min(agreement_pct, pct)
+                checked += 1
+            if previous_ts != self._state["last_step_bar_ts"]:
+                raise ValueError("末步与状态不一致")
+        except (KeyError, TypeError, ValueError, IndexError, OverflowError, AttributeError):
+            return {"ok": False, "verdict": "UNVERIFIED", "checked_steps": checked,
+                    "timing_verified": False, "error": "缺少完整、同版本且可按当时复现的逐步记录，禁止晋级"}
+
+        if l1_drift > 0.35 or agreement_pct < 80.0 or slip_drift_bps > 15.0:
+            verdict = "POISON_DETECTED_BLOCK"
+            summary_cn = (
+                f"验毒拦截：模拟盘与同代码历史回测重放出现显著偏差（一致率 {agreement_pct:.1f}% / 权重L1漂移 {l1_drift:.3f} / "
+                f"滑点偏差 {slip_drift_bps:+.1f}bp），怀疑存在隐蔽重绘、未来函数或回测滑点假设过分乐观，已冻结实盘晋升。"
+            )
+            summary_en = (
+                f"POISON BLOCK: Paper vs backtest replay diverged (agreement {agreement_pct:.1f}% / weight L1 drift {l1_drift:.3f} / "
+                f"slippage drift {slip_drift_bps:+.1f}bps); suspect lookahead/repainting or optimistic friction."
+            )
+        elif l1_drift > 0.12 or slip_drift_bps > 6.0:
+            verdict = "DRIFT_WARNING"
+            summary_cn = (
+                f"轻度漂移预警：一致率 {agreement_pct:.1f}%，权重漂移 {l1_drift:.3f}，实盘滑点比回测高出 {slip_drift_bps:+.1f}bp，建议上调回测摩擦参数。"
+            )
+            summary_en = (
+                f"Drift warning: {agreement_pct:.1f}% agreement, weight drift {l1_drift:.3f}, slippage +{slip_drift_bps:.1f}bps vs model."
+            )
+        else:
+            verdict = "VERIFIED_CLEAN" if verified and l1_drift == 0 else "DIAGNOSTIC_ONLY"
+            summary_cn = (
+                f"已逐步复核 {checked} 步，最低一致率 {agreement_pct:.1f}%，最大权重漂移 {l1_drift:.3f}，"
+                f"滑点偏差 {slip_drift_bps:+.1f}bp。"
+                + ("" if verdict == "VERIFIED_CLEAN" else "缺少当时可得的凭证或存在权重偏差，只供诊断。")
+            )
+            summary_en = summary_cn if verdict == "DIAGNOSTIC_ONLY" else (
+                f"Parity verified clean: {agreement_pct:.1f}% signal agreement, weight drift {l1_drift:.3f}, slippage drift {slip_drift_bps:+.1f}bps."
+            )
+
+        audit_res = {
+            "ok": True,
+            "audited_utc": _utc_now_iso(),
+            "verdict": verdict,
+            "signal_agreement_pct": agreement_pct,
+            "weight_l1_drift": round(l1_drift, 4),
+            "slippage_drift_bps": slip_drift_bps,
+            "expected_slippage_bps": round(exp_slip, 2),
+            "realized_slippage_bps": realized_slip,
+            "checked_steps": checked,
+            "timing_verified": verified,
+            "evidence_id": self._audit_id(self._state),
+            "paper_weights": paper_w,
+            "replay_weights": replay_w,
+            "summary_cn": summary_cn,
+            "summary_en": summary_en,
+            "sample_horizon_warning_cn": "CTA 统计验证需跨越完整牛熊震荡与黑天鹅周期（3~5年），禁止用短期模拟盘样本自动改参；本模块专职代码验毒与滑点对齐查漏。",
+            "sample_horizon_warning_en": "CTA statistical significance spans multi-year bull/bear/chop/crisis regimes; paper trading strictly audits code parity & execution slippage.",
+        }
+        return audit_res
 
     def get_status(self, *, quotes: Mapping[str, Quote] | None = None) -> dict[str, Any]:
         with self._lock:
+            current = self._state_is_current()
             broker = self._broker()
             positions = broker.positions()
             q_map = dict(quotes) if quotes is not None else {}
@@ -1145,9 +1506,15 @@ class ShadowPaperBridge:
                     "weight_pct": round(mv / max(equity, 1.0) * 100.0, 1),
                 })
 
+            promotion = self._evaluate_live_promotion_readiness(equity=equity, ret_pct=ret_pct, realized_slip=realized_slip)
+            if not current:
+                promotion["ready"] = False
+                promotion["checks"]["state_current"] = False
             return {
                 "ok": True,
-                "active": bool(self._state.get("active")),
+                "active": current and bool(self._state.get("active")),
+                "state_current": current,
+                "state_generation": self._state_generation,
                 "deployment_id": self._state.get("deployment_id", ""),
                 "deployed_utc": self._state.get("deployed_utc", ""),
                 "last_step_utc": self._state.get("last_step_utc", ""),
@@ -1182,11 +1549,7 @@ class ShadowPaperBridge:
                 "equity_curve": list(self._state.get("equity_curve") or [])[-40:],
                 "recent_trades": list(reversed(self._state.get("recent_trades") or []))[:10],
                 "last_signal_z": self._state.get("last_signal_z"),
-                "live_promotion": self._evaluate_live_promotion_readiness(
-                    equity=equity,
-                    ret_pct=ret_pct,
-                    realized_slip=realized_slip,
-                ),
+                "live_promotion": promotion,
                 "live_candidates": self.list_live_candidates()[:10],
             }
 
@@ -1243,21 +1606,84 @@ class ShadowPaperBridge:
         }
 
     def _load_arena_state(self) -> dict[str, Any]:
-        st = self._default_arena_state()
-        raw = safe_read_json(self.arena_state_path, default={})
-        if isinstance(raw, dict):
-            for k in st:
-                if k in raw:
-                    st[k] = raw[k]
-        if not isinstance(st.get("slots"), dict):
-            st["slots"] = {}
-        if not isinstance(st.get("evicted_history"), list):
-            st["evicted_history"] = []
-        return st
+        # 竞技场损坏只阻断竞技场，不得重建空账或连带清空主模拟盘。
+        self._arena_version = None
+        try:
+            raw = read_strict_settings_json(self.arena_state_path)
+        except FileNotFoundError:
+            return self._default_arena_state()
+        except (OSError, ValueError):
+            raw = None
+        if not self._valid_arena(raw):
+            self._arena_version = "invalid"
+            return self._default_arena_state()
+        self._arena_version = self._evidence_id(raw)
+        return {**self._default_arena_state(), **raw}
 
-    def _save_arena_state(self) -> None:
+    @staticmethod
+    def _valid_arena(raw: Any) -> bool:
+        from quant_system.engine.paper_validation import evidence_time
+
+        if (not isinstance(raw, dict) or type(raw.get("schema_version")) is not int or raw["schema_version"] != 1
+                or type(raw.get("global_step_id")) is not int or raw["global_step_id"] < 0
+                or not isinstance(raw.get("last_quotes_snapshot", {}), dict)
+                or not isinstance(raw.get("slots"), dict) or not isinstance(raw.get("evicted_history", []), list)):
+            return False
+        for snap in raw.get("last_quotes_snapshot", {}).values():
+            if (not isinstance(snap, list) or len(snap) not in (3, 4) or
+                    any(type(x) not in (int, float) or not 0 < x < math.inf for x in snap[:3]) or snap[0] > snap[1]):
+                return False
+            if len(snap) == 4:
+                try:
+                    evidence_time(snap[3])
+                except (TypeError, ValueError):
+                    return False
+        steps = raw["global_step_id"]
+        slots = raw["slots"]
+        if not slots or not slots.keys() <= {"slot_1", "slot_2", "slot_3"}:
+            return False
+        for sid, slot in [*slots.items(), ("benchmark", raw.get("benchmark"))]:
+            if (not isinstance(slot, dict) or slot.get("slot_id") != sid or not isinstance(slot.get("recipe"), dict)
+                    or not isinstance(slot.get("positions"), dict)
+                    or type(slot.get("step_count")) is not int or not 0 <= slot["step_count"] <= steps
+                    or sid == "benchmark" and slot["step_count"] != steps):
+                return False
+            for key in ("cash", "initial_capital", "last_equity"):
+                if type(slot.get(key)) not in (float, int) or not math.isfinite(slot[key]):
+                    return False
+            records = slot.get("step_records")
+            if not isinstance(records, list) or len(records) != min(500, slot["step_count"]):
+                return False
+            for index, rec in enumerate(records, steps - len(records) + 1):
+                if (not isinstance(rec, dict) or type(rec.get("step_id")) is not int or rec["step_id"] != index
+                        or type(rec.get("return")) not in (int, float) or not math.isfinite(rec["return"])):
+                    return False
+            for position in slot["positions"].values():
+                if not isinstance(position, dict) or any(
+                    type(position.get(k)) not in (int, float) or not 0 < position[k] < math.inf for k in ("quantity", "avg_price")
+                ):
+                    return False
+        return True
+
+    def _arena_current(self) -> bool:
+        try:
+            raw = read_strict_settings_json(self.arena_state_path)
+        except FileNotFoundError:
+            return self._arena_version is None
+        except (OSError, ValueError):
+            return False
+        return self._arena_version == self._evidence_id(raw)
+
+    def _save_arena_state(self, state: dict, *, commit_guard: Callable[[], None] | None = None) -> bool:
+        # 取行情时不占用跨进程文件锁。整拍成功后核对旧版本，再一起发布基准与挑战者。
         with FileLock(self._arena_lock_path):
-            atomic_write_json(self.arena_state_path, self._arena_state)
+            if not self._arena_current() or not self._valid_arena(state):
+                return False
+            version = self._evidence_id(state)
+            atomic_write_json(self.arena_state_path, state, before_replace=commit_guard)
+            self._arena_version = version
+            self._arena_state = state
+            return True
 
     def _normalize_arena_recipe(self, recipe_payload: Mapping[str, Any]) -> tuple[dict[str, Any], str, float]:
         nested = recipe_payload.get("recipe") if isinstance(recipe_payload.get("recipe"), Mapping) else {}
@@ -1392,18 +1818,32 @@ class ShadowPaperBridge:
         return (primary_score, ret_pct, step_cnt, str(slot.get("enrolled_at_utc") or ""))
 
     def _arena_coerce_quote(self, sym: str, val: Any, now: datetime) -> Quote | None:
+        from quant_system.engine.paper_validation import evidence_time
+
         u = str(sym or "").strip().upper()
         if not u:
             return None
         if isinstance(val, Quote):
-            if val.mid > 0.0:
-                return val
-            return None
+            return val
         if isinstance(val, Mapping):
+            if str(val.get("symbol", u)).strip().upper() != u:
+                return None
+            stamp = val.get("timestamp")
+            if isinstance(stamp, str):
+                stamp = evidence_time(stamp)
+            if not isinstance(stamp, datetime) or stamp.utcoffset() is None:
+                return None
+            prices = [val[k] for k in ("last", "price", "mid", "bid", "ask") if k in val]
+            if any(type(x) not in (float, int) or not 0 < x < math.inf for x in prices):
+                return None
+            if "last" in val and "price" in val and val["last"] != val["price"]:
+                return None
             last_px = float(val.get("last") or val.get("price") or val.get("mid") or 0.0)
             bid = float(val.get("bid") or 0.0)
             ask = float(val.get("ask") or 0.0)
-            spread_bps = float(val.get("spread_bps") or 0.0)
+            spread_bps = val.get("spread_bps", 0.0)
+            if type(spread_bps) not in (float, int) or not 0 <= spread_bps < math.inf:
+                return None
             if last_px <= 0.0 and bid > 0.0 and ask > 0.0:
                 last_px = 0.5 * (bid + ask)
             if last_px <= 0.0:
@@ -1413,13 +1853,10 @@ class ShadowPaperBridge:
                 bid = round(last_px * (1.0 - half_ratio), 6)
             if ask <= 0.0:
                 ask = round(last_px * (1.0 + half_ratio), 6)
-            return Quote(symbol=u, bid=bid, ask=ask, last=last_px, timestamp=now)
-        try:
-            px = float(val)
-        except (TypeError, ValueError):
+            return Quote(symbol=u, bid=bid, ask=ask, last=last_px, timestamp=stamp)
+        if type(val) not in (float, int) or not 0 < val < math.inf:
             return None
-        if not math.isfinite(px) or px <= 0.0:
-            return None
+        px = float(val)
         return Quote(
             symbol=u,
             bid=round(px * 0.99985, 6),
@@ -1433,7 +1870,8 @@ class ShadowPaperBridge:
         slot: Mapping[str, Any],
         *,
         panel_override: Mapping[str, Any] | None,
-        panel_cache: dict[tuple[str, str], dict[str, list[dict[str, Any]]]],
+        panel_cache: dict[tuple[str, str, str], dict[str, list[dict[str, Any]]]],
+        decision_ts: int,
     ) -> tuple[dict[str, float], dict[str, float], float | None]:
         """计算单个竞技场槽位的目标多头权重，完全隔离不读取主模拟盘或单槽 PaperBroker。"""
         recipe = slot.get("recipe") if isinstance(slot.get("recipe"), Mapping) else {}
@@ -1464,19 +1902,15 @@ class ShadowPaperBridge:
             entry_z = float(recipe.get("entry_z", 0.75))
             exit_z = float(recipe.get("exit_z", 0.15))
 
-            bars: list[dict[str, Any]] = []
-            if panel_override and isinstance(panel_override.get(sym), list):
-                bars = list(panel_override[sym])
-            else:
-                bars, _ = resolve_research_candles(
-                    market="tradfi" if mkt.startswith("tradfi") else "crypto",
-                    symbol=sym,
-                    interval=iv,
-                    limit=400,
-                    warehouse_path=self.warehouse_path,
+            key = (mkt, iv, sym)
+            if key not in panel_cache:
+                panel_cache[key] = (
+                    {sym: list(panel_override.get(sym) or [])} if panel_override is not None
+                    else load_rich_bars_many(mkt, [sym], iv, limit=400, as_of_ts=decision_ts, db_path=self.warehouse_path)
                 )
-            if not bars or len(bars) < 40 or not formula:
-                return {}, ({sym: float(bars[-1]["c"])} if bars else {}), None
+            bars = panel_cache[key].get(sym)
+            if not bars or len(bars) < 40 or not formula or _cross_section_required(formula):
+                raise ValueError("缺少单标的因子的可用历史或公式依赖截面")
 
             fields = extract_microstructure_features(bars)["fields"]
             sig_z = _build_signal_z(formula, fields, direction)
@@ -1491,15 +1925,18 @@ class ShadowPaperBridge:
                 return {sym: 0.85}, fallback_px, round(z_now, 3)
             return {}, fallback_px, round(z_now, 3)
 
-        cache_key = (mkt, iv)
+        cache_key = (mkt, iv, "")
         if cache_key not in panel_cache:
-            panel, _ = resolve_universe_panel(
+            panel, meta = resolve_universe_panel(
                 market=mkt,
                 interval=iv,
                 limit=1500,
                 warehouse_path=self.warehouse_path,
                 panel_override=panel_override,
+                allow_synthetic_fallback=False,
             )
+            if not panel or meta.get("is_synthetic_fallback"):
+                raise ValueError("缺少真实行情面板")
             panel_cache[cache_key] = panel
         panel = panel_cache[cache_key]
 
@@ -1531,7 +1968,7 @@ class ShadowPaperBridge:
             if bars and float(bars[-1].get("c") or 0.0) > 0.0
         }
         if not cta.get("ok"):
-            return {}, fallback_px, None
+            raise ValueError("信号计算失败")
 
         target_weights: dict[str, float] = {}
         for pos in cta.get("latest_sim_allocation") or []:
@@ -1741,11 +2178,18 @@ class ShadowPaperBridge:
             "slippage_reality_gap_bps": round(float(realized_slip - exp_slip), 2) if slips else 0.0,
         }
 
+    @staticmethod
+    def _arena_symbols_match(market: str, symbols) -> bool:
+        # 只拒绝明确的币对冲突。人工报价对照允许自定义简称。
+        pairs = [str(symbol).upper().endswith(("USDT", "USDC", "BUSD")) for symbol in symbols]
+        return not any(pairs) or (market == "crypto" and all(pairs))
+
     def enroll_arena_challenger(
         self,
         recipe_payload: dict[str, Any],
         *,
         max_slots: int = 3,
+        commit_guard: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """将候选配方/因子按指纹去重入驻多槽位前向竞技场（最多 `slot_1..slot_3`；满槽时淘汰最弱槽）。"""
         if not isinstance(recipe_payload, Mapping):
@@ -1753,9 +2197,21 @@ class ShadowPaperBridge:
 
         eff_max = max(1, min(3, int(max_slots)))
         with self._lock:
+            if not self._arena_current():
+                return {"ok": False, "code": "ARENA_STATE_CONFLICT", "error": "竞技场账本异常或已变化，请重新读取"}
             recipe, fingerprint, exp_slip = self._normalize_arena_recipe(recipe_payload)
+            symbols = set(recipe.get("target_weights", {}))
+            if recipe.get("symbol"):
+                symbols.add(recipe["symbol"])
+            if not self._arena_symbols_match(_arena_domain(recipe)[0], symbols):
+                return {"ok": False, "code": "INCOMPATIBLE_ARENA", "error": "标的与竞技场市场域不符"}
+            if any(_arena_domain(slot["recipe"]) != _arena_domain(recipe)
+                   for slot in self._arena_state["slots"].values() if isinstance(slot, dict)):
+                return {"ok": False, "code": "INCOMPATIBLE_ARENA", "error": "同一竞技场只允许相同市场域和周期"}
             if recipe.get("strategy_type") == "factor_ast" and recipe.get("formula"):
                 try:
+                    if _cross_section_required(recipe["formula"]):
+                        return {"ok": False, "code": "CROSS_SECTION_REQUIRED", "error": "截面公式不能改作单标的信号"}
                     probe_bars = generate_deterministic_benchmark_candles(symbol="SPY", interval="15m", count=48)
                     probe_fields = extract_microstructure_features(probe_bars)["fields"]
                     compile_and_eval_factor(str(recipe["formula"]), probe_fields)
@@ -1763,12 +2219,13 @@ class ShadowPaperBridge:
                     return {"ok": False, "error": f"因子公式语法校验未通过: {exc}"}
 
             now_iso = _utc_now_iso()
-            slots: dict[str, dict[str, Any]] = self._arena_state.setdefault("slots", {})
-            self._arena_state["max_slots"] = eff_max
+            state = copy.deepcopy(self._arena_state)
+            slots: dict[str, dict[str, Any]] = state.setdefault("slots", {})
+            state["max_slots"] = eff_max
 
             # 确保基准对照槽已初始化
-            if not isinstance(self._arena_state.get("benchmark"), dict):
-                self._arena_state["benchmark"] = self._default_arena_slot(
+            if not isinstance(state.get("benchmark"), dict):
+                state["benchmark"] = self._default_arena_slot(
                     slot_id="benchmark",
                     fingerprint="arena_equal_weight_benchmark",
                     recipe={
@@ -1821,9 +2278,9 @@ class ShadowPaperBridge:
                     ),
                     "replaced_by_fingerprint": fingerprint,
                 }
-                hist = list(self._arena_state.get("evicted_history") or [])
+                hist = list(state.get("evicted_history") or [])
                 hist.append(evicted_info)
-                self._arena_state["evicted_history"] = hist[-20:]
+                state["evicted_history"] = hist[-20:]
 
             new_slot = self._default_arena_slot(
                 slot_id=target_sid,
@@ -1833,7 +2290,8 @@ class ShadowPaperBridge:
                 expected_slippage_bps=exp_slip,
             )
             slots[target_sid] = new_slot
-            self._save_arena_state()
+            if not self._save_arena_state(state, commit_guard=commit_guard):
+                return {"ok": False, "code": "ARENA_STATE_CONFLICT", "error": "竞技场写入前状态已变化，入驻已取消"}
 
             res: dict[str, Any] = {
                 "ok": True,
@@ -1842,7 +2300,7 @@ class ShadowPaperBridge:
                 "fingerprint": fingerprint,
                 "enrolled_at_utc": now_iso,
                 "active_slots": [s for s in slot_names if isinstance(slots.get(s), dict)],
-                "slot": dict(new_slot),
+                "slot": copy.deepcopy(new_slot),
             }
             if evicted_info is not None:
                 res["evicted"] = evicted_info
@@ -1857,15 +2315,18 @@ class ShadowPaperBridge:
     ) -> dict[str, Any]:
         """在同一时刻、同一组报价下同步推进所有活跃挑战者槽位及基准槽的隔离虚拟撮合。"""
         with self._lock:
-            slots: dict[str, dict[str, Any]] = self._arena_state.setdefault("slots", {})
+            if not self._arena_current():
+                return {"ok": False, "code": "ARENA_STATE_CONFLICT", "error": "竞技场账本异常或已变化，请重新读取"}
+            state = copy.deepcopy(self._arena_state)
+            slots: dict[str, dict[str, Any]] = state.setdefault("slots", {})
             active_ids = [sid for sid in ("slot_1", "slot_2", "slot_3") if isinstance(slots.get(sid), dict)]
             if not active_ids:
                 return {"ok": False, "error": "竞技场暂无已入驻的挑战者槽位，请先调用 enroll_arena_challenger"}
 
             now = datetime.now(timezone.utc)
             now_iso = now.isoformat(timespec="seconds")
-            if not isinstance(self._arena_state.get("benchmark"), dict):
-                self._arena_state["benchmark"] = self._default_arena_slot(
+            if not isinstance(state.get("benchmark"), dict):
+                state["benchmark"] = self._default_arena_slot(
                     slot_id="benchmark",
                     fingerprint="arena_equal_weight_benchmark",
                     recipe={
@@ -1878,93 +2339,112 @@ class ShadowPaperBridge:
                     enrolled_at_utc=now_iso,
                     expected_slippage_bps=1.5,
                 )
-            bench_slot: dict[str, Any] = self._arena_state["benchmark"]
+            bench_slot: dict[str, Any] = state["benchmark"]
 
-            # 1) 计算所有活跃挑战者槽位目标权重
-            panel_cache: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = {}
-            target_weights_by_slot: dict[str, dict[str, float]] = {}
-            fallback_px: dict[str, float] = {}
-            all_syms: set[str] = set()
-            primary_mkt = "tradfi"
+            # 每个槽位以同一决策时点取数。计步只使用实际参与计算的这份面板。
+            domains = {_arena_domain(slots[sid]["recipe"]) for sid in active_ids}
+            if len(domains) != 1:
+                return {"ok": False, "code": "INCOMPATIBLE_ARENA", "error": "槽位市场域或周期不同，不能共享基准"}
+            market, iv = domains.pop()
+            period = _INTERVAL_SEC.get(iv)
+            decision_ts = int(now.timestamp())
+            panel_cache: dict[tuple[str, str, str], dict[str, list[dict[str, Any]]]] = {}
+            target_weights_by_slot = {}
+            signals = {}
+            fallback_px = {}
+            all_syms = set(bench_slot.get("positions") or {})
+            override = panel_override is not None or quotes_override is not None
+            invalid_panel = {"ok": False, "code": "UNVERIFIED_PANEL", "error": "信号数据不足、收盘时间不齐或来源与接收时间未核实"}
+            if not period or market not in ("tradfi", "crypto") or (panel_override is not None and quotes_override is None):
+                return invalid_panel
+            try:
+                for sid in active_ids:
+                    slot = slots[sid]
+                    tw, fb, signals[sid] = self._compute_arena_slot_target_weights(
+                        slot, panel_override=panel_override, panel_cache=panel_cache, decision_ts=decision_ts,
+                    )
+                    target_weights_by_slot[sid] = tw
+                    all_syms.update(tw)
+                    all_syms.update(slot.get("positions") or {})
+                    all_syms.update(fb)
+                    fallback_px.update(fb)
+                ends = set()
+                panels = [panel_override] if panel_override is not None else panel_cache.values()
+                for panel in panels:
+                    for sym, rows in panel.items():
+                        ticks = [r["t"] for r in rows]
+                        if (not ticks or any(type(t) is not int or t <= 0 for t in ticks)
+                                or ticks != sorted(set(ticks)) or ticks[-1] + period > decision_ts):
+                            return invalid_panel
+                        last = rows[-1]
+                        if (last.get("halted") or last.get("suspended") or last.get("tradable", True) is not True
+                                or (panel_override is None and "v" not in last)
+                                or any(type(last[k]) not in (float, int) or not 0 < last[k] < math.inf
+                                       for k in ("v", "volume") if k in last)):
+                            return invalid_panel
+                        ends.add(ticks[-1])
+                        all_syms.add(str(sym).upper())
+                    if panel_override is None and not check_panel_timing(
+                        panel, market, iv, db_path=self.warehouse_path, as_of_ts=decision_ts, include_receipts=True,
+                    ).get("receipts_id"):
+                        return invalid_panel
+                if len(ends) > 1:
+                    return invalid_panel
+                latest_bar_ts = next(iter(ends), 0)
+                if latest_bar_ts and not override and latest_bar_ts + 2 * period <= decision_ts:
+                    return invalid_panel
+            except (ValueError, KeyError, TypeError, OverflowError, SyntaxError):
+                return invalid_panel
 
-            for sid in active_ids:
-                slot = slots[sid]
-                rcp = slot.get("recipe") if isinstance(slot.get("recipe"), Mapping) else {}
-                primary_mkt = str(rcp.get("market") or primary_mkt)
-                tw, fb, sig_z = self._compute_arena_slot_target_weights(
-                    slot,
-                    panel_override=panel_override,
-                    panel_cache=panel_cache,
-                )
-                target_weights_by_slot[sid] = tw
-                slot["last_signal_z"] = sig_z
-                fallback_px.update(fb)
-                all_syms.update(tw.keys())
-                all_syms.update(str(k).upper() for k in (slot.get("positions") or {}).keys())
-
-            all_syms.update(str(k).upper() for k in (bench_slot.get("positions") or {}).keys())
-            latest_bar_ts = 0
-            for cached_panel in panel_cache.values():
-                for rows in cached_panel.values():
-                    if isinstance(rows, list) and rows and isinstance(rows[-1], Mapping):
-                        latest_bar_ts = max(latest_bar_ts, int(rows[-1].get("t") or 0))
-            for sid in active_ids:
-                slot_rcp = slots[sid].get("recipe") if isinstance(slots[sid].get("recipe"), Mapping) else {}
-                if str(slot_rcp.get("strategy_type") or "") == "factor_ast" and not (slot_rcp.get("target_weights")):
-                    f_sym = str(slot_rcp.get("symbol") or ("BTCUSDT" if str(slot_rcp.get("market") or "").startswith("crypto") else "SPY")).upper()
-                    f_bars = panel_override.get(f_sym) if isinstance(panel_override, Mapping) else None
-                    if not isinstance(f_bars, list) or not f_bars:
-                        f_bars, _ = resolve_research_candles(
-                            market="tradfi" if str(slot_rcp.get("market") or "tradfi").startswith("tradfi") else "crypto",
-                            symbol=f_sym,
-                            interval=str(slot_rcp.get("interval") or "15m"),
-                            limit=5,
-                            warehouse_path=self.warehouse_path,
-                        )
-                    if isinstance(f_bars, list) and f_bars and isinstance(f_bars[-1], Mapping):
-                        latest_bar_ts = max(latest_bar_ts, int(f_bars[-1].get("t") or 0))
-            if isinstance(panel_override, Mapping):
-                for s_k, rows in panel_override.items():
-                    if isinstance(rows, list) and rows:
-                        u = str(s_k).upper()
-                        all_syms.add(u)
-                        if isinstance(rows[-1], Mapping):
-                            latest_bar_ts = max(latest_bar_ts, int(rows[-1].get("t") or 0))
-                            last_c = float(rows[-1].get("c") or 0.0)
-                            if last_c > 0.0:
-                                fallback_px.setdefault(u, last_c)
-
-            # 2) 构建本步所有槽位共享的唯一统一报价快照（无 K 线面板时仅允许显式且已推进的 quotes_override 步进）
+            # 报价缺失不得以成本价填充。部分实时行情不能标成全量实时或全量收盘价。
+            incomplete = {"ok": False, "code": "INCOMPLETE_QUOTES", "error": "持仓或基准报价不全，拒绝推进"}
             unified_quotes: dict[str, Quote] = {}
             quote_snap: dict[str, Any] = {}
             if quotes_override is not None:
                 for raw_sym, raw_val in quotes_override.items():
-                    q_obj = self._arena_coerce_quote(str(raw_sym), raw_val, now)
-                    if q_obj is not None:
-                        unified_quotes[q_obj.symbol] = q_obj
-                        all_syms.add(q_obj.symbol)
-                        if isinstance(raw_val, Quote):
-                            quote_snap[q_obj.symbol] = [
-                                round(float(q_obj.bid), 10),
-                                round(float(q_obj.ask), 10),
-                                round(float(q_obj.last), 10),
-                                q_obj.timestamp.isoformat() if q_obj.timestamp else "",
-                            ]
-                        else:
-                            quote_snap[q_obj.symbol] = round(float(q_obj.mid), 10)
-                for sym in sorted(all_syms):
-                    if sym not in unified_quotes and sym in fallback_px:
-                        q_fb = self._arena_coerce_quote(sym, fallback_px[sym], now)
-                        if q_fb is not None:
-                            unified_quotes[sym] = q_fb
+                    sym = str(raw_sym).strip().upper()
+                    try:
+                        quote = self._arena_coerce_quote(sym, raw_val, now)
+                    except (TypeError, ValueError, OverflowError):
+                        return incomplete
+                    if quote is None or sym in unified_quotes:
+                        return incomplete
+                    unified_quotes[sym] = quote
+                    all_syms.add(sym)
+                    quote_snap[sym] = [quote.bid, quote.ask, quote.last]
+                    if isinstance(raw_val, (Quote, Mapping)) and isinstance(quote.timestamp, datetime):
+                        quote_snap[sym].append(quote.timestamp.isoformat())
                 q_src = "caller_quotes_override"
+            elif latest_bar_ts > 0:
+                unified_quotes, q_src = _try_fetch_live_quotes(market, sorted(all_syms), fallback_px)
+                if q_src == "warehouse_last_close":
+                    unified_quotes = {s: self._arena_coerce_quote(s, px, now) for s, px in fallback_px.items()}
+                elif q_src != "schwab_live_quotes" or market != "tradfi":
+                    return incomplete
             else:
-                fetch_syms = sorted(all_syms)
-                if not fetch_syms and fallback_px:
-                    fetch_syms = sorted(
-                        str(k).upper() for k, v in fallback_px.items() if float(v or 0.0) > 0.0
-                    )[:12]
-                unified_quotes, q_src = _try_fetch_live_quotes(primary_mkt, fetch_syms, fallback_px)
+                q_src = ""
+            checked_at = datetime.now(timezone.utc)
+            if not self._arena_symbols_match(market, all_syms):
+                return incomplete
+            if unified_quotes and (set(unified_quotes) != all_syms or any(
+                q is None or q.symbol != sym or any(type(x) not in (float, int) for x in (q.bid, q.ask, q.last))
+                or not (0 < q.bid <= q.ask < math.inf and 0 < q.last < math.inf)
+                or not isinstance(q.timestamp, datetime) or q.timestamp.utcoffset() is None
+                or not 0 <= (checked_at - q.timestamp).total_seconds() <= 15
+                or (latest_bar_ts and q.timestamp.timestamp() < latest_bar_ts + period)
+                for sym, q in unified_quotes.items()
+            )):
+                return incomplete
+            if q_src == "schwab_live_quotes":
+                quote_snap = {sym: [q.bid, q.ask, q.last, q.timestamp.isoformat()] for sym, q in unified_quotes.items()}
+            for sym, snap in quote_snap.items():
+                previous = state["last_quotes_snapshot"].get(sym)
+                if previous and len(previous) == 4 and len(snap) == 4:
+                    if unified_quotes[sym].timestamp <= datetime.fromisoformat(previous[3]):
+                        return incomplete
+            if not override and latest_bar_ts and latest_bar_ts + 2 * period <= checked_at.timestamp():
+                return invalid_panel
+            now_iso = checked_at.isoformat(timespec="seconds")
 
             if latest_bar_ts <= 0:
                 if quotes_override is None or not quote_snap:
@@ -1999,13 +2479,13 @@ class ShadowPaperBridge:
 
             # 3) 同一 step_id、同一报价同步推进 benchmark 与全部挑战者槽位
             next_step_id = int(self._arena_state.get("global_step_id") or 0) + 1
-            self._arena_state["global_step_id"] = next_step_id
+            state["global_step_id"] = next_step_id
             if latest_bar_ts > 0:
-                self._arena_state["last_step_bar_ts"] = latest_bar_ts
+                state["last_step_bar_ts"] = latest_bar_ts
             if quote_snap:
-                self._arena_state["last_quotes_snapshot"] = quote_snap
-            self._arena_state["last_step_utc"] = now_iso
-            self._arena_state["last_quote_source"] = q_src
+                state["last_quotes_snapshot"] = quote_snap
+            state["last_step_utc"] = now_iso
+            state["last_quote_source"] = q_src
 
             bench_syms = sorted(sym for sym, q in unified_quotes.items() if q.mid > 0.0)
             bench_tw = {sym: round(0.95 / float(len(bench_syms)), 6) for sym in bench_syms} if bench_syms else {}
@@ -2024,6 +2504,7 @@ class ShadowPaperBridge:
             slot_summaries: dict[str, dict[str, Any]] = {}
             for sid in active_ids:
                 slot = slots[sid]
+                slot["last_signal_z"] = signals[sid]
                 rcp = slot.get("recipe") if isinstance(slot.get("recipe"), Mapping) else {}
                 band = float(rcp.get("no_trade_band", 0.04))
                 slot_summaries[sid] = self._execute_virtual_slot_step(
@@ -2037,13 +2518,17 @@ class ShadowPaperBridge:
                 )
                 slot["last_step_bar_ts"] = latest_bar_ts
 
-            self._save_arena_state()
+            if not self._save_arena_state(state):
+                return {"ok": False, "code": "ARENA_STATE_CONFLICT", "error": "竞技场写入前状态已变化，本拍未提交"}
             return {
                 "ok": True,
                 "global_step_id": next_step_id,
                 "last_step_bar_ts": latest_bar_ts,
                 "t_utc": now_iso,
                 "quote_source": q_src,
+                "data_source": "caller_override" if override else "warehouse_duckdb",
+                "source_verified": not override and q_src == "schwab_live_quotes",
+                "simulation_only": True,
                 "fee_bps": round(float(fee_bps), 2),
                 "symbols_quoted": sorted(unified_quotes.keys()),
                 "benchmark": bench_summary,
@@ -2065,6 +2550,12 @@ class ShadowPaperBridge:
             max_slip = max(0.0, float(max_slippage_budget_bps))
             min_z = float(min_lw_z)
 
+            if not self._arena_current():
+                if not self.arena_state_path.is_file():
+                    return {"ok": False, "code": "ARENA_STATE_CONFLICT", "error": "竞技场记录缺失"}
+                self._arena_state = self._load_arena_state()
+                if self._arena_version == "invalid":
+                    return {"ok": False, "code": "ARENA_STATE_CONFLICT", "error": "竞技场账本异常"}
             slots: dict[str, dict[str, Any]] = self._arena_state.get("slots") or {}
             bench_slot = self._arena_state.get("benchmark") if isinstance(self._arena_state.get("benchmark"), dict) else None
             bench_ret_by_step: dict[int, float] = {}
@@ -2144,8 +2635,7 @@ class ShadowPaperBridge:
                 net_return_ok = fwd_ret_pct > 0.0
                 drawdown_ok = bool(promo_checks["drawdown_ok"])
                 slippage_ok = realized_slip <= max_slip and bool(promo_checks["slippage_ok"])
-                has_slot_parity_audit = isinstance(slot.get("last_parity_audit"), dict) and bool(slot.get("last_parity_audit"))
-                parity_clean = bool(promo_checks["parity_clean"]) if has_slot_parity_audit else True
+                parity_clean = bool(promo_checks["parity_clean"] and promo_checks["timing_verified"])
                 decay_clean = bool(promo_checks["decay_clean"])
                 lw_z_ok = bool(lw.get("ok")) and math.isfinite(z_score) and z_score >= min_z
 
@@ -2225,6 +2715,7 @@ class ShadowPaperBridge:
 
             if auto_promote:
                 items = self.list_live_candidates()
+                prior_items = list(items)
                 existing_pending_fps = {
                     str(it.get("fingerprint_sha256") or "")
                     for it in items
@@ -2279,7 +2770,9 @@ class ShadowPaperBridge:
                     changed = True
                 if changed:
                     with FileLock(self._candidates_lock_path):
-                        atomic_write_json(self.candidates_path, items[:30])
+                        if prior_items != self.list_live_candidates():
+                            raise RuntimeError("候选审批队列已更新，请重新载入")
+                        self._save_candidates(items)
 
             return {
                 "ok": True,

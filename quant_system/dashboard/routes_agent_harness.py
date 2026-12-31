@@ -193,6 +193,20 @@ def _read_recent_agent_audit(limit: int = 15) -> list[dict[str, Any]]:
     return out
 
 
+def _proposal_overview(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    # 按落盘结果统计，旧提案缺少当时的验证凭据，不能依据当前开关补签。
+    pending = [p for p in reversed(rows) if p.get("status") == "PENDING_HUMAN_APPROVAL"]
+    automatic = [p for p in reversed(rows) if p.get("status") == "APPROVED"
+                 and p.get("reviewed_by") == "system:research_gate"]
+    return {
+        "proposals": list(reversed(rows[-30:])),
+        "pending_proposals": len(pending),
+        "pending_items": pending,
+        "research_approvals": automatic,
+        "retained_proposals": len(rows),
+    }
+
+
 def _build_agent_hub_overview(srv: Any) -> dict[str, Any]:
     cfg = load_runtime_config(srv.runtime_config_path)
     mcp_srv = PrismQuantMCPServer(
@@ -223,7 +237,6 @@ def _build_agent_hub_overview(srv: Any) -> dict[str, Any]:
         })
 
     proposals = ProposalQueue().list()
-    pending_count = sum(1 for p in proposals if str(p.get("status", "")).upper() == "PENDING_HUMAN_APPROVAL")
 
     gov = HardwareBudgetGovernor.from_runtime_config(cfg)
     hw_snap = gov.probe_hardware()
@@ -239,8 +252,7 @@ def _build_agent_hub_overview(srv: Any) -> dict[str, Any]:
         "workspace_plugins_dir": str(default_workspace_plugins_dir()),
         "clients": clients_out,
         "tools": tools,
-        "proposals": list(reversed(proposals[-30:])),
-        "pending_proposals": pending_count,
+        **_proposal_overview(proposals),
         "recent_audit": _read_recent_agent_audit(15),
         "plugins": plugins,
         "plugin_summary": {
@@ -316,11 +328,11 @@ def handle_agent_harness_post(handler: Any, srv: Any, path: str, body: dict[str,
         return True
 
     if path == "/api/agent-hub/proposals/decide":
-        prop_id = str(body.get("proposal_id") or "").strip()
-        approve = bool(body.get("approve", False))
+        prop_id = body.get("proposal_id")
+        approve = body.get("approve")
         note = str(body.get("note") or "").strip()[:300]
-        if not prop_id:
-            handler._send_json({"ok": False, "error": "proposal_id 不能为空"}, 400)
+        if not isinstance(prop_id, str) or not prop_id.strip() or type(approve) is not bool:
+            handler._send_json({"ok": False, "error": "需要提案编号和布尔值 approve"}, 400)
             return True
         try:
             updated = ProposalQueue().decide(prop_id, approve=approve, reviewer="human:dashboard", note=note)

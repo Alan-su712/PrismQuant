@@ -892,7 +892,7 @@ class ConfigAndControlCommandsMixin:
     def _cmd_validate(self, _args: list[str], as_json: bool) -> int:
         cfg = _rt_cfg.load_runtime_config(self.config_path)
         _st, lg_p, ld_p, _gen = self._runtime_paths(cfg)
-        res = _paper_val.validate_paper(logs_dir=ld_p, ledger_path=lg_p)
+        res = _paper_val.validate_paper(logs_dir=ld_p, ledger_path=lg_p, venue=cfg.venue, strategy_mode=cfg.strategy_mode)
         if as_json:
             self.out(json.dumps(res, ensure_ascii=False, indent=2))
             return 0

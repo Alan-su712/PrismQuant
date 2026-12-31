@@ -17,7 +17,7 @@ import threading
 import time
 from ctypes import wintypes
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -79,6 +79,9 @@ LIVE_TRADING_SECRET_KEYS = frozenset(
 
 _VAULT_CACHE_LOCK = threading.RLock()
 _VAULT_CACHE: dict[Path, Any] = {}
+
+# 这两项旧凭据尚无金库迁移流程。登记金库后不得新增或改写，仍允许显式清除。
+_UNMIGRATED_LIVE_KEYS = {"moomoo_account_id", "moomoo_unlock_pwd"}
 
 
 class SecretStoreError(RuntimeError):
@@ -583,10 +586,59 @@ def get_secret(name: str, *, env_var: str | None = None, path: Path | None = Non
     return ""
 
 
+def check_legacy_live_writes(changes: dict, *, path: Path | None) -> None:
+    if (any(str(changes.get(k) or "").strip() for k in _UNMIGRATED_LIVE_KEYS)
+            and get_vault_for_secrets_path(path).is_enrolled()):
+        raise SecretStoreError("富途实盘凭据尚未支持金库迁移，已保留原记录")
+
+
+def update_secrets_atomic(
+    changes: dict[str, str | None], *, path: Path | None, before_write: Callable[[], None],
+) -> None:
+    """条件保存只提交一个密文文件。禁止金库失败后退回旧存储。"""
+    from quant_system.security.sovereign_vault import VaultError
+
+    target = _resolve_target(path)
+    live = changes.keys() & LIVE_TRADING_SECRET_KEYS
+    unmigrated = any(changes.get(k) for k in _UNMIGRATED_LIVE_KEYS)
+    vault = get_vault_for_secrets_path(target) if live or unmigrated else None
+    with FileLock(target.with_suffix(".lock")):
+        check_legacy_live_writes(changes, path=target)
+        values = _read_all_unlocked(target)
+        if vault is not None and vault.is_enrolled():
+            if len(live) != len(changes) or live & values.keys():
+                raise ValueError("凭据涉及不同存储，无法一次提交")
+            try:
+                vault.update_live_secrets(changes, before_write=before_write)
+            except VaultError:
+                raise SecretStoreError("金库未解封或暂不可用，未改写凭据") from None
+            return
+
+        def save() -> None:
+            for name, value in changes.items():
+                if value is None:
+                    values.pop(name, None)
+                else:
+                    values[name] = value
+            before_write()
+            _write_all_unlocked(values, target)
+
+        if vault is None:
+            save()
+        else:
+            with FileLock(vault.vault_path.with_suffix(".lock")):
+                if vault.is_enrolled():
+                    raise SecretStoreError("凭据存储已切换，请刷新后重试")
+                save()
+
+
 def set_secret(name: str, value: str, *, path: Path | None = None) -> None:
     cleaned = str(value or "").strip()
     if not cleaned:
         raise SecretStoreError(f"凭据 {name} 不能为空")
+    if name in _UNMIGRATED_LIVE_KEYS:
+        update_secrets_atomic({name: cleaned}, path=path, before_write=lambda: None)
+        return
     if name in LIVE_TRADING_SECRET_KEYS:
         vault = get_vault_for_secrets_path(path)
         if vault.is_enrolled():

@@ -19,305 +19,193 @@ public sealed record LiveBookSnapshot(
     double? MarkPrice = null,
     double? FundingRatePct = null);
 
-public sealed record LiveTradeTick(double Price, double Qty, bool IsSell, string TimeStr);
+public sealed record LiveTradeTick(double Price, double Qty, bool IsSell, string TimeStr)
+{
+    public string Symbol { get; init; } = "";
+    public long TimeMs { get; init; }
+}
 
-/// <summary>
-/// 机构级多交易所低延迟 WebSocket 行情流（支持 Proxy 透传 + 多所永续自动切换）：
-/// - 支持 Binance USD-M Perps (fstream.binance.com) + Spot fallback (data-stream.binance.vision)
-/// - 支持 OKX (ws.okx.com) / Bybit (stream.bybit.com) / Hyperliquid (api.hyperliquid.xyz/ws) L2 盘口与成交
-/// - 自动同步 BackendEndpointService.ProxyUrl 代理路由，彻底解决受限网络直连失败问题
-/// </summary>
+// 只建立所选交易所与产品的公开行情连接。每个连接都要收到有效盘口后才算可用。
 public sealed class CryptoLiveStreamService : IDisposable
 {
+    internal const string BinancePerpetualEndpoint = "wss://fstream.binance.com/public/stream";
+    private readonly object _gate = new();
     private CancellationTokenSource? _cts;
-    private Task? _loopTask;
     private string _activeKey = "";
-    private double? _lastMarkPrice;
-    private double? _lastFundingPct;
+    private string _activeInterval = "";
+    private volatile bool _connected;
 
-    public bool IsConnected { get; private set; }
+    public bool IsConnected => _connected;
     public string ActiveVenue { get; private set; } = "binance";
     public event Action<bool>? ConnectionStateChanged;
     public event Action<LiveBookSnapshot>? BookReceived;
     public event Action<LiveTradeTick>? TradeReceived;
-    public event Action<CandleBar>? KlineReceived;
+    public event Action<string, string, CandleBar, long>? KlineReceived;
 
-    public void Start(string symbol, string interval, string venue = "binance")
+    public void Start(string symbol, string interval, string venue = "binance", string product = "spot")
     {
-        string sym = symbol.Trim().ToLowerInvariant();
-        string iv = NormalizeInterval(interval);
-        string ven = string.IsNullOrWhiteSpace(venue) ? "binance" : venue.Trim().ToLowerInvariant();
-        string key = $"{ven}:{sym}:{iv}";
-        if (_activeKey == key && _cts != null && !_cts.IsCancellationRequested)
+        string sym = symbol.Trim().ToUpperInvariant();
+        if (!ChartFeed.SpotPair(sym) || product == "perpetual" && !sym.EndsWith("USDT", StringComparison.Ordinal)
+            || interval is not ("1s" or "1m" or "5m" or "15m" or "30m" or "1h" or "4h" or "1d")
+            || venue is not ("binance" or "bybit" or "okx" or "bitget")
+            || product != "perpetual" && (product != "spot" || venue != "binance"))
+        {
+            Stop();
             return;
-
-        Stop();
-        _activeKey = key;
-        ActiveVenue = ven;
-        _lastMarkPrice = null;
-        _lastFundingPct = null;
-        var cts = new CancellationTokenSource();
-        _cts = cts;
-        _loopTask = Task.Run(() => RunLoopAsync(ven, sym, iv, cts.Token), cts.Token);
+        }
+        // 切换常驻周期只改过滤条件，保留同一产品的盘口连接。
+        string group = product == "perpetual" || ResidentMarket.Periods.Contains(interval) ? "" : interval;
+        string key = $"{venue}:{product}:{sym}:{group}";
+        CancellationTokenSource cts;
+        lock (_gate)
+        {
+            _activeInterval = interval;
+            if (_activeKey == key && _cts != null) return;
+            Stop();
+            _activeKey = key;
+            ActiveVenue = venue;
+            cts = _cts = new CancellationTokenSource();
+        }
+        _ = Task.Run(async () =>
+        {
+            try { await RunLoopAsync(venue, product, sym, interval, cts.Token).ConfigureAwait(false); }
+            finally { cts.Dispose(); }
+        });
     }
 
     public void Stop()
     {
-        _activeKey = "";
-        var prev = Interlocked.Exchange(ref _cts, null);
-        if (prev != null)
+        lock (_gate)
         {
-            try { prev.Cancel(); } catch { }
-            prev.Dispose();
+            _activeKey = "";
+            _cts?.Cancel();
+            _cts = null;
+            SetConnected(false);
         }
-        SetConnected(false);
     }
 
     private void SetConnected(bool connected)
     {
-        if (IsConnected == connected) return;
-        IsConnected = connected;
+        if (_connected == connected) return;
+        _connected = connected;
         ConnectionStateChanged?.Invoke(connected);
     }
 
-    private static string NormalizeInterval(string iv) => iv.Trim().ToLowerInvariant() switch
+    // 将代理文件检查移出逐帧路径，握手和静默期间同样监测，失效时取消本次连接。
+    private static async Task WatchProxyAsync(string pin, CancellationTokenSource connection)
     {
-        "1m" or "5m" or "15m" or "30m" or "1h" or "4h" or "1d" => iv.Trim().ToLowerInvariant(),
-        _ => "1h",
-    };
-
-    private static void ConfigureProxy(ClientWebSocket ws)
-    {
-        string proxy = BackendEndpointService.ProxyUrl;
-        if (!string.IsNullOrWhiteSpace(proxy) && Uri.TryCreate(proxy, UriKind.Absolute, out var proxyUri))
-        {
-            try { ws.Options.Proxy = new WebProxy(proxyUri); } catch { }
-        }
-    }
-
-    private async Task RunLoopAsync(string venue, string symLow, string iv, CancellationToken ct)
-    {
-        string[] urls = venue switch
-        {
-            "bybit" =>
-            [
-                "wss://stream.bybit.com/v5/public/linear",
-                $"wss://fstream.binance.com/stream?streams={symLow}@depth10@100ms/{symLow}@aggTrade/{symLow}@kline_{iv}/{symLow}@markPrice@1s",
-            ],
-            "okx" =>
-            [
-                "wss://ws.okx.com:8443/ws/v5/public",
-                $"wss://fstream.binance.com/stream?streams={symLow}@depth10@100ms/{symLow}@aggTrade/{symLow}@kline_{iv}/{symLow}@markPrice@1s",
-            ],
-            _ =>
-            [
-                $"wss://fstream.binance.com/stream?streams={symLow}@depth10@100ms/{symLow}@aggTrade/{symLow}@kline_{iv}/{symLow}@markPrice@1s",
-                $"wss://data-stream.binance.vision/stream?streams={symLow}@depth10@100ms/{symLow}@aggTrade/{symLow}@kline_{iv}",
-                $"wss://stream.binance.com:9443/stream?streams={symLow}@depth10@100ms/{symLow}@aggTrade/{symLow}@kline_{iv}",
-            ],
-        };
-
-        int urlIdx = 0;
-        int backoffMs = 800;
-        var buffer = new byte[32 * 1024];
-
-        while (!ct.IsCancellationRequested)
-        {
-            using var ws = new ClientWebSocket();
-            ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
-            ConfigureProxy(ws);
-            string curUrl = urls[urlIdx % urls.Length];
-
-            try
-            {
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                connectCts.CancelAfter(TimeSpan.FromSeconds(6));
-                await ws.ConnectAsync(new Uri(curUrl), connectCts.Token).ConfigureAwait(false);
-
-                // Send subscribe payload for Bybit / OKX
-                if (curUrl.Contains("bybit.com", StringComparison.OrdinalIgnoreCase))
-                {
-                    string symU = symLow.ToUpperInvariant();
-                    string sub = $"{{\"op\":\"subscribe\",\"args\":[\"orderbook.50.{symU}\",\"publicTrade.{symU}\"]}}";
-                    await ws.SendAsync(Encoding.UTF8.GetBytes(sub), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
-                }
-                else if (curUrl.Contains("okx.com", StringComparison.OrdinalIgnoreCase))
-                {
-                    string baseCoin = symLow.ToUpperInvariant().Replace("USDT", "");
-                    string instId = $"{baseCoin}-USDT-SWAP";
-                    string sub = $"{{\"op\":\"subscribe\",\"args\":[{{\"channel\":\"books5\",\"instId\":\"{instId}\"}}]}}";
-                    await ws.SendAsync(Encoding.UTF8.GetBytes(sub), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
-                }
-
-                SetConnected(true);
-                backoffMs = 800;
-
-                using var ms = new System.IO.MemoryStream(8192);
-                while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
-                {
-                    ms.SetLength(0);
-                    WebSocketReceiveResult result;
-                    do
-                    {
-                        result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
-                        if (result.MessageType == WebSocketMessageType.Close) break;
-                        ms.Write(buffer, 0, result.Count);
-                    } while (!result.EndOfMessage);
-
-                    if (result.MessageType == WebSocketMessageType.Close) break;
-                    if (ms.Length > 0)
-                        ParseMessage(curUrl, symLow.ToUpperInvariant(), ms.GetBuffer(), (int)ms.Length);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch
-            {
-                urlIdx++;
-            }
-            finally
-            {
-                SetConnected(false);
-            }
-
-            if (ct.IsCancellationRequested) break;
-            try { await Task.Delay(backoffMs, ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) { break; }
-            backoffMs = Math.Min(6000, backoffMs * 2);
-        }
-    }
-
-    private void ParseMessage(string curUrl, string symUpper, byte[] bytes, int len)
-    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
         try
         {
-            using var doc = JsonDocument.Parse(new ReadOnlyMemory<byte>(bytes, 0, len));
-            var root = doc.RootElement;
-
-            if (curUrl.Contains("bybit.com", StringComparison.OrdinalIgnoreCase))
-            {
-                ParseBybit(symUpper, root);
-                return;
-            }
-            if (curUrl.Contains("okx.com", StringComparison.OrdinalIgnoreCase))
-            {
-                ParseOkx(symUpper, root);
-                return;
-            }
-
-            if (!root.TryGetProperty("stream", out var streamEl) || !root.TryGetProperty("data", out var data))
-                return;
-            string stream = streamEl.GetString() ?? "";
-
-            if (stream.Contains("@markPrice", StringComparison.OrdinalIgnoreCase))
-            {
-                double mp = ParseNum(data, "p");
-                double fr = ParseNum(data, "r") * 100.0;
-                if (mp > 0) _lastMarkPrice = mp;
-                _lastFundingPct = fr;
-            }
-            else if (stream.Contains("@depth", StringComparison.OrdinalIgnoreCase))
-            {
-                var asks = ParseLevels(data, "a", 10);
-                if (asks.Count == 0) asks = ParseLevels(data, "asks", 10);
-                var bids = ParseLevels(data, "b", 10);
-                if (bids.Count == 0) bids = ParseLevels(data, "bids", 10);
-                if (asks.Count == 0 || bids.Count == 0) return;
-
-                double bestAsk = asks[0].Price;
-                double bestBid = bids[0].Price;
-                double mid = (bestAsk + bestBid) * 0.5;
-                double spreadBps = mid > 0 ? ((bestAsk - bestBid) / mid) * 10000.0 : 0.0;
-                asks.Reverse();
-                string venTag = curUrl.Contains("fstream", StringComparison.OrdinalIgnoreCase) ? "BINANCE-PERP" : "BINANCE-SPOT";
-                BookReceived?.Invoke(new LiveBookSnapshot(symUpper, asks, bids, bestBid, bestAsk, mid, spreadBps, venTag, _lastMarkPrice, _lastFundingPct));
-            }
-            else if (stream.Contains("@aggTrade", StringComparison.OrdinalIgnoreCase))
-            {
-                double px = ParseNum(data, "p");
-                double qty = ParseNum(data, "q");
-                if (px <= 0) return;
-                bool isSell = data.TryGetProperty("m", out var mEl) && mEl.ValueKind == JsonValueKind.True;
-                long tsMs = data.TryGetProperty("T", out var tEl) && tEl.TryGetInt64(out var tv) ? tv : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                string hhmmss = DateTimeOffset.FromUnixTimeMilliseconds(tsMs).ToLocalTime().ToString("HH:mm:ss");
-                TradeReceived?.Invoke(new LiveTradeTick(px, qty, isSell, hhmmss));
-            }
-            else if (stream.Contains("@kline_", StringComparison.OrdinalIgnoreCase) && data.TryGetProperty("k", out var k))
-            {
-                long openMs = k.TryGetProperty("t", out var tEl) && tEl.TryGetInt64(out var tv) ? tv : 0;
-                double o = ParseNum(k, "o");
-                double h = ParseNum(k, "h");
-                double l = ParseNum(k, "l");
-                double c = ParseNum(k, "c");
-                double v = ParseNum(k, "v");
-                if (openMs > 0 && c > 0)
-                    KlineReceived?.Invoke(new CandleBar(openMs / 1000, o, h, l, c, v));
-            }
+            while (await timer.WaitForNextTickAsync(connection.Token).ConfigureAwait(false))
+                if (MarketProxy.Read() != pin) break;
         }
-        catch { }
+        catch (OperationCanceledException) { return; }
+        catch (IOException) { }
+        connection.Cancel();
     }
 
-    private void ParseBybit(string symUpper, JsonElement root)
+    private async Task RunLoopAsync(string venue, string product, string symbol, string interval, CancellationToken ct)
     {
-        if (!root.TryGetProperty("topic", out var tEl) || !root.TryGetProperty("data", out var data)) return;
-        string topic = tEl.GetString() ?? "";
-        if (topic.StartsWith("orderbook.", StringComparison.OrdinalIgnoreCase))
+        int delay = 800;
+        bool alternateSpot = false;
+        var buffer = new byte[64 * 1024];
+        while (!ct.IsCancellationRequested)
         {
-            var asks = ParseLevels(data, "a", 10);
-            var bids = ParseLevels(data, "b", 10);
-            if (asks.Count == 0 || bids.Count == 0) return;
-            double bestAsk = asks[0].Price, bestBid = bids[0].Price, mid = (bestAsk + bestBid) * 0.5;
-            double spreadBps = mid > 0 ? ((bestAsk - bestBid) / mid) * 10000.0 : 0.0;
-            asks.Reverse();
-            BookReceived?.Invoke(new LiveBookSnapshot(symUpper, asks, bids, bestBid, bestAsk, mid, spreadBps, "BYBIT-PERP"));
-        }
-    }
-
-    private void ParseOkx(string symUpper, JsonElement root)
-    {
-        if (!root.TryGetProperty("data", out var arr) || arr.ValueKind != JsonValueKind.Array || arr.GetArrayLength() == 0) return;
-        var item = arr[0];
-        var asks = ParseLevels(item, "asks", 10);
-        var bids = ParseLevels(item, "bids", 10);
-        if (asks.Count == 0 || bids.Count == 0) return;
-        double bestAsk = asks[0].Price, bestBid = bids[0].Price, mid = (bestAsk + bestBid) * 0.5;
-        double spreadBps = mid > 0 ? ((bestAsk - bestBid) / mid) * 10000.0 : 0.0;
-        asks.Reverse();
-        BookReceived?.Invoke(new LiveBookSnapshot(symUpper, asks, bids, bestBid, bestAsk, mid, spreadBps, "OKX-SWAP"));
-    }
-
-    private static List<LiveBookLevel> ParseLevels(JsonElement obj, string prop, int take)
-    {
-        var list = new List<LiveBookLevel>(take);
-        if (!obj.TryGetProperty(prop, out var arr) || arr.ValueKind != JsonValueKind.Array) return list;
-        int n = 0;
-        foreach (var item in arr.EnumerateArray())
-        {
-            if (n >= take) break;
-            if (item.ValueKind == JsonValueKind.Array && item.GetArrayLength() >= 2)
+            var stream = new PublicDepthStream(venue, product, symbol, interval);
+            using var socket = new ClientWebSocket();
+            Task pinWatch = Task.CompletedTask;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(15);
+            Task Send(string payload) => socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(payload)),
+                WebSocketMessageType.Text, true, timeout.Token);
+            try
             {
-                if (TryReadDouble(item[0], out double px) && TryReadDouble(item[1], out double q) && px > 0 && q > 0)
+                string pin = MarketProxy.Read();
+                socket.Options.Proxy = new WebProxy(pin, false);
+                pinWatch = WatchProxyAsync(pin, timeout);
+                timeout.CancelAfter(TimeSpan.FromSeconds(6));
+                // 只切换同一交易所的现货入口。重连仍经过同一条指定隧道。
+                var endpoint = new Uri(stream.Endpoint);
+                if (venue == "binance" && product == "spot")
                 {
-                    list.Add(new LiveBookLevel(px, q));
-                    n++;
+                    if (alternateSpot) endpoint = new UriBuilder(endpoint) { Host = "data-stream.binance.vision" }.Uri;
+                    alternateSpot = !alternateSpot;
+                }
+                await socket.ConnectAsync(endpoint, timeout.Token).ConfigureAwait(false);
+                if (stream.Subscribe is { } sub) await Send(sub).ConfigureAwait(false);
+                timeout.CancelAfter(TimeSpan.FromSeconds(12));
+                long lastPing = Environment.TickCount64;
+                while (socket.State == WebSocketState.Open && !timeout.IsCancellationRequested)
+                {
+                    int count = 0;
+                    ValueWebSocketReceiveResult part;
+                    do
+                    {
+                        if (count == buffer.Length) throw new InvalidDataException("行情帧过长");
+                        part = await socket.ReceiveAsync(buffer.AsMemory(count), timeout.Token).ConfigureAwait(false);
+                        count += part.Count;
+                    } while (!part.EndOfMessage && part.MessageType != WebSocketMessageType.Close);
+                    if (part.MessageType == WebSocketMessageType.Close) break;
+                    if (timeout.IsCancellationRequested) break;
+                    if (stream.Heartbeat is { } ping && Environment.TickCount64 - lastPing > 15000)
+                    {
+                        await Send(ping).ConfigureAwait(false);
+                        lastPing = Environment.TickCount64;
+                    }
+                    if (count == 0 || part.MessageType != WebSocketMessageType.Text || buffer[0] != '{') continue;
+                    using var doc = JsonDocument.Parse(new ReadOnlyMemory<byte>(buffer, 0, count));
+                    var message = doc.RootElement;
+                    var snapshot = stream.Read(message);
+                    lock (_gate)
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        if (snapshot != null)
+                        {
+                            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+                            delay = 800;
+                            SetConnected(true);
+                            BookReceived?.Invoke(snapshot);
+                        }
+                        else if (product == "spot") ReadSpot(message, symbol, _activeInterval);
+                    }
                 }
             }
+            catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or JsonException
+                or InvalidDataException or IOException or System.Net.Http.HttpRequestException) { }
+            finally
+            {
+                timeout.Cancel();
+                await pinWatch.ConfigureAwait(false);
+                lock (_gate)
+                    if (!ct.IsCancellationRequested) SetConnected(false);
+            }
+            try { await Task.Delay(delay, ct).ConfigureAwait(false); }
+            catch (OperationCanceledException) { break; }
+            delay = Math.Min(10000, delay * 2);
         }
-        return list;
     }
 
-    private static double ParseNum(JsonElement obj, string prop)
-        => obj.TryGetProperty(prop, out var el) && TryReadDouble(el, out double v) ? v : 0;
-
-    private static bool TryReadDouble(JsonElement el, out double v)
+    private void ReadSpot(JsonElement root, string symbol, string interval)
     {
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetDouble(out v)) return true;
-        if (el.ValueKind == JsonValueKind.String && double.TryParse(el.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v))
-            return true;
-        v = 0;
-        return false;
+        string stream = root.GetStr("stream");
+        var data = root.GetObj("data");
+        if (data.GetStr("s") != symbol) return;
+        if (TradeReceived == null && stream.EndsWith("@aggTrade", StringComparison.Ordinal)) return;
+        string lower = symbol.ToLowerInvariant();
+        if (stream == $"{lower}@aggTrade" && data.GetDouble("p") is > 0 and double price
+            && data.GetDouble("q") is > 0 and double qty && data.GetDouble("T") is > 0 and < 253402300799999 and double ts)
+        {
+            string clock = DateTimeOffset.FromUnixTimeMilliseconds((long)ts).AtDisplayZone().DateTime.ToString("HH:mm:ss");
+            TradeReceived?.Invoke(new LiveTradeTick(price, qty, data.GetBool("m"), clock) { Symbol = symbol, TimeMs = (long)ts });
+            return;
+        }
+        var k = data.GetObj("k");
+        if (stream != $"{lower}@kline_{interval}" || k.GetStr("s") != symbol || k.GetStr("i") != interval) return;
+        var bar = new CandleBar((long)k.GetDbl("t") / 1000, k.GetDbl("o"), k.GetDbl("h"), k.GetDbl("l"), k.GetDbl("c"), k.GetDbl("v"));
+        if (bar.Ts > 0 && bar.Low > 0 && bar.High >= Math.Max(bar.Open, bar.Close)
+            && bar.Low <= Math.Min(bar.Open, bar.Close) && bar.Volume >= 0)
+            KlineReceived?.Invoke(symbol, interval, bar, (long)Math.Min(data.GetNum("E"), k.GetDouble("T") ?? double.MaxValue));
     }
 
     public void Dispose() => Stop();

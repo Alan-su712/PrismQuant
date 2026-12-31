@@ -54,6 +54,43 @@ def _make_daily_series(
     return bars
 
 
+def test_universe_requires_distinct_ordered_sessions():
+    from dataclasses import replace
+
+    bars = _make_daily_series("AAPL", date(2023, 10, 2), 90)
+
+    def rank(rows):
+        return rank_causal_dynamic_universe({"AAPL": rows}, ["AAPL"], date(2024, 6, 3), min_history=90)
+
+    expected = rank(bars)
+    assert expected and rank([bars[1], bars[0], *bars[2:]]) == expected
+    assert not rank([bars[0], *bars[:-1]])
+    assert not rank([replace(bars[0], close=900.0), *bars])
+    assert rank([bars[0], *bars]) == expected
+    assert not rank([replace(bars[0], symbol="MSFT"), *bars[1:]])
+
+
+def test_earlier_selection_cannot_borrow_later_month_cache_or_watchlist(tmp_path):
+    import json
+    import pytest
+
+    watch = tmp_path / "watch.json"
+    cache = tmp_path / "universe.json"
+    options = dict(cache_path=cache, bars_by_sym={}, h19_watchlist_path=watch, top_k=1)
+    early = datetime(2024, 6, 3, 10, tzinfo=ET)
+    late = datetime(2024, 6, 21, 10, tzinfo=ET)
+    original = resolve_active_dynamic_universe(as_of=early, **options)
+    watch.write_text(json.dumps({"generated_utc": late.isoformat(), "as_of": "2024-06-20",
+                                 "holdings": [{"symbol": "LATER"}]}), encoding="utf-8")
+    assert resolve_active_dynamic_universe(as_of=late, force_refresh=True, **options)["selected_symbols"] == ["LATER"]
+    back = resolve_active_dynamic_universe(as_of=early, **options)
+    assert back["as_of_date"] == original["as_of_date"]
+    assert back["selected_symbols"] == original["selected_symbols"]
+    assert resolve_active_dynamic_universe(as_of=early, **options)["cached"] is True
+    with pytest.raises(ValueError):
+        resolve_active_dynamic_universe(as_of=early.replace(tzinfo=None), **options)
+
+
 def test_dynamic_universe_strict_zero_lookahead_and_held_retention(tmp_path: Path) -> None:
     """构造 t 日之后暴涨 10 倍的未来妖股，严格验证 t 日无后视镜选池绝不偷看未来。"""
     as_of = date(2024, 6, 3)

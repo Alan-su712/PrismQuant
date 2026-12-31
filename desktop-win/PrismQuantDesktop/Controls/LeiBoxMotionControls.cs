@@ -71,7 +71,7 @@ public sealed class SkiaThinkingOrbControl : Control
         {
             // 空闲 / 成功态 100ms（10fps 低频环境呼吸）；思考 / 搜索 / 报错态 33ms；不可见 / 失焦 / 最小化时 300ms 休眠零绘制
             int targetMs = _state is ThinkingOrbState.Thinking or ThinkingOrbState.Searching or ThinkingOrbState.Error ? 33 : 100;
-            if (_timer == null || !UiActivityGate.Pass(this, _timer, targetMs)) return;
+            if (!MotionEngine.Enabled || _timer == null || !UiActivityGate.Pass(this, _timer, targetMs)) return;
             float targetEnergy = _state switch
             {
                 ThinkingOrbState.Thinking => 1.0f,
@@ -94,7 +94,7 @@ public sealed class SkiaThinkingOrbControl : Control
         context.Custom(new DrawOp(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
             _baseX, _baseY, _baseZ, _phase,
-            (float)_sw.Elapsed.TotalSeconds, _state, _energy, _pointer));
+            MotionEngine.Enabled ? (float)_sw.Elapsed.TotalSeconds : 0, _state, _energy, MotionEngine.Enabled ? _pointer : null));
     }
 
     private sealed class DrawOp(
@@ -245,7 +245,7 @@ public sealed class SkiaDotMatrixLoader : Control
         Height = 56;
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, (_, _) =>
         {
-            if (_timer == null || !UiActivityGate.Pass(this, _timer, 33)) return;
+            if (!MotionEngine.Enabled || _timer == null || !UiActivityGate.Pass(this, _timer, 33)) return;
             InvalidateVisual();
         });
         AttachedToVisualTree += (_, _) => _timer.Start();
@@ -258,7 +258,7 @@ public sealed class SkiaDotMatrixLoader : Control
         if (Bounds.Width < 20 || Bounds.Height < 12) return;
         context.Custom(new DrawOp(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
-            Cols, Rows, (float)_sw.Elapsed.TotalSeconds,
+            Cols, Rows, MotionEngine.Enabled ? (float)_sw.Elapsed.TotalSeconds : 0,
             new SKColor(AccentColor.R, AccentColor.G, AccentColor.B)));
     }
 
@@ -321,8 +321,9 @@ public sealed class SkiaSlideToConfirmControl : Control
     private readonly SKColor _accent;
     private bool _dragging;
     private bool _confirmed;
+    private int _keyboardStep;
+    private IPointer? _dragPointer;
     private double _dragStartX;
-    private double _thumbStartOffset;
     private double _progress; // 0.0 -> 1.0
     private readonly DispatcherTimer _springTimer;
 
@@ -334,9 +335,11 @@ public sealed class SkiaSlideToConfirmControl : Control
         _confirmedText = confirmedText;
         var col = Color.Parse(accentHex);
         _accent = new SKColor(col.R, col.G, col.B);
-        Height = 44;
+        Height = UiScale.Toolbar;
         ClipToBounds = true;
         Cursor = new Cursor(StandardCursorType.Hand);
+        Focusable = true;
+        Avalonia.Automation.AutomationProperties.SetName(this, promptText + "，也可按右方向键至末端再按回车");
 
         _springTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         _springTimer.Tick += (_, _) =>
@@ -351,47 +354,85 @@ public sealed class SkiaSlideToConfirmControl : Control
             }
             InvalidateVisual();
         };
-        DetachedFromVisualTree += (_, _) => { _dragging = false; _springTimer.Stop(); };
+        DetachedFromVisualTree += (_, _) => Reset();
+        LostFocus += (_, _) => { if (!_confirmed) Reset(); };
+        PointerCaptureLost += (_, _) => { if (_dragging) Reset(); };
+        KeyDown += (_, e) =>
+        {
+            if (_confirmed || _dragging || !IsEffectivelyEnabled) return;
+            if (e.Key is Key.Right or Key.Left)
+            {
+                e.Handled = true;
+                _springTimer.Stop();
+                _keyboardStep = Math.Clamp(_keyboardStep + (e.Key == Key.Right ? 1 : -1), 0, 4);
+                _progress = _keyboardStep * .25;
+                InvalidateVisual();
+            }
+            else if (e.Key == Key.Enter && _keyboardStep == 4)
+            {
+                e.Handled = true;
+                Confirm();
+            }
+        };
 
         PointerPressed += (_, e) =>
         {
-            if (_confirmed) return;
-            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            if (_confirmed || _dragging || !IsEffectivelyEnabled ||
+                e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed) return;
+            _dragStartX = e.GetPosition(this).X;
+            if (_dragStartX > Bounds.Height) return;
+            Focus();
+            _dragPointer = e.Pointer;
             _dragging = true;
             _springTimer.Stop();
-            _dragStartX = e.GetPosition(this).X;
-            _thumbStartOffset = _progress * TrackSpan();
+            _keyboardStep = 0;
+            _progress = 0;
             e.Pointer.Capture(this);
             InvalidateVisual();
         };
 
         PointerMoved += (_, e) =>
         {
-            if (!_dragging || _confirmed) return;
+            if (!_dragging || _confirmed || e.Pointer != _dragPointer) return;
             double span = TrackSpan();
             if (span <= 1) return;
             double dx = e.GetPosition(this).X - _dragStartX;
-            _progress = Math.Clamp((_thumbStartOffset + dx) / span, 0.0, 1.0);
+            _progress = Math.Clamp(dx / span, 0.0, 1.0);
             InvalidateVisual();
         };
 
         PointerReleased += (_, e) =>
         {
-            if (!_dragging) return;
+            if (!_dragging || e.Pointer != _dragPointer || e.InitialPressMouseButton != MouseButton.Left ||
+                e.GetCurrentPoint(this).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonReleased) return;
+            var end = e.GetPosition(this);
             _dragging = false;
+            _dragPointer = null;
             e.Pointer.Capture(null);
-            if (_progress >= 0.86)
-            {
-                _confirmed = true;
-                _progress = 1.0;
-                InvalidateVisual();
-                Confirmed?.Invoke();
-            }
-            else
-            {
-                _springTimer.Start();
-            }
+            if (IsEffectivelyEnabled && TrackSpan() > 1 && end.X - _dragStartX >= TrackSpan() * .86 &&
+                new Rect(Bounds.Size).Contains(end)) Confirm();
+            else Reset();
         };
+    }
+
+    private void Confirm()
+    {
+        _confirmed = true;
+        _progress = 1.0;
+        InvalidateVisual();
+        Confirmed?.Invoke();
+    }
+
+    internal void Reset()
+    {
+        _dragging = _confirmed = false;
+        if (_dragPointer?.Captured == this) _dragPointer.Capture(null);
+        _dragPointer = null;
+        _keyboardStep = 0;
+        if (MotionEngine.Enabled && IsEffectivelyVisible && TopLevel.GetTopLevel(this) != null && _progress > 0)
+            _springTimer.Start();
+        else { _progress = 0; _springTimer.Stop(); }
+        InvalidateVisual();
     }
 
     private double TrackSpan() => Math.Max(1.0, Bounds.Width - Height - 8);
@@ -403,14 +444,15 @@ public sealed class SkiaSlideToConfirmControl : Control
         context.Custom(new DrawOp(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
             (float)_progress, _dragging, _confirmed,
-            LocaleService.Tr(_promptText), LocaleService.Tr(_confirmedText), _accent));
+            LocaleService.Tr(_promptText), LocaleService.Tr(_confirmedText), _accent,
+            ActualThemeVariant == Avalonia.Styling.ThemeVariant.Light, IsFocused));
     }
 
     private sealed class DrawOp(
         Rect bounds, float progress, bool dragging, bool confirmed,
-        string prompt, string confirmedTxt, SKColor accent) : ICustomDrawOperation
+        string prompt, string confirmedTxt, SKColor accent, bool light, bool focused) : ICustomDrawOperation
     {
-        private static readonly SKTypeface UiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
+        private static SKTypeface UiBold => SkiaMarketGrid.ResolveTextFace(true);
         public Rect Bounds => bounds;
         public void Dispose() { }
         public bool Equals(ICustomDrawOperation? other) => false;
@@ -431,8 +473,8 @@ public sealed class SkiaSlideToConfirmControl : Control
             using var trackRr = new SKRoundRect(trackRect, r, r);
 
             // 深色磨砂圆角胶囊轨道
-            using var trackFill = new SKPaint { IsAntialias = true, Color = new SKColor(0x14, 0x18, 0x24, 0xE6) };
-            using var trackBorder = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f, Color = accent.WithAlpha(0x66) };
+            using var trackFill = new SKPaint { IsAntialias = true, Color = light ? new SKColor(0xEA, 0xEE, 0xF5) : new SKColor(0x14, 0x18, 0x24, 0xE6) };
+            using var trackBorder = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f, Color = focused ? accent : accent.WithAlpha(0x66) };
             c.DrawRoundRect(trackRr, trackFill);
 
             // 圆形滑块精确居中于轨道内部（左右留出等宽内边距）
@@ -472,7 +514,7 @@ public sealed class SkiaSlideToConfirmControl : Control
                 Typeface = UiBold,
                 TextSize = 12f,
                 TextAlign = SKTextAlign.Center,
-                Color = new SKColor(0xF8, 0xFA, 0xFC, txtAlpha),
+                Color = light && !confirmed ? new SKColor(0x22, 0x33, 0x4A, txtAlpha) : new SKColor(0xF8, 0xFA, 0xFC, txtAlpha),
             };
             c.DrawText(label, w * 0.5f + (confirmed ? 0f : 14f), h * 0.5f + 4.3f, txtP);
 

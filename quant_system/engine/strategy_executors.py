@@ -14,10 +14,11 @@ from quant_system.calendar import (
     effective_flatten_time,
     effective_us_trading_date,
     is_crypto_symbol,
+    is_trading_day,
     us_session_phase,
 )
 from quant_system.data.bars import Bar, filter_closed_daily_bars
-from quant_system.io_utils import atomic_write_json
+from quant_system.io_utils import atomic_write_json, ensure_utc
 from quant_system.options.live_vol_signal import (
     LiveVolMonitor,
     compute_vol_signal,
@@ -679,17 +680,21 @@ def execute_alpha_swing_intents(
 
 
 def compute_swing_targets(runner: TradingRunner, now: datetime, today_et: str, held: dict) -> dict[str, float]:
-    """今日目标权重；日线每个标的每个美东日最多拉取一次。"""
+    """缓存当日有效日线和目标，资料不齐的标的允许当天补取。"""
     s = runner.settings
     if s.strategy_mode == "core_index":
         n = len(s.universe)
         return {sym: 1.0 / n for sym in s.universe} if n > 0 else {}
+    strict = s.strategy_mode in _PURE_MATH_NO_LLM_STRATEGIES
+    if strict and any(sym not in s.universe for sym in held):
+        return {}
     if runner._cache_day != today_et:
         runner._daily_bars_cache.clear()
         runner._target_cache.clear()
         runner._cache_day = today_et
-    if today_et in runner._target_cache:
-        return runner._target_cache[today_et]
+    cache_key = f"{today_et}/{s.strategy_mode}" if strict else today_et
+    if cache_key in runner._target_cache:
+        return runner._target_cache[cache_key]
     spec = STRATEGY_REGISTRY.get(s.strategy_mode)
     history_days = spec.history_days if spec and spec.history_days > 0 else 430
     bars_by_symbol: dict[str, list[Bar]] = {}
@@ -706,9 +711,33 @@ def compute_swing_targets(runner: TradingRunner, now: datetime, today_et: str, h
         bars_by_symbol[sym] = runner._daily_bars_cache.get(key, [])
     if spec is None or spec.target_fn is None:
         return {}
+    if strict:
+        from quant_system.research_os.cross_sectional import _can_trade_bar
+
+        # 全池一起漏掉最后一日时，仅比较各自末柱无法发现滞后。
+        expected = effective_us_trading_date(now) - timedelta(days=1)
+        while not is_trading_day(expected):
+            expected -= timedelta(days=1)
+        # 两个引擎分别要求至少 140 和 60 根日线。短响应不能占住整天的缓存。
+        min_bars = 140 if s.strategy_mode == "pure_math_cta" else 60
+        incomplete = False
+        for sym, seq in bars_by_symbol.items():
+            last = seq[-1] if seq else None
+            if (len(seq) < min_bars or any(bar.symbol != sym for bar in seq)
+                    or ensure_utc(last.timestamp).astimezone(ET).date() != expected
+                    or not _can_trade_bar(vars(last))):
+                # 同日后续周期允许重新获取补齐的日线，不能缓存错误权重。
+                runner._daily_bars_cache.pop((sym, today_et), None)
+                incomplete = True
+        if incomplete:
+            return {}
     weights = spec.target_fn(bars_by_symbol, list(held))
+    if strict and (not weights or not weights.keys() <= bars_by_symbol.keys()
+                   or not all(math.isfinite(w) and 0 < w <= 1 for w in weights.values())
+                   or sum(weights.values()) > 1.000001):
+        return {}
     if weights:
-        runner._target_cache[today_et] = weights
+        runner._target_cache[cache_key] = weights
     return weights
 
 
@@ -828,7 +857,8 @@ def execute_swing_intents(
     et_now = now.astimezone(ET)
     is_crypto_universe = any(is_crypto_symbol(x) for x in s.universe)
     today_et = et_now.strftime("%Y-%m-%d") if is_crypto_universe else effective_us_trading_date(now).isoformat()
-    current_ym = et_now.strftime("%Y-%m")
+    strict_paper = runner.mode == "paper" and s.strategy_mode in _PURE_MATH_NO_LLM_STRATEGIES
+    current_ym = today_et[:7] if strict_paper else et_now.strftime("%Y-%m")
     us_phase = "crypto_24_7" if is_crypto_universe else us_session_phase(now)
     session_scale = (
         1.0
@@ -870,13 +900,57 @@ def execute_swing_intents(
     equity = float(cash) + open_buy_notional + held_mv
 
     # 慢层：每个美东月只调仓一次，调仓完成前每个周期继续推进
-    if runner._read_swing_state().get("last_rebalance_ym") == current_ym:
-        snap_target = runner._swing_targets(now, today_et, held)
+    state = runner._read_swing_state()
+    owner = {}
+    if strict_paper:
+        owner = {"mode": runner.mode, "strategy_mode": s.strategy_mode, "venue": getattr(runner.market, "venue_id", None),
+                 "rebalance_id": getattr(runner.broker, "rebalance_id", None)}
+    # 旧版只有月份，无法证明本月由当前模拟策略完成。实盘不因缺少新字段重复调仓。
+    complete = state.get("last_rebalance_ym") == current_ym
+    if strict_paper:
+        complete = complete and all(state.get(k) == v for k, v in owner.items())
+    target = runner._swing_targets(now, today_et, held)
+
+    def explain_pause(reason: str, missing: set[str]) -> None:
+        signals["_swing"] = {"action": "HOLD", "reason": reason}
+        # 仅解释当前股票池，不补评分、买卖指令或订单。保护性卖出优先。
+        for name in dict.fromkeys((*held, *(target or {}), *s.universe)):
+            if name in signals:
+                continue
+            role = "已持仓" if name in held else "观察中"
+            if target and name in target:
+                role += " · 本期目标"
+            detail = "该标的缺少有效报价" if name in missing else reason
+            signals[name] = {"reason": f"{role} · {detail}", "llm_light": llm_lights.get(name, "missing")}
+
+    if not target and (strict_paper or not complete):
+        reason = "本月已调仓，日线或目标仓位未通过检查，暂不评分" if complete else "日线或目标仓位未通过检查，本次不调仓"
+        if strict_paper:
+            explain_pause(reason, set())
+        else:
+            signals["_swing"] = {"action": "HOLD", "reason": reason}
+        return exits, entries, signals
+
+    if strict_paper:
+        missing = set()
+        for sym in target.keys() | held.keys():
+            q = quotes.get(sym)
+            if (q is None or q.symbol != sym or not 0 < q.bid <= q.ask or not math.isfinite(q.ask)
+                    or not 0 <= (ensure_utc(now) - ensure_utc(q.timestamp)).total_seconds() <= s.max_quote_age_s):
+                missing.add(sym)
+        if missing:
+            reason = "本月已调仓，持仓或目标标的缺少有效报价，暂不评分" if complete else "持仓或目标标的缺少有效报价，本次不调仓"
+            if not complete:
+                runner._last_risk_reject = {"time": now.isoformat(), "symbol": min(missing), "side": "", "reason": reason}
+            explain_pause(reason, missing)
+            return exits, entries, signals
+
+    if complete:
         _populate_swing_universe_signals(
             runner,
             signals,
             today_et=today_et,
-            target=snap_target or {},
+            target=target or {},
             held=held,
             quotes=quotes,
             equity=equity,
@@ -884,10 +958,6 @@ def execute_swing_intents(
             session_scale=session_scale,
             rebalance_done=True,
         )
-        return exits, entries, signals
-    target = runner._swing_targets(now, today_et, held)
-    if not target:
-        signals["_swing"] = {"action": "HOLD", "reason": "日线数据不足，本次不调仓"}
         return exits, entries, signals
 
     non_target = [sym for sym in held if sym not in target and sym not in stop_syms]
@@ -908,7 +978,8 @@ def execute_swing_intents(
         for sym, pos in held.items():
             if sym not in target or sym in stop_syms:
                 continue
-            eff_weight = float(target[sym]) * session_scale
+            # 盘前和夜盘只限制新增仓位，不能因此卖出符合完整目标的旧仓。
+            eff_weight = float(target[sym]) * (1.0 if strict_paper else session_scale)
             q = quotes.get(sym)
             px = q.mid if (q is not None and q.mid > 0) else pos.avg_price
             if px <= 0:
@@ -974,7 +1045,7 @@ def execute_swing_intents(
     rem_cash = max(0.0, float(cash))
     llm_active = bool(s.llm_required) and s.strategy_mode not in _PURE_MATH_NO_LLM_STRATEGIES
 
-    settled = True
+    settled = not (strict_paper and (open_buy or unresolved_overweight or runner.dry_run_orders))
     for sym, weight in sorted(target.items(), key=lambda kv: (-kv[1], kv[0])):
         eff_weight = weight * session_scale
         is_topup = sym in held
@@ -1045,7 +1116,7 @@ def execute_swing_intents(
         try:
             atomic_write_json(
                 runner.swing_state_path,
-                {"last_rebalance_ym": current_ym, "updated_at": now.isoformat()},
+                {"last_rebalance_ym": current_ym, "updated_at": now.isoformat(), **owner},
             )
         except OSError as err:
             logger.warning("写入 swing_state 失败：%s", err)

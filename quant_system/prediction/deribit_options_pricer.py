@@ -10,7 +10,7 @@
      -(C(K + dK) - C(K - dK)) / (2 * dK)，自动吸收波动率微笑斜率 d(sigma)/dK * Vega；
    - 美式单触及障碍盘 (`reach / hit / dip to $K by date`)：应用 GBM 反射原理闭式单触及概率公式；
 4. 实盘 CLOB L2 吃单扣费核算：拉取 Polymarket Crypto 活跃门槛盘（剔除 5m/15m Up/Down 绞肉机），
-   计算真实 CLOB VWAP 与 Polymarket 2026 动态费率后的净优势与 1/4 凯利定容，支持全自动写入模拟盘执行。
+   计算盘口成交均价和模拟压力费用后的净优势，按分数凯利计算模拟仓位。
 """
 
 from __future__ import annotations
@@ -21,16 +21,23 @@ import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from quant_system.engine.paper_validation import evidence_time
 from quant_system.io_utils import atomic_write_json
 from quant_system.paths import PREDICTION_DERIBIT_SCAN_PATH
+from quant_system.prediction.fee_model import buy_from_asks, fee_assumption
 from quant_system.prediction.polymarket_client import (
     PolymarketClient,
+    _market_identity,
     _parse_json_list,
     simulate_clob_fill,
+    snapshot_book,
+    visible_book,
 )
+from quant_system.prediction.prediction_ledger import TOUCH_PAPER_EVENT_CAP
 from quant_system.prediction.risk_gates import (
     audit_rule_and_oracle_risk,
     evaluate_risk_free_hurdle,
@@ -54,9 +61,9 @@ BGK_DISCRETE_MONITORING_BETA: float = 0.582597
 POLYMARKET_BINANCE_1M_HOURS: float = 1.0 / 60.0
 # Vanna-Volga / 跳跃方差去偏折算权重：仅将翅膀高于 ATM 恐慌溢价的 35% 计入连续扩散波动率
 BARRIER_SKEW_DIFFUSION_WEIGHT: float = 0.35
-# 路径依赖美式单触碰盘相对欧式数字期权额外要求的净安全边际（百分点）与单事件凯利封顶
+# 触价盘保留额外净安全边际（百分点），到期判定盘沿用原仓位上限。
 TOUCH_BARRIER_EXTRA_MIN_EDGE_PCT: float = 2.5
-TOUCH_BARRIER_MAX_KELLY_CAP: float = 0.02
+SURFACE_PAPER_EVENT_CAP: float = 0.04
 
 _SURFACE_CACHE_LOCK = threading.Lock()
 _SURFACE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -1025,21 +1032,28 @@ def scan_deribit_crypto_strike_opportunities(
             except Exception:  # noqa: BLE001
                 clob_books = {}
 
-    # 4) 逐场定价 + 真实 CLOB VWAP & 费率扣减 + 1/4 凯利定容
+    # 4) 逐场定价、模拟成交均价与费用扣减、分数凯利定容
+    if now is None:
+        ref_now = datetime.now(timezone.utc)
     probe_stake = max(10.0, min(40.0, float(bankroll_usd) * 0.03))
     rows: list[dict[str, Any]] = []
     for mk, sem, rem_days in parsed_candidates[:30]:
         mid = str(mk.get("id") or mk.get("conditionId") or "").strip()
-        if not mid:
+        identity = _market_identity(mk)
+        outcomes = [str(x).strip().lower() for x in _parse_json_list(mk.get("outcomes"))]
+        if not mid or identity is None or (outcomes and outcomes != ["yes", "no"]):
             continue
         prices = [to_float(x, -1.0) for x in _parse_json_list(mk.get("outcomePrices"))]
-        if len(prices) < 2 or not (0.03 <= prices[0] <= 0.97):
+        if len(prices) != 2 or not (0.03 <= prices[0] <= 0.97 and 0 < prices[1] < 1):
             continue
         toks = [str(x) for x in _parse_json_list(mk.get("clobTokenIds"))]
         tok_y = toks[0] if len(toks) >= 1 else ""
         tok_n = toks[1] if len(toks) >= 2 else ""
-        bk_y = clob_books.get(tok_y) if tok_y else None
-        bk_n = clob_books.get(tok_n) if tok_n else None
+        rem_days = (sem["end_dt"] - ref_now).total_seconds() / 86400.0
+        if rem_days <= 0.08:
+            continue
+        bk_y = visible_book(clob_books.get(tok_y), tok_y, identity["condition_id"], ref_now)
+        bk_n = visible_book(clob_books.get(tok_n), tok_n, identity["condition_id"], ref_now)
 
         m_yes = float(prices[0])
         book_source_y = "GAMMA_FALLBACK"
@@ -1053,21 +1067,22 @@ def scan_deribit_crypto_strike_opportunities(
         slip_n = 0.0
 
         if isinstance(bk_y, dict) and ((bk_y.get("asks") or []) or (bk_y.get("bids") or [])):
-            bb = to_float(bk_y.get("best_bid"), 0.0)
-            ba = to_float(bk_y.get("best_ask"), 1.0)
             fy = simulate_clob_fill(bk_y, side="BUY", stake_usd=probe_stake)
-            if fy.get("ok"):
+            if fy.get("ok") and bk_y.get("bids") and 0 < fy["best_bid"] < fy["best_ask"] < 1:
                 book_source_y = "CLOB_L2"
-                if bb > 0.0 and ba < 1.0 and ba > bb:
-                    m_yes = round(0.5 * (bb + ba), 4)
+                m_yes = round(0.5 * (fy["best_bid"] + fy["best_ask"]), 4)
                 vwap_y = float(fy["vwap_price"])
                 slip_y = float(fy["slippage_bps"])
                 depth_ok_y = bool(fy["depth_ok"] and slip_y <= 250.0 and 0.05 <= vwap_y <= 0.95)
 
+        m_no = 1.0 - m_yes
         if isinstance(bk_n, dict) and ((bk_n.get("asks") or []) or (bk_n.get("bids") or [])):
             fn_fill = simulate_clob_fill(bk_n, side="BUY", stake_usd=probe_stake)
-            if fn_fill.get("ok"):
+            if fn_fill.get("ok") and bk_n.get("bids") and 0 < fn_fill["best_bid"] < fn_fill["best_ask"] < 1:
                 book_source_n = "CLOB_L2"
+                m_no = round(0.5 * (fn_fill["best_bid"] + fn_fill["best_ask"]), 4)
+                if book_source_y != "CLOB_L2":
+                    m_yes = 1.0 - m_no
                 vwap_n = float(fn_fill["vwap_price"])
                 slip_n = float(fn_fill["slippage_bps"])
                 depth_ok_n = bool(fn_fill["depth_ok"] and slip_n <= 250.0 and 0.05 <= vwap_n <= 0.95)
@@ -1090,7 +1105,7 @@ def scan_deribit_crypto_strike_opportunities(
         p_deribit_yes = float(priced["prob_yes"])
         p_deribit_no = float(priced["prob_no"])
         cal_yes = round(max(0.02, min(0.98, 0.78 * p_deribit_yes + 0.22 * m_yes)), 4)
-        cal_no = round(max(0.02, min(0.98, 0.78 * p_deribit_no + 0.22 * (1.0 - m_yes))), 4)
+        cal_no = round(max(0.02, min(0.98, 0.78 * p_deribit_no + 0.22 * m_no)), 4)
 
         is_touch_barrier = sem["payoff_type"] in {"TOUCH_UP", "TOUCH_DOWN"}
         spot_now = max(1e-9, float(priced["spot_price"]))
@@ -1100,7 +1115,7 @@ def scan_deribit_crypto_strike_opportunities(
         min_no_touch_dist_pct = max(2.2, 0.75 * daily_sigma_pct)
         wick_guard_blocked_no = bool(is_touch_barrier and barrier_dist_pct < min_no_touch_dist_pct)
 
-        fees_enabled = bool(mk.get("feesEnabled", True))
+        fees_enabled = mk.get("feesEnabled") is not False
         fee_y = compute_polymarket_taker_fee_rate(vwap_y) if fees_enabled else 0.0
         fee_n = compute_polymarket_taker_fee_rate(vwap_n) if fees_enabled else 0.0
 
@@ -1136,12 +1151,15 @@ def scan_deribit_crypto_strike_opportunities(
             chosen_depth_ok = depth_ok_y if edge_y >= edge_n else depth_ok_n
             chosen_book_source = book_source_y if edge_y >= edge_n else book_source_n
 
+        # 触价模拟盘按含费价格重算，使用两倍基础系数，至多半凯利。
+        sizing_fraction = min(0.5, 2 * kelly_fraction) if is_touch_barrier else kelly_fraction
+        event_cap = TOUCH_PAPER_EVENT_CAP if is_touch_barrier else SURFACE_PAPER_EVENT_CAP
         kelly_w = (
             binary_fractional_kelly(
                 calibrated_prob=chosen_cal,
                 market_price=min(0.98, entry_p + chosen_fee),
-                kelly_fraction=kelly_fraction,
-                max_event_cap=TOUCH_BARRIER_MAX_KELLY_CAP if is_touch_barrier else 0.04,
+                kelly_fraction=sizing_fraction,
+                max_event_cap=event_cap,
             )
             if action != "PASS"
             else 0.0
@@ -1172,14 +1190,30 @@ def scan_deribit_crypto_strike_opportunities(
             resolution_source=str(mk.get("resolutionSource") or mk.get("resolution_source") or ""),
         )
 
+        chosen_book = {"BET_YES": bk_y, "BET_NO": bk_n}.get(action) or {}
+        proven_inputs = (outcomes and chosen_depth_ok and now is None and tok_y != tok_n and clob_books_override is None
+                         and raw_markets_override is None and surfaces_override is None
+                         and deribit_transport is None and kline_transport is None)
         rows.append({
             "market_id": mid,
+            **identity,
+            "book_verified": bool(proven_inputs and chosen_book.get("book_verified") is True),
+            "clob_book_yes": snapshot_book(bk_y),
+            "clob_book_no": snapshot_book(bk_n),
+            "book_token_id": chosen_book.get("token_id"),
+            "book_market": chosen_book.get("market"),
+            "book_ts": chosen_book.get("book_ts"),
+            "book_received_ts": chosen_book.get("book_received_ts"),
+            "risk_free_apy_pct": risk_free_apy_pct,
+            "venue": "polymarket",
+            "outcome_yes": "Yes" if outcomes else "",
+            "outcome_no": "No" if outcomes else "",
             "question": str(mk.get("question") or "").strip(),
             "asset": ccy,
             "underlying_symbol": f"{ccy}USDT",
             "payoff_type": sem["payoff_type"],
             "strike_usd": sem["strike_usd"],
-            "end_date": sem["end_dt"].isoformat(timespec="seconds"),
+            "end_date": sem["end_dt"].isoformat(),
             "expiry_days": round(rem_days, 2),
             "spot_price": priced["spot_price"],
             "forward_price": priced["forward_price"],
@@ -1196,12 +1230,17 @@ def scan_deribit_crypto_strike_opportunities(
             "deribit_prob_yes": p_deribit_yes,
             "deribit_prob_no": p_deribit_no,
             "market_prob_yes": round(m_yes, 4),
+            "market_prob_no": round(m_no, 4),
             "calibrated_prob_yes": cal_yes,
             "calibrated_prob_no": cal_no,
             "action": action,
             "entry_price_prob": entry_p,
             "net_edge_pct": chosen_edge,
-            "taker_fee_pct": round(chosen_fee * 100.0, 2),
+            **fee_assumption(fees_enabled),
+            "fee_per_share_usd": chosen_fee,
+            "taker_fee_pct": round(chosen_fee / entry_p * 100, 4) if entry_p > 0 else None,
+            "paper_event_cap": event_cap,
+            "paper_kelly_weight": kelly_w,
             "suggested_stake_usd": stake_usd,
             "book_source": chosen_book_source,
             "clob_depth_ok": chosen_depth_ok,
@@ -1225,7 +1264,7 @@ def scan_deribit_crypto_strike_opportunities(
 
     out = {
         "ok": True,
-        "generated_utc": ref_now.isoformat(timespec="seconds"),
+        "generated_utc": ref_now.isoformat(),
         "surfaces": {
             ccy: {
                 "spot_price": float(s.get("spot_price") or 0.0),
@@ -1253,23 +1292,74 @@ def scan_deribit_crypto_strike_opportunities(
     return out
 
 
+def _execution_fill(row: dict, side: str, stake: float, scanned: datetime, now: datetime) -> dict | None:
+    """按最终付款额复核选中方向的原始盘口。不能以试算金额或四舍五入后的深度代替足额成交。"""
+    from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+
+    token = row.get("clob_token_" + side)
+    condition = row.get("condition_id")
+    received, stamp = row.get("book_received_ts"), row.get("book_ts")
+    if (not token or not condition or row.get("clob_token_yes") == row.get("clob_token_no")
+            or token != row.get("book_token_id") or condition != row.get("book_market")
+            or type(stamp) not in (float, int) or type(received) not in (float, int)
+            or not 0 < stamp <= received <= scanned.timestamp() <= now.timestamp()
+            or now.timestamp() - stamp > DEFAULT_MAX_BOOK_AGE_SEC):
+        return None
+    book = {"bids": row.get("clob_bids_" + side), "asks": row.get("clob_asks_" + side)}
+    depth = Decimal(0)
+    for name, levels in book.items():
+        if not isinstance(levels, list) or not levels:
+            return None
+        seen = set()
+        for level in levels:
+            if not isinstance(level, dict):
+                return None
+            px, size = to_float(level.get("price")), to_float(level.get("size"))
+            if not 0.005 <= px <= 0.995 or size <= 0 or px in seen:
+                return None
+            seen.add(px)
+            if name == "asks":
+                depth += Decimal(str(px)) * Decimal(str(size))
+    if depth < Decimal(str(stake)):
+        return None
+    from quant_system.prediction.prediction_ledger import DEFAULT_POLYGON_GAS_USD
+
+    checked = snapshot_book({**book, "token_id": token, "market": condition,
+                             "book_verified": row.get("book_verified") is True,
+                             "book_ts": stamp, "book_received_ts": received})
+    if not checked:
+        return None
+    fill = buy_from_asks(stake, checked["asks"], DEFAULT_POLYGON_GAS_USD)
+    if not fill or fill["slippage_bps"] > 250.:
+        return None
+    return {**fill, "best_bid": checked["best_bid"], "best_ask": checked["best_ask"], "book": checked}
+
+
 def execute_deribit_surface_paper_entries(
     scan_res: dict[str, Any],
     ledger: Any,
     *,
     max_deribit_open: int = 3,
-    max_single_stake_usd: float = 40.0,
+    max_single_stake_usd: float = 200.0,
     require_clob_l2: bool = True,
     brier_kelly_mult: float = 1.0,
     max_entry_prob: float = 0.72,
     high_price_threshold: float = 0.65,
     high_price_min_edge_pct: float = 7.5,
     now: datetime | None = None,
+    commit_guard: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     """将 Deribit 期权曲面筛选出的高确信度加密门槛机会按跨支柱相关性封顶与赔率走廊自动写入预测模拟盘。"""
-    from quant_system.prediction.prediction_ledger import check_correlated_exposure_cap, infer_underlying_symbol
+    from quant_system.prediction.prediction_ledger import (
+        DEFAULT_POLYGON_GAS_USD, budget_cents, check_correlated_exposure_cap, infer_underlying_symbol,
+    )
 
-    ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if now is not None and now.utcoffset() is None:
+        return []
+    try:
+        scanned = evidence_time(scan_res.get("generated_utc"))
+    except (ValueError, TypeError, OverflowError):
+        return []
     state = ledger.state or {}
     positions = list(state.get("positions") or [])
     settled = list(state.get("settled") or [])
@@ -1280,9 +1370,12 @@ def execute_deribit_surface_paper_entries(
         return []
 
     init_cap = max(50.0, float(state.get("initial_capital_usd") or 1000.0))
-    eff_brier_mult = max(0.25, min(1.0, float(brier_kelly_mult or 1.0)))
+    if (type(brier_kelly_mult) not in (float, int) or not math.isfinite(brier_kelly_mult)
+            or brier_kelly_mult <= 0):
+        return []
+    eff_brier_mult = min(1.0, brier_kelly_mult)
 
-    # 相关性聚类护栏：跨全盘定向持仓共享（同资产同方向同周最多 1 笔，且单资产总在途 <= 6% 本金）
+    # 同资产同方向同周最多一笔，所有支柱的在途资金共同占用组合额度。
     held_asset_side: set[tuple[str, str]] = {
         (infer_underlying_symbol(str(p.get("question") or ""), str(p.get("underlying_symbol") or "")), str(p.get("side") or "").upper())
         for p in deribit_open
@@ -1299,9 +1392,11 @@ def execute_deribit_surface_paper_entries(
         mid = str(r.get("market_id") or "").strip()
         if not mid or mid in blocked_ids:
             continue
-        if require_clob_l2 and str(r.get("book_source") or "") != "CLOB_L2":
+        if (require_clob_l2 or now is None) and r.get("book_source") != "CLOB_L2":
             continue
         if not bool(r.get("clob_depth_ok", False)):
+            continue
+        if now is None and (r.get("book_verified") is not True or not r.get("event_id")):
             continue
         side_s = "YES" if act == "BET_YES" else "NO"
         payoff_t = str(r.get("payoff_type") or "").strip().upper()
@@ -1333,20 +1428,35 @@ def execute_deribit_surface_paper_entries(
                 continue
             odds_mult = 0.55
 
-        cal_s = float(r.get("calibrated_prob_yes") if side_s == "YES" else r.get("calibrated_prob_no"))
         raw_s = float(
             r.get("deribit_prob_yes")
             if side_s == "YES"
             else (r.get("deribit_prob_no") if r.get("deribit_prob_no") is not None else (1.0 - float(r.get("deribit_prob_yes") or 0.5)))
         )
-        mkt_s = float(r.get("market_prob_yes") if side_s == "YES" else (1.0 - float(r.get("market_prob_yes") or 0.5)))
-        stake_cap = float(max_single_stake_usd) * 0.60 if is_touch_barrier else float(max_single_stake_usd)
-        raw_stake = round(min(stake_cap, float(r.get("suggested_stake_usd") or 0.0) * eff_brier_mult * odds_mult), 2)
-        if raw_stake < 2.0:
+        stake_cap = float(max_single_stake_usd)
+        suggested = to_float(r.get("suggested_stake_usd"))
+        if is_touch_barrier and "paper_kelly_weight" in r:
+            weight = to_float(r["paper_kelly_weight"])
+            if not 0 < weight <= TOUCH_PAPER_EVENT_CAP:
+                continue
+            # 亏损后按净值缩仓。先用十进制计算权重与折扣，最后向下取到分。
+            capital = min(init_cap, to_float(ledger.state.get("equity_usd")))
+            target = min(Decimal(str(suggested)), Decimal(str(capital)) * Decimal(str(weight)))
+            scaled = float(target * Decimal(str(eff_brier_mult)) * Decimal(str(odds_mult)))
+        else:
+            # 到期判定盘和缺少权重的旧扫描沿用原额度。
+            stake_cap = min(stake_cap, max(10.0, round(init_cap * SURFACE_PAPER_EVENT_CAP, 2)))
+            if is_touch_barrier:
+                stake_cap *= 0.60
+            scaled = suggested * eff_brier_mult * odds_mult
+        raw_stake = budget_cents(min(stake_cap, scaled))
+        raw_stake = min(raw_stake, to_float(ledger.state.get("cash_usd")))
+        if not math.isfinite(raw_stake) or raw_stake < 2.0:
             continue
 
         corr = check_correlated_exposure_cap(
             tracked_positions,
+            entry_mode="DERIBIT_SURFACE",
             underlying_symbol=sym,
             question=str(r.get("question") or ""),
             payoff_type=str(r.get("payoff_type") or ""),
@@ -1354,24 +1464,58 @@ def execute_deribit_surface_paper_entries(
             side=side_s,
             stake_usd=raw_stake,
             initial_capital=init_cap,
-            max_symbol_pct=0.06,
+            equity_usd=to_float(ledger.state.get("equity_usd"), init_cap),
             min_stake_usd=2.0,
         )
         if not corr.get("ok"):
             continue
         stake = float(corr["adjusted_stake_usd"])
+        ref_now = now or datetime.now(timezone.utc)
+        fill = _execution_fill(r, side_s.lower(), stake, scanned, ref_now)
+        if not fill:
+            continue
+        entry_p = fill["vwap_price"]
+        if not (0.12 <= entry_p <= float(max_entry_prob) and 0 < raw_s < 1):
+            continue
+        mkt_s = round((fill["best_bid"] + fill["best_ask"]) / 2, 4)
+        cal_s = round(max(0.02, min(0.98, 0.78 * raw_s + 0.22 * mkt_s)), 4)
+        # 和模拟账本保持同一扣费口径，不能用试算时的价格通过收益门槛。
+        fee = (fill["fee_usd"] + DEFAULT_POLYGON_GAS_USD) / fill["shares"]
+        net_edge_pct = (cal_s - entry_p - fee) * 100.
+        if net_edge_pct < eff_req_edge or (entry_p > high_price_threshold and (
+                odds_mult == 1.0 or net_edge_pct < high_price_min_edge_pct)):
+            continue
+        try:
+            remaining = (evidence_time(r.get("end_date")) - ref_now).total_seconds() / 86400.
+        except (ValueError, TypeError, OverflowError):
+            continue
+        hurdle = evaluate_risk_free_hurdle(
+            net_profit_usd=net_edge_pct / 100., capital_locked_usd=entry_p + fee, holding_days=remaining,
+            risk_free_apy_pct=r.get("risk_free_apy_pct", 4.5), safety_margin_pct=2.0,
+        )
+        if remaining <= 0.08 or not hurdle.get("passed"):
+            continue
 
         res = ledger.place_paper_bet(
             market_id=mid,
+            **({"commit_guard": commit_guard} if commit_guard else {}),
             question=f"[Deribit期权] {r.get('question', mid)}",
             side=side_s,
             entry_prob=entry_p,
             calibrated_prob_side=cal_s,
             stake_usd=stake,
+            execution_book=fill["book"],
             extra_meta={
                 "is_crypto_short": False,
                 "strategy_pillar": "DERIBIT_SURFACE",
                 "entry_mode": "DERIBIT_SURFACE",
+                "book_verified": now is None and r.get("book_verified") is True,
+                "book_received_ts": r.get("book_received_ts"),
+                "book_ts": r.get("book_ts"),
+                "event_id": r.get("event_id"),
+                "condition_id": r.get("condition_id"),
+                "outcome_yes": r.get("outcome_yes"),
+                "outcome_no": r.get("outcome_no"),
                 "payoff_type": r.get("payoff_type"),
                 "deribit_iv_pct": r.get("deribit_iv_p_pct"),
                 "vrp_ratio": r.get("vrp_ratio"),
@@ -1385,15 +1529,14 @@ def execute_deribit_surface_paper_entries(
                 "clob_token_no": r.get("clob_token_no"),
                 "clob_token_id": r.get("clob_token_yes" if side_s == "YES" else "clob_token_no"),
                 "book_source": r.get("book_source"),
-                "entry_slippage_bps": r.get("entry_slippage_bps"),
-                "resolution_source": "POLYMARKET_GAMMA_OFFICIAL",
+                "entry_slippage_bps": fill["slippage_bps"],
                 "shadow_hedge": r.get("shadow_hedge"),
                 "rule_risk_tier": r.get("rule_risk_tier"),
-                "net_apy_pct": r.get("net_apy_pct"),
-                "excess_apy_pct": r.get("excess_apy_pct"),
+                "net_apy_pct": hurdle["net_apy_pct"],
+                "excess_apy_pct": hurdle["excess_apy_pct"],
                 "settlement_basis_risk": r.get("settlement_basis_risk"),
             },
-            now=ref_now,
+            now=now,
         )
         if res.get("ok"):
             blocked_ids.add(mid)
@@ -1406,7 +1549,7 @@ def execute_deribit_surface_paper_entries(
                 "side": side_s,
                 "entry_prob": entry_p,
                 "stake_usd": float(res["position"]["stake_usd"]),
-                "net_edge_pct": net_edge_pct,
+                "net_edge_pct": round(net_edge_pct, 2),
                 "payoff_type": r.get("payoff_type"),
             })
     return placed

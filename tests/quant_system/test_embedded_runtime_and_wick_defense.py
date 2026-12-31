@@ -105,6 +105,9 @@ def test_execute_entries_dynamic_high_vol_wick_and_edge_defense(tmp_path: Path) 
             },
         ]
     }
+    from tests.quant_system.test_prediction_deribit_execution import add_synthetic_books
+
+    add_synthetic_books(fake_scan, now)
     placed = execute_deribit_surface_paper_entries(
         fake_scan,
         ledger,

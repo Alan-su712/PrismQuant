@@ -165,6 +165,11 @@ def test_trading_terminal_http_routes_end_to_end(tmp_path: Path) -> None:
             d = json.loads(r.read().decode("utf-8"))
             assert d["ok"] is True
             assert d["book"]["mid_price"] == 76500.5
+            assert d["account"] is not None
+        for endpoint in ("book-trades", "snapshot"):
+            with urllib.request.urlopen(f"{base}/api/terminal/{endpoint}?market=crypto&symbol=BTCUSDT&mode=live", timeout=5) as r:
+                live = json.loads(r.read().decode("utf-8"))
+                assert live["account"] is None and live["account_source"] == "unavailable"
 
         req_ord = urllib.request.Request(
             f"{base}/api/terminal/order",
@@ -230,7 +235,8 @@ def test_tradfi_schwab_true_l1_nbbo_without_synthetic_depth(tmp_path: Path, monk
     )
 
     book = svc.get_book_and_trades("tradfi", "NVDA", force=True)
-    assert book["feed_source"] == "schwab_l1_live"
+    assert book["feed_source"] == "schwab_l1_reference"
+    assert not book["realtime"] and not book["quote_executable"]
     assert book["depth_mode"] == "l1_nbbo"
     assert book["tape_mode"] == "bar_tape_1m"
     assert book["market_session"] == "closed"
@@ -309,6 +315,7 @@ def test_live_safety_recognizes_permanently_unsealed_vault(tmp_path: Path, monke
     monkeypatch.setattr(tts, "KILL_SWITCH_PATH", tmp_path / "nonexistent_kill.flag")
     svc = TradingTerminalService(
         runtime_dir=tmp_path,
+        runtime_config_path=tmp_path / "missing_runtime_config.json",
         http_get=_fake_binance_http,
         security_vault=_FakePermanentVault(),
     )
@@ -316,8 +323,8 @@ def test_live_safety_recognizes_permanently_unsealed_vault(tmp_path: Path, monke
     assert sf["vault_unsealed"] is True
     assert sf["vault_permanent"] is True
     assert sf["kill_switch_active"] is False
-    assert sf["can_trade_live"] is True
-    assert sf["gate_code"] == "OK"
-    assert sf["reasons"] == []
+    assert sf["can_trade_live"] is False
+    assert sf["gate_code"] == "LIVE_CHANNEL_UNAVAILABLE"
+    assert any("通道" in reason for reason in sf["reasons"])
     assert sf["reasons_en"] == []
 

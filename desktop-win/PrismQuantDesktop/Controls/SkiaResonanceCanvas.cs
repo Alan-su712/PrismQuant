@@ -13,7 +13,7 @@ using SkiaSharp;
 namespace PrismQuantDesktop.Controls;
 
 public sealed record ResonanceTelemetry(
-    double ResonanceScore,
+    double? AdvancingPercent,
     string RegimeLabel,
     string UsHeadline,
     string UsSub,
@@ -36,8 +36,8 @@ public sealed record ResonanceTelemetry(
 /// </summary>
 public sealed class SkiaResonanceCanvas : Control
 {
-    private static readonly SKTypeface UiReg = SKTypeface.FromFamilyName("Microsoft YaHei UI") ?? SKTypeface.Default;
-    private static readonly SKTypeface UiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
+    private static SKTypeface UiReg => SkiaMarketGrid.ResolveTextFace(false);
+    private static SKTypeface UiBold => SkiaMarketGrid.ResolveTextFace(true);
 
     /// <summary>由 MainWindow 在窗口高速拖拽缩放期间短暂置 true，防止 WinUIComposition 高频重建掉帧/黑屏。</summary>
     public static volatile bool GlobalResizePaused;
@@ -52,12 +52,8 @@ public sealed class SkiaResonanceCanvas : Control
     private readonly Stopwatch _sw = Stopwatch.StartNew();
     private TopLevel? _topLevel;
     private bool _attached;
-    private ResonanceTelemetry _data = new(
-        72, "CROSS-ASSET SYNC",
-        "美股 · SPY --", "QQQ -- · TLT --", 0.35,
-        "加密 · BTC --", "资金费率 -- · Alpha-X", 0.25,
-        "预测 · Polymarket", "高 Edge 事件 --", 0.40,
-        "组合 VaR -- · DR --");
+    private ResonanceTelemetry _data = new(null, "样本上涨占比",
+        "暂无美股报价", "—", 0, "暂无加密报价", "—", 0, "暂无预测事件", "—", 0, "暂无样本");
     private bool _isLight;
 
     // 交互式 3D 相机姿态（悬停视差 + 拖拽自旋 + 滚轮缩放）
@@ -116,11 +112,13 @@ public sealed class SkiaResonanceCanvas : Control
                 _dragLastY = pt.Y;
                 _targetYawOffset += (float)(dx * 0.0085);
                 _targetPitch = Math.Clamp(_targetPitch + (float)(dy * 0.0055), -0.35f, 0.82f);
+                if (!MotionEngine.Enabled) InvalidateVisual();
             }
             else if (Bounds.Width > 40 && Bounds.Height > 40)
             {
                 int hit = HitTestCard((float)pt.X, (float)pt.Y);
                 _hoverCard = hit;
+                if (!MotionEngine.Enabled) { InvalidateVisual(); return; }
                 float nx = (float)((pt.X / Bounds.Width) * 2.0 - 1.0);
                 float ny = (float)((pt.Y / Bounds.Height) * 2.0 - 1.0);
                 _targetPitch = Math.Clamp(0.32f + ny * 0.22f, -0.15f, 0.75f);
@@ -139,6 +137,7 @@ public sealed class SkiaResonanceCanvas : Control
                 _targetYawOffset = 0f;
                 _targetPitch = 0.32f;
                 _targetZoom = 1.0f;
+                if (!MotionEngine.Enabled) InvalidateVisual();
                 return;
             }
             _dragging = true;
@@ -169,6 +168,7 @@ public sealed class SkiaResonanceCanvas : Control
             if (MathF.Abs(delta) > 0.01f)
             {
                 _targetZoom = Math.Clamp(_targetZoom + delta * 0.08f, 0.78f, 1.38f);
+                if (!MotionEngine.Enabled) InvalidateVisual();
                 e.Handled = true;
             }
         };
@@ -176,6 +176,7 @@ public sealed class SkiaResonanceCanvas : Control
         PointerExited += (_, _) =>
         {
             _hoverCard = -1;
+            if (!MotionEngine.Enabled) { InvalidateVisual(); return; }
             if (!_dragging)
             {
                 _targetPitch = 0.32f;
@@ -186,6 +187,7 @@ public sealed class SkiaResonanceCanvas : Control
         // 瘦身计划：不再占用 TopLevel 的 VSync RequestAnimationFrame 永续循环（空闲也强制合成器 60~144Hz 满载），
         // 改为低频 DispatcherTimer：交互/相机未收敛 ~30fps，纯环境动画 20fps；不可见 / 窗口失焦 / 最小化时 300ms 休眠节拍零绘制。
         _frameTimer = new DispatcherTimer(TimeSpan.FromMilliseconds(IdleFrameMs), DispatcherPriority.Render, OnFrameTick);
+        _frameTimer.Stop();
         AttachedToVisualTree += (_, _) =>
         {
             _attached = true;
@@ -195,7 +197,7 @@ public sealed class SkiaResonanceCanvas : Control
             {
                 w.Activated += OnHostWindowActivated;
             }
-            _frameTimer.Start();
+            if (MotionEngine.Enabled) _frameTimer.Start();
         };
         DetachedFromVisualTree += (_, _) =>
         {
@@ -216,7 +218,7 @@ public sealed class SkiaResonanceCanvas : Control
 
     private void OnHostWindowActivated(object? sender, EventArgs e)
     {
-        if (_attached && !_frameTimer.IsEnabled) _frameTimer.Start();
+        if (MotionEngine.Enabled && _attached && !_frameTimer.IsEnabled) _frameTimer.Start();
     }
 
     private bool CameraSettling()
@@ -226,6 +228,7 @@ public sealed class SkiaResonanceCanvas : Control
 
     private void OnFrameTick(object? sender, EventArgs e)
     {
+        if (!MotionEngine.Enabled) { _frameTimer.Stop(); return; }
         if (!_attached || GlobalResizePaused) return;
         bool interactive = _dragging || _hoverCard >= 0 || CameraSettling();
         if (!UiActivityGate.Pass(this, _frameTimer, interactive ? ActiveFrameMs : IdleFrameMs)) return;
@@ -259,6 +262,7 @@ public sealed class SkiaResonanceCanvas : Control
     public void UpdateTelemetry(ResonanceTelemetry telemetry)
     {
         _data = telemetry;
+        if (_attached && MotionEngine.Enabled && !_frameTimer.IsEnabled) _frameTimer.Start();
         InvalidateVisual();
     }
 
@@ -267,10 +271,12 @@ public sealed class SkiaResonanceCanvas : Control
         base.Render(context);
         if (GlobalResizePaused || Bounds.Width < 120 || Bounds.Height < 120) return;
 
+        bool animate = MotionEngine.Enabled;
         context.Custom(new DrawOp(
             new Rect(0, 0, Bounds.Width, Bounds.Height),
             _data, _sx, _sy, _sz, _sp, _sr,
-            (float)_sw.Elapsed.TotalSeconds, _camYawOffset, _camPitch, _camZoom, _hoverCard, _cardRects));
+            animate ? (float)_sw.Elapsed.TotalSeconds : 0, animate ? _camYawOffset : _targetYawOffset,
+            animate ? _camPitch : _targetPitch, animate ? _camZoom : _targetZoom, _hoverCard, _cardRects));
     }
 
     private readonly struct Vec3(float x, float y, float z)
@@ -317,12 +323,13 @@ public sealed class SkiaResonanceCanvas : Control
             float fov = MathF.Max(120f, globeR * 4.5f);
             float yaw = sec * 0.28f + yawOff;
 
-            var coreCol = data.ResonanceScore >= 70
-                ? new SKColor(0x38, 0xBD, 0xF8)
-                : (data.ResonanceScore >= 45 ? new SKColor(0xF5, 0x9E, 0x0B) : new SKColor(0xEF, 0x44, 0x44));
-            var secCol = data.ResonanceScore >= 70
-                ? new SKColor(0x81, 0x8C, 0xF8)
-                : (data.ResonanceScore >= 45 ? new SKColor(0xFB, 0x92, 0x3C) : new SKColor(0xF4, 0x3F, 0x5E));
+            var coreCol = data.AdvancingPercent switch
+            {
+                > 50 => new SKColor(0x30, 0xDD, 0xAE),
+                < 50 => new SKColor(0xF8, 0x76, 0x89),
+                _ => new SKColor(0x77, 0xAE, 0xFA),
+            };
+            var secCol = new SKColor(0x81, 0x8C, 0xF8);
 
             float cY = MathF.Cos(yaw), sY = MathF.Sin(yaw);
             float cP = MathF.Cos(pitch), sP = MathF.Sin(pitch);
@@ -601,7 +608,7 @@ public sealed class SkiaResonanceCanvas : Control
             using (var gyroArc = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.25f, Color = coreCol.WithAlpha(0x88) })
             using (var gyroArc2 = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeWidth = 1.0f, Color = secCol.WithAlpha(0x70) })
             {
-                float sweep = (float)Math.Clamp(data.ResonanceScore / 100.0, 0.08, 1.0) * 360f;
+                float sweep = (float)Math.Clamp((data.AdvancingPercent ?? 0) / 100, 0, 1) * 360f;
                 c.DrawArc(new SKRect(cx - coreR, cy - coreR, cx + coreR, cy + coreR), -90f, sweep, false, outerArc);
                 float gRot = (sec * 44f) % 360f;
                 c.DrawArc(new SKRect(cx - coreR - 6f, cy - coreR - 6f, cx + coreR + 6f, cy + coreR + 6f), gRot, 74f, false, gyroArc);
@@ -610,7 +617,7 @@ public sealed class SkiaResonanceCanvas : Control
                 c.DrawArc(new SKRect(cx - coreR - 11f, cy - coreR - 11f, cx + coreR + 11f, cy + coreR + 11f), -gRot * 0.7f + 180f, 52f, false, gyroArc2);
             }
 
-            DrawCenteredText(c, $"{data.ResonanceScore:0}", cx, cy - 1f, 22f, UiBold, SKColors.White);
+            DrawCenteredText(c, data.AdvancingPercent.HasValue ? $"{data.AdvancingPercent:0}%" : "—", cx, cy - 1f, 20f, UiBold, SKColors.White);
             DrawCenteredText(c, LocaleService.Tr(data.RegimeLabel), cx, cy + 14f, 8.6f, UiBold, coreCol);
             DrawCenteredText(c, LocaleService.Tr(data.RiskHeadline), cx, cy + 27f, 8.2f, UiReg, new SKColor(0xB8, 0xC6, 0xDB));
 
@@ -632,9 +639,9 @@ public sealed class SkiaResonanceCanvas : Control
             DrawLaserTether(c, anchorCr, pCr, new SKColor(0xF5, 0x9E, 0x0B), sec + 0.8f);
             DrawLaserTether(c, anchorPm, pPm, new SKColor(0xA7, 0x8B, 0xFA), sec + 1.6f);
 
-            cardRects[0] = DrawHoloCard(c, pUs, cardW, cardH, "美股 TRADFI", data.UsHeadline, data.UsSub, new SKColor(0x38, 0xBD, 0xF8), data.UsBias, hoverCard == 0, sec);
-            cardRects[1] = DrawHoloCard(c, pCr, cardW, cardH, "加密 CRYPTO", data.CryptoHeadline, data.CryptoSub, new SKColor(0xF5, 0x9E, 0x0B), data.CryptoBias, hoverCard == 1, sec + 0.5f);
-            cardRects[2] = DrawHoloCard(c, pPm, cardW, cardH, "预测 PREDICTION", data.PredHeadline, data.PredSub, new SKColor(0xA7, 0x8B, 0xFA), data.PredBias, hoverCard == 2, sec + 1.1f);
+            cardRects[0] = DrawHoloCard(c, pUs, cardW, cardH, "美股市场", data.UsHeadline, data.UsSub, new SKColor(0x38, 0xBD, 0xF8), data.UsBias, hoverCard == 0, sec);
+            cardRects[1] = DrawHoloCard(c, pCr, cardW, cardH, "加密市场", data.CryptoHeadline, data.CryptoSub, new SKColor(0xF5, 0x9E, 0x0B), data.CryptoBias, hoverCard == 1, sec + 0.5f);
+            cardRects[2] = DrawHoloCard(c, pPm, cardW, cardH, "预测市场", data.PredHeadline, data.PredSub, new SKColor(0xA7, 0x8B, 0xFA), data.PredBias, hoverCard == 2, sec + 1.1f);
 
             // 右下角 3D 交互微提示（精简留边，防止被右边缘裁切）
             using var hintP = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false, Color = new SKColor(0x7C, 0x8E, 0xA8, 0xB8), Typeface = UiReg, TextSize = 9.5f, TextAlign = SKTextAlign.Right };
@@ -858,13 +865,22 @@ public sealed class SkiaResonanceCanvas : Control
             c.DrawText(LocaleService.Tr(tag), rect.Left + 15f, rect.Top + 17f, pTag);
 
             using var pHead = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false, Color = SKColors.White, Typeface = UiBold, TextSize = 12f };
-            c.DrawText(LocaleService.Tr(head), rect.Left + 15f, rect.Top + 35f, pHead);
+            string Fit(string value, SKPaint paint)
+            {
+                string full = LocaleService.Tr(value);
+                if (paint.MeasureText(full) <= rect.Width - 24f) return full;
+                int end = Math.Min(full.Length, 48);
+                while (end > 0 && paint.MeasureText(full[..end] + "…") > rect.Width - 24f) end--;
+                if (end > 0 && char.IsHighSurrogate(full[end - 1])) end--;
+                return full[..end] + "…";
+            }
+            c.DrawText(Fit(head, pHead), rect.Left + 15f, rect.Top + 35f, pHead);
 
             using var pSub = new SKPaint { IsAntialias = true, SubpixelText = true, LcdRenderText = false, Color = new SKColor(0x9C, 0xAC, 0xC2), Typeface = UiReg, TextSize = 9.6f };
-            c.DrawText(LocaleService.Tr(sub), rect.Left + 15f, rect.Top + 50f, pSub);
+            c.DrawText(Fit(sub, pSub), rect.Left + 15f, rect.Top + 50f, pSub);
             c.Restore();
 
-            var biasCol = bias >= 0 ? new SKColor(0x22, 0xC5, 0x5E) : new SKColor(0xEF, 0x44, 0x44);
+            var biasCol = bias == 0 ? new SKColor(0x8C, 0x9C, 0xAC) : bias > 0 ? new SKColor(0x22, 0xC5, 0x5E) : new SKColor(0xEF, 0x44, 0x44);
             using var bGlow = new SKPaint { IsAntialias = true, Color = biasCol.WithAlpha(0x60) };
             using var bDot = new SKPaint { IsAntialias = true, Color = biasCol };
             c.DrawCircle(rect.Right - 13f, rect.Top + 13f, hovered ? 7f : 5.5f, bGlow);

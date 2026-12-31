@@ -3,6 +3,7 @@ using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Controls.Primitives;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -25,6 +26,18 @@ public partial class App : Application
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
+        WorkstationTheme.Apply(this, true, WindowBackdropKind.Solid);
+        Control.LoadedEvent.AddClassHandler<TopLevel>((root, _) => NativeWindowChrome.ApplyCrispTextRenderOptions(root));
+        Control.SizeChangedEvent.AddClassHandler<Avalonia.Controls.Primitives.PopupRoot>((popup, _) => NativeWindowChrome.FitDropDown(popup));
+        Control.LoadedEvent.AddClassHandler<Border>((border, _) =>
+        {
+            if (border.Name == "PopupBorder" && border.TemplatedParent is ComboBox && border.Child is Control content)
+                MotionEngine.OpenMenu(content);
+        });
+        Control.LoadedEvent.AddClassHandler<FlyoutPresenter>((menu, _) => MotionEngine.OpenMenu(menu));
+        Control.LoadedEvent.AddClassHandler<MenuFlyoutPresenter>((menu, _) => MotionEngine.OpenMenu(menu));
+        Control.LoadedEvent.AddClassHandler<ContextMenu>((menu, _) => MotionEngine.OpenMenu(menu));
+        Button.IsPressedProperty.Changed.AddClassHandler<Button>((button, _) => MotionEngine.AnimatePress(button));
     }
 
     public override void OnFrameworkInitializationCompleted()
@@ -41,9 +54,21 @@ public partial class App : Application
 
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            if (desktop.Args is ["--preview-guide"])
+            {
+                LocaleService.InstallRuntimeHooks();
+                desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                desktop.MainWindow = new FirstRunSetupWindow(null, null, new EmbeddedEngineInfo(false, "", "", "", "只读预览"));
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
             FontManagerService.LoadPrefs();
+            FontManagerService.Apply(FontManagerService.CurrentFontPreset, persist: false);
+            var appearance = MainWindow.ReadAppearance();
+            MotionEngine.ReduceMotion = appearance.Reduced;
+            WorkstationTheme.Apply(this, appearance.Dark, NativeWindowChrome.ParseBackdrop(appearance.Backdrop));
             LocaleService.LoadPrefs();
             TrayHostService.Load();
 
@@ -73,15 +98,18 @@ public partial class App : Application
         var backend = _sharedBackend!;
 
         // 1. 桌面优先（Desktop-First）双检：探测本地看板是否在线；若离线则立刻在后台静默拉起全栈（内置一体机 Python 引擎 + 看板）
-        bool alreadyUp = await BackendHostService.ProbeHealthAsync(650);
-        if (!alreadyUp && BackendEndpointService.IsLocalManaged && EngineGuardianService.Config.AutoStartFullStack)
+        var quickAuth = BackendHostService.NoLocalListener(BackendEndpointService.CurrentBaseUrl)
+            ? new ApiResult { Ok = false }
+            : await api.GetAsync("/api/auth/status", suppressAuthEvent: true, timeoutSec: 3);
+        bool alreadyUp = quickAuth.Ok && MarketChannel.Confirmed(quickAuth.Data, "ok")
+            && ExecutionAuthorization.Flag(quickAuth.Data, "enabled").HasValue
+            && ExecutionAuthorization.Flag(quickAuth.Data, "authenticated").HasValue;
+        if (!alreadyUp)
         {
-            _ = Task.Run(() => backend.EnsureFullStackReadyAsync(preferFullStack: true));
+            quickAuth = new ApiResult { Ok = false };
+            if (BackendEndpointService.IsLocalManaged && EngineGuardianService.Config.AutoStartFullStack)
+                _ = Task.Run(() => backend.EnsureFullStackReadyAsync(preferFullStack: true));
         }
-
-        ApiResult quickAuth = alreadyUp
-            ? await api.GetAsync("/api/auth/status", suppressAuthEvent: true, timeoutSec: 3)
-            : new ApiResult { Ok = false };
 
         bool? serverAuthEnabled = quickAuth.Ok ? quickAuth.Data.GetBool("enabled") : null;
         bool serverAuthed = quickAuth.Ok && quickAuth.Data.GetBool("authenticated");
@@ -119,7 +147,9 @@ public partial class App : Application
                 backendReady: res.BackendReady,
                 initialViewKey: startView,
                 initialUiMode: uiMode,
-                initialThemeDark: res.ThemeDark);
+                initialThemeDark: res.ThemeDark,
+                initialBackdrop: res.Backdrop,
+                connectionSection: res.ConnectionSection);
             return;
         }
 
@@ -127,26 +157,19 @@ public partial class App : Application
         if (!eval.HasAdminPasswordProtection || serverAuthed)
         {
             string savedView = MapWorkspaceToViewKey(eval.SavedPrefs.DefaultWorkspace);
-            string savedMode = string.Equals(eval.SavedPrefs.Persona, "novice", StringComparison.OrdinalIgnoreCase) ? "novice" : "dev";
             await LaunchMainWindowAsync(
                 desktop,
                 api,
                 backend,
                 backendReady: alreadyUp,
+                preloadSettings: alreadyUp && MainWindow.SessionAllowed(quickAuth.Data),
                 initialViewKey: savedView,
-                initialUiMode: savedMode);
+                initialUiMode: eval.SavedPrefs.StartupMode);
             return;
         }
 
         // 4. 已开启管理员密码保护且尚未登录：第一帧居中弹出独立安全登录窗
-        string endpointLabel = BackendEndpointService.CurrentBaseUrl;
-        var loginWin = new LoginWindow(
-            api,
-            quickAuth.Ok
-                ? LocaleService.T($"引擎与看板在线 ({endpointLabel})", $"Engine & Dashboard Online ({endpointLabel})")
-                : LocaleService.T($"桌面守护正在自动拉起量化引擎与看板 ({endpointLabel})…", $"Desktop Guardian auto-starting engine & dashboard ({endpointLabel})..."),
-            quickAuth.Ok,
-            backend: backend);
+        var loginWin = new LoginWindow(api, quickAuth.Ok, backend);
         _activeLoginWin = loginWin;
 
         var tcs = new TaskCompletionSource<bool>();
@@ -162,7 +185,8 @@ public partial class App : Application
         if (ok)
         {
             string savedView = MapWorkspaceToViewKey(eval.SavedPrefs.DefaultWorkspace);
-            await LaunchMainWindowAsync(desktop, api, backend, backendReady: true, initialViewKey: savedView);
+            await LaunchMainWindowAsync(desktop, api, backend, backendReady: true, initialViewKey: savedView,
+                initialUiMode: eval.SavedPrefs.StartupMode);
         }
         else
         {
@@ -173,6 +197,7 @@ public partial class App : Application
 
     private static string MapWorkspaceToViewKey(string? ws) => (ws ?? "").Trim().ToLowerInvariant() switch
     {
+        "prediction" => "prediction",
         "engine" => "engine",
         "research" or "alphaforge" => "research",
         "terminal" or "market" => "terminal",
@@ -187,16 +212,23 @@ public partial class App : Application
         bool backendReady,
         string? initialViewKey = null,
         string? initialUiMode = null,
-        bool? initialThemeDark = null)
+        bool? initialThemeDark = null,
+        bool preloadSettings = false,
+        string? connectionSection = null,
+        string? initialBackdrop = null)
     {
+        long version = DesktopCacheService.SessionVersion;
+        var settings = preloadSettings ? api.GetAsync("/api/settings", suppressAuthEvent: true, timeoutSec: 8) : null;
         var mainWin = new MainWindow(
             api,
             backend,
-            preAuthenticated: true,
             preBackendReady: backendReady,
             initialViewKey: initialViewKey,
             initialUiMode: initialUiMode,
             initialThemeDark: initialThemeDark);
+        if (initialBackdrop != null) mainWin.ApplyBackdrop(initialBackdrop, persist: false);
+        mainWin.StartupConnectionSection = connectionSection;
+        if (settings != null) mainWin.StartupSettings = (version, settings);
         _mainWin = mainWin;
         desktop.MainWindow = mainWin;
         EnsureTrayIconMounted(desktop);

@@ -781,6 +781,8 @@ def sync_sec_structured_events_to_warehouse(
     user_agent = sec_8k_reader.resolve_sec_user_agent()
 
     def _live_get_bytes(url: str, accept: str, timeout: float, max_bytes: int) -> bytes:
+        from quant_system.venues.base import open_url_live
+
         sec_8k_reader.throttle_sec_request()
         req = urllib.request.Request(
             url,
@@ -790,7 +792,7 @@ def sync_sec_structured_events_to_warehouse(
                 "Accept-Encoding": "gzip, deflate",
             },
         )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with open_url_live(req, timeout=timeout) as resp:
             raw_bytes = resp.read(max_bytes + 1)
             is_gzip = (
                 str(resp.headers.get("Content-Encoding") or "").lower() == "gzip"

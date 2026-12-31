@@ -244,6 +244,7 @@ jobs:
           retention-days: 7
 
   publish-pypi:
+    if: (github.event.inputs.tag || github.ref_name) != 'v0.42.0'
     name: Publish to PyPI
     needs: build-sign
     runs-on: ubuntu-latest
@@ -357,14 +358,38 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
+      - name: 准备桌面导航所需的开发工具包
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: 安装桌面导航构建工具
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: "9.5.0"
+          cache-disabled: true
+
+      - name: 编译导航并生成随包运行时
+        shell: pwsh
+        run: ./desktop-win/salt-ui/build.ps1
+
+      - name: 核验桌面资产遮罩和市场隔离
+        run: dotnet run --project tests/desktop/PrivacyCheck.csproj -c Release
+
+      - name: 核验终端行情联动、布局及逐笔确认
+        run: dotnet run --project tests/desktop-terminal/TerminalCheck.csproj -c Release
+
       - name: Publish Portable & Self-Contained Builds (Preview)
         working-directory: desktop-win
         run: |
           dotnet publish PrismQuantDesktop\PrismQuantDesktop.csproj `
             -c Release -r win-x64 --self-contained false `
+            -p:DebugType=None -p:DebugSymbols=false `
             -o publish
           dotnet publish PrismQuantDesktop\PrismQuantDesktop.csproj `
             -c Release -r win-x64 --self-contained true `
+            -p:DebugType=None -p:DebugSymbols=false `
             -o publish-selfcontained
 
       - name: Bundle Embedded Python Quant Engine into Self-Contained Desktop Build
@@ -376,6 +401,10 @@ jobs:
             -OutputEngineDir $engineOut `
             -RepoRoot $repoRoot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Get-ChildItem -LiteralPath .\publish-selfcontained -Recurse -Force -File |
+              Where-Object { $_.Extension -eq '.pdb' -or $_.Name -eq 'direct_url.json' }) {
+            throw '发布目录包含调试符号或本机安装来源'
+          }
 
       - name: Build Windows Setup Installer (.exe) via Inno Setup 6
         working-directory: desktop-win

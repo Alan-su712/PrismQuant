@@ -49,6 +49,7 @@ impl Venue {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Trade {
+    pub aggregate_id: Option<u64>,
     pub price: f64,
     pub qty: f64,
     pub buy: bool,
@@ -65,6 +66,7 @@ pub struct Book {
     pub rest_ms: i64,
     pub last_access_ms: i64,
     pub last_event_ms: i64,
+    pub depth_sequence: u64,
 }
 
 impl Book {
@@ -81,7 +83,7 @@ impl Book {
         asks.truncate(MAX_DEPTH_LEVELS);
         self.bids = bids;
         self.asks = asks;
-        self.updated_ms = now;
+        self.updated_ms = self.updated_ms.max(now);
     }
 
     /// 最新成交插入队首，队列上限 60 笔。
@@ -98,6 +100,18 @@ impl Book {
         for tr in oldest_first {
             self.push_trade(tr);
         }
+    }
+
+    /// 请求期间若有新成交推送，仅从队尾补充更早的历史，不覆盖或重复新成交。
+    pub fn backfill_trades(&mut self, oldest_first: Vec<Trade>) {
+        let Some(cutoff) = self.trades.back().copied() else { return };
+        let room = MAX_TRADES.saturating_sub(self.trades.len());
+        self.trades.extend(oldest_first.into_iter().rev().filter(|tr| {
+            match (tr.aggregate_id, cutoff.aggregate_id) {
+                (Some(id), Some(first)) => id < first && tr.t_ms <= cutoff.t_ms,
+                _ => tr.t_ms < cutoff.t_ms,
+            }
+        }).take(room));
     }
 
     pub fn best_bid(&self) -> Option<(f64, f64)> {
@@ -129,7 +143,7 @@ impl Book {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Candle {
     pub t: i64,
     pub o: f64,
@@ -143,6 +157,7 @@ pub struct Candle {
 pub struct KlineSeries {
     pub candles: VecDeque<Candle>,
     pub step: i64,
+    pub from_snapshot: bool,
     pub depth: usize,
     pub rest_ms: i64,
     pub ws_ms: i64,
@@ -154,6 +169,7 @@ impl KlineSeries {
         KlineSeries {
             candles: VecDeque::new(),
             step: interval_secs(interval),
+            from_snapshot: false,
             depth: 0,
             rest_ms: 0,
             ws_ms: 0,
@@ -167,8 +183,19 @@ impl KlineSeries {
         if candles.len() > MAX_CANDLES {
             candles.drain(..candles.len() - MAX_CANDLES);
         }
+        if self.depth > 0 && !candles.is_empty() {
+            let first = candles[0].t;
+            let last = candles.last().unwrap().t;
+            if self.candles.back().is_some_and(|c| c.t > last) { return; }
+            let prefix = self.candles.iter().take_while(|c| c.t < first).copied();
+            candles = prefix.chain(candles).collect();
+            if candles.len() > MAX_CANDLES {
+                candles.drain(..candles.len() - MAX_CANDLES);
+            }
+        }
+        self.from_snapshot = false;
         self.candles = candles.into();
-        self.depth = depth.min(MAX_CANDLES);
+        self.depth = depth.max(self.depth).min(MAX_CANDLES);
         self.rest_ms = now;
     }
 
@@ -179,7 +206,8 @@ impl KlineSeries {
             None => self.candles.push_back(c),
             Some(last) if last.t == c.t => *self.candles.back_mut().unwrap() = c,
             Some(last) if c.t > last.t => {
-                if self.step > 0 && c.t - last.t > self.step && self.step < 2_000_000 {
+                // 首个推送已换柱时，磁盘末柱还没有经过收盘校验。
+                if self.from_snapshot || (self.step > 0 && c.t - last.t > self.step && self.step < 2_000_000) {
                     self.rest_ms = 0;
                     self.ws_ms = 0;
                     self.depth = 0;
@@ -300,10 +328,16 @@ impl EngineState {
     // ---------------- WS 增量应用 ----------------
 
     pub fn apply_depth(&self, venue: Venue, sym: &str, bids: Vec<(f64, f64)>, asks: Vec<(f64, f64)>) {
+        self.apply_depth_sequence(venue, sym, bids, asks, 0);
+    }
+
+    pub fn apply_depth_sequence(&self, venue: Venue, sym: &str, bids: Vec<(f64, f64)>, asks: Vec<(f64, f64)>, sequence: u64) {
         let now = now_ms();
         let want_event = self.sse_clients() > 0;
         let mut ev = None;
         if let Some(mut b) = self.books.get_mut(&(venue, sym.to_string())) {
+            if b.depth_sequence > 0 && sequence <= b.depth_sequence { return; }
+            b.depth_sequence = sequence;
             b.set_depth(bids, asks, now);
             b.ws_ms = now;
             if want_event && now - b.last_event_ms >= BOOK_EVENT_THROTTLE_MS {
@@ -336,7 +370,8 @@ impl EngineState {
     pub fn apply_kline(&self, venue: Venue, sym: &str, interval: &'static str, c: Candle) {
         if let Some(mut s) = self.klines.get_mut(&(venue, sym.to_string(), interval)) {
             s.upsert(c);
-            if s.depth > 0 {
+            if s.depth > 0 && s.candles.back().is_some_and(|last| last.t == c.t) {
+                s.from_snapshot = false;
                 s.ws_ms = now_ms();
             }
         }
@@ -413,11 +448,58 @@ mod tests {
         assert_eq!(b.bids.len(), 2);
         assert!((b.spread_bps() - 99.5).abs() < 0.1);
         for i in 0..200 {
-            b.push_trade(Trade { price: i as f64, qty: 1.0, buy: true, t_ms: i });
+            b.push_trade(Trade { aggregate_id: None, price: i as f64, qty: 1.0, buy: true, t_ms: i });
         }
         assert_eq!(b.trades.len(), MAX_TRADES);
         assert_eq!(b.trades.front().unwrap().price, 199.0);
         assert_eq!(b.last_price(), 199.0);
+    }
+
+    #[test]
+    fn history_fills_only_before_the_first_push() {
+        let mut book = Book::new(1);
+        let trade = |t_ms| Trade { aggregate_id: None, t_ms, qty: 1.0, price: 10.0, buy: true };
+        let same_time = |id| Trade { aggregate_id: Some(id), ..trade(100) };
+        book.push_trade(same_time(2));
+        book.backfill_trades(vec![same_time(1), same_time(2), same_time(3)]);
+        assert_eq!(book.trades.iter().map(|t| t.aggregate_id).collect::<Vec<_>>(), [Some(2), Some(1)]);
+        book.trades.clear();
+        book.push_trade(trade(100));
+        book.push_trade(trade(101));
+        book.backfill_trades((1..=103).map(trade).collect());
+        assert_eq!(book.trades.len(), MAX_TRADES);
+        assert_eq!(book.updated_ms, 101);
+        assert!(book.trades.iter().enumerate().all(|(i, tr)| tr.t_ms == 101 - i as i64));
+    }
+
+    #[test]
+    fn depth_preserves_newer_trade_time() {
+        let mut book = Book::new(1);
+        book.updated_ms = 20;
+        book.set_depth(vec![(2.0, 3.0)], vec![(3.0, 1.0)], 15);
+        assert_eq!(book.updated_ms, 20);
+        assert_eq!(book.bids[0].0, 2.0);
+    }
+
+    #[test]
+    fn short_refresh_preserves_history() {
+        let mut series = KlineSeries::new("1m", 1);
+        series.replace_all((1..=800).map(|i| c(i * 60, 1.0)).collect(), 800, 10);
+        series.replace_all((622..=801).map(|i| c(i * 60, 2.0)).collect(), 180, 20);
+        assert_eq!(series.depth, 800);
+        assert_eq!(series.candles.len(), 801);
+        assert_eq!(series.candles.back().unwrap().t, 801 * 60);
+        series.replace_all(vec![c(60, 1.0)], 1, 30);
+        assert_eq!(series.rest_ms, 20);
+    }
+
+    #[test]
+    fn snapshot_needs_confirmation_before_rollover() {
+        let mut s = KlineSeries::new("1h", 0);
+        s.replace_all(vec![c(3600, 1.0)], 800, 1);
+        s.from_snapshot = true;
+        s.upsert(c(7200, 2.0));
+        assert_eq!((s.depth, s.rest_ms, s.ws_ms), (0, 0, 0));
     }
 
     #[test]

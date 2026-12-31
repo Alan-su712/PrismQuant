@@ -183,7 +183,7 @@ def test_prediction_ledger_reset_and_csrf_endpoint(tmp_path: Path, monkeypatch) 
 
 
 def test_early_exit_brier_auto_backfills_after_window_expiry(tmp_path: Path):
-    """盘中提前止盈落袋后，待对应 5m/15m 窗口正式到期时，自动按币安收盘价回填真实 Brier 且不重复改动盈亏。"""
+    """提前止盈后只有官方裁决可以回填到期评分，资金与已实现盈亏保持不变。"""
     from datetime import datetime, timedelta, timezone
     from quant_system.prediction.clob_live_executor import evaluate_prediction_live_gate
     from quant_system.prediction.crypto_short_pricer import auto_settle_expired_crypto_bets
@@ -205,6 +205,10 @@ def test_early_exit_brier_auto_backfills_after_window_expiry(tmp_path: Path):
         stake_usd=40.0,
         extra_meta={
             "is_crypto_short": True,
+            "event_id": "btc-5m-event",
+            "condition_id": "cond", "outcome_yes": "Up", "outcome_no": "Down",
+            "book_source": "CLOB_L2",
+            "venue": "polymarket",
             "underlying_symbol": "BTCUSDT",
             "event_start_utc": t_open.isoformat(),
             "end_date": t_end.isoformat(),
@@ -236,8 +240,19 @@ def test_early_exit_brier_auto_backfills_after_window_expiry(tmp_path: Path):
     auto_settle_expired_crypto_bets(lg, now=t_early, transport=_mock_binance_kline)
     assert lg.state["brier_resolved_count"] == 0
 
-    # 窗口到期 25s 后自动回填真实 Brier，且资金与已实现盈亏分毫不差
+    # 窗口到期后也不能用币安收盘价代替官方裁决。
     auto_settle_expired_crypto_bets(lg, now=t_after, transport=_mock_binance_kline)
+    assert lg.state["brier_resolved_count"] == 0
+    assert lg.state["settled"][0]["pending_brier_backfill"]
+
+    class _Official:
+        def fetch_market_resolution(self, market_id, timeout):
+            from quant_system.prediction.polymarket_client import _GammaReceipt
+            return _GammaReceipt(dict(market_id=market_id, closed=True, resolved=True, outcome_yes_won=True,
+                                      received_utc=t_after.isoformat(), payout_yes=1.0, event_id="btc-5m-event",
+                                      condition_id="cond", outcome_yes="Up", outcome_no="Down"))
+
+    auto_settle_expired_crypto_bets(lg, now=t_after, transport=_mock_binance_kline, client=_Official())
     assert lg.state["brier_resolved_count"] == 1
     assert lg.state["cash_usd"] == cash_after_tp
     assert lg.state["realized_pnl_usd"] == pnl_after_tp
@@ -253,4 +268,5 @@ def test_early_exit_brier_auto_backfills_after_window_expiry(tmp_path: Path):
         secrets_path=tmp_path / "sec.dpapi",
     )
     c1 = next(c for c in gate["checks"] if c["id"] == "brier_samples")
-    assert c1["current"].startswith("1 / 100")
+    # 已提前离场的记录只作对照，不增加正式准入样本。
+    assert c1["current"].startswith("0 / 100")

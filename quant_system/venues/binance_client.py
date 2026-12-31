@@ -15,11 +15,12 @@ from quant_system.io_utils import (
     atomic_write_json,
     ensure_utc,
     generate_client_order_id,
-    quantize_floor_step,
     safe_read_json,
 )
 from quant_system.paths import spot_cost_basis_path
 from quant_system.venues.base import (
+    confirmed_fill,
+    SpotPosition,
     TransportFn,
     VenueCapabilities,
     build_failover_bases,
@@ -30,12 +31,20 @@ from quant_system.venues.base import (
     to_float,
     to_venue_symbol,
     unpack_order_ref_args,
+    spot_limit_terms,
+    spot_available,
+    verified_spot_open_orders,
+    verified_spot_order,
+    verified_spot_submission,
+    verify_order_terms,
     unpack_place_limit_args,
 )
 from quant_system.venues.crypto_protocol import (
+    guarded_spot_submission,
     BINANCE_SPOT_FALLBACK_BASES,
     DEFAULT_BINANCE_BASE_URL,
     datetime_to_epoch_ms,
+    sha256_hex,
     execute_binance_signed_request,
     execute_public_request,
     sync_binance_server_time,
@@ -84,10 +93,13 @@ class BinanceSpotClient:
         transport: TransportFn | None = None,
         clock: Callable[[], datetime] | None = None,
         cost_basis_path: Path | str | None = None,
+        manual_spot: bool = False,
     ) -> None:
         clean_base = str(base_url or DEFAULT_BINANCE_BASE_URL).strip().rstrip("/")
         _assert_spot_only_url(clean_base)
         self.base_url = clean_base
+        self._manual_spot = manual_spot
+        self._manual_owner = ""
         self._api_key = str(api_key or "").strip()
         self._api_secret = str(api_secret or "").strip()
         self.recv_window = max(1000, int(recv_window))
@@ -98,6 +110,10 @@ class BinanceSpotClient:
         cached_off = get_cached_time_offset_ms("binance_spot") if self._auto_sync_time else None
         self._time_offset_ms = cached_off if cached_off is not None else 0
         self._time_synced = cached_off is not None
+        if manual_spot and transport is None:
+            from quant_system.net.market_proxy import read_pin, tunnel_port
+
+            transport = make_json_transport(venue_label="Binance Spot", required_tunnel=tunnel_port(read_pin()))
         self._transport = transport or make_json_transport(venue_label="Binance Spot")
         self._order_symbols: dict[str, str] = {}
         self._cid_symbols: dict[str, str] = {}
@@ -169,7 +185,7 @@ class BinanceSpotClient:
             timeout=self.timeout,
             venue_label="Binance Spot",
             fallback_bases=BINANCE_SPOT_FALLBACK_BASES,
-            resync_fn=self.sync_server_time,
+            resync_fn=None if self._manual_spot and method == "POST" else self.sync_server_time,
             pre_sync_fn=self.sync_server_time if (self._auto_sync_time and not self._time_synced) else None,
             cache_key="binance_spot",
             clear_cache_on_drift=self._auto_sync_time,
@@ -269,6 +285,10 @@ class BinanceSpotClient:
 
     def _resolve_cost_basis_path(self) -> Path | None:
         if self._explicit_cost_basis_path is not None:
+            if self._manual_spot:
+                if not self._manual_owner:
+                    return None
+                return self._explicit_cost_basis_path.with_name(f"spot_cost_{self._manual_owner}.json")
             return self._explicit_cost_basis_path
         cur = spot_cost_basis_path(self.venue_id)
         if self._has_custom_transport and cur == _DEFAULT_BINANCE_COST_BASIS_PATH:
@@ -305,7 +325,7 @@ class BinanceSpotClient:
             cmap[sym] = {"avg_price": round(new_avg, 8), "quantity": round(new_qty, 8), "updated_at": ts}
         elif norm_side == "SELL":
             rem_qty = max(0.0, old_qty - qty)
-            if rem_qty <= 1e-8:
+            if rem_qty < 1e-8:
                 cmap.pop(sym, None)
             elif old_avg > 0.0:
                 cmap[sym] = {"avg_price": round(old_avg, 8), "quantity": round(rem_qty, 8), "updated_at": ts}
@@ -377,6 +397,23 @@ class BinanceSpotClient:
                             min_qty = to_float(flt.get("minQty"), 0.0)
                         elif ftype == "PRICE_FILTER":
                             tick_sz = str(flt.get("tickSize") or "") or None
+                    if self._manual_spot:
+                        if (len(info["symbols"]) != 1 or s_name != venue_sym or item.get("status") != "TRADING"
+                                or item.get("isSpotTradingAllowed") is not True
+                                or item.get("quoteAsset") != "USDT" or "LIMIT" not in item.get("orderTypes", [])):
+                            raise BrokerError("blocked", "无法核实币安现货交易权限")
+                        rules = {r["filterType"]: r for r in item["filters"]}
+                        if len(rules) != len(item["filters"]):
+                            raise BrokerError("blocked", "现货交易规则重复")
+                        lots, prices = rules["LOT_SIZE"], rules["PRICE_FILTER"]
+                        value = rules.get("NOTIONAL") or rules["MIN_NOTIONAL"]
+                        self._symbol_filters[s_name] = {
+                            "step_size": step_sz, "tick_size": tick_sz, "min_qty": lots["minQty"],
+                            "max_qty": lots["maxQty"], "min_price": prices["minPrice"],
+                            "max_price": prices["maxPrice"], "min_notional": value["minNotional"],
+                            "max_notional": value["maxNotional"] if "NOTIONAL" in rules else None,
+                        }
+                        return self._symbol_filters[s_name]
                     self._symbol_filters[s_name] = {
                         "step_size": step_sz,
                         "min_qty": min_qty,
@@ -384,13 +421,26 @@ class BinanceSpotClient:
                     }
         except Exception:  # noqa: BLE001
             pass
+        if self._manual_spot:
+            raise BrokerError("blocked", "币安现货交易规则不可用")
         return self._symbol_filters.setdefault(venue_sym, {})
 
     def account_snapshot(self, account_id: str | None = None) -> tuple[str, float, dict[str, Position]]:
         acct = str(account_id or "binance-spot").strip() or "binance-spot"
         payload = self._signed_request("GET", "/api/v3/account")
-        if not isinstance(payload, dict):
+        if not isinstance(payload, dict) or payload.get("accountType", "SPOT") != "SPOT":
             raise BrokerError("other", "Binance 账户信息结构无效")
+        if self._manual_spot and (payload.get("canTrade") is not True or payload.get("accountType") != "SPOT"):
+            raise BrokerError("blocked", "无法确认现货账户交易权限")
+        if self._manual_spot:
+            uid = payload.get("uid")
+            if type(uid) is not int or uid <= 0:
+                raise BrokerError("blocked", "币安现货账户归属无法确认")
+            acct = str(uid)
+            owner = sha256_hex(acct)
+            if self._manual_owner and owner != self._manual_owner:
+                raise BrokerError("blocked", "手工实盘账户已变更")
+            self._manual_owner = owner
         balances = payload.get("balances")
         if not isinstance(balances, list):
             raise BrokerError("other", "Binance 账户缺少 balances 列表")
@@ -399,22 +449,27 @@ class BinanceSpotClient:
         cmap_dirty = False
         cash = 0.0
         positions: dict[str, Position] = {}
+        seen: set[str] = set()
         for row in balances:
-            if not isinstance(row, dict):
-                continue
-            asset = str(row.get("asset") or "").strip().upper()
-            if not asset:
-                continue
-            free = to_float(row.get("free"))
-            locked = to_float(row.get("locked"))
+            if not isinstance(row, dict) or not isinstance(row.get("asset"), str):
+                raise BrokerError("blocked", "Binance 现货资产明细无效")
+            asset = row["asset"].strip().upper()
+            if not asset or asset in seen:
+                raise BrokerError("blocked", "Binance 资产币种缺失或重复")
+            seen.add(asset)
+            free = to_float(row.get("free"), -1.0)
+            locked = to_float(row.get("locked", 0), -1.0)
             total = free + locked
+            if free < 0 or locked < 0 or not math.isfinite(total):
+                raise BrokerError("blocked", "Binance 可用或冻结数量无效")
+            free = spot_available(row["free"])
             if asset == "USDT":
-                cash = round(free, 6)
+                cash = free
                 continue
             if asset in _CASH_ASSETS:
                 continue
             sym = f"{asset}USDT"
-            if total <= 1e-8:
+            if total == 0:
                 if sym in cmap:
                     cmap.pop(sym, None)
                     cmap_dirty = True
@@ -448,7 +503,7 @@ class BinanceSpotClient:
             avg_px = cb_avg if cb_avg > 0.0 else px
             val_px = px if px > 0.0 else avg_px
             mkt_val = round(total * val_px, 4) if val_px > 0.0 else 0.0
-            positions[sym] = Position(symbol=sym, quantity=total, avg_price=avg_px, market_value=mkt_val)
+            positions[sym] = SpotPosition(symbol=sym, quantity=total, available_quantity=free, avg_price=avg_px, market_value=mkt_val)
 
         if cmap_dirty:
             self._save_cost_basis_map(cmap)
@@ -467,16 +522,10 @@ class BinanceSpotClient:
         if symbol:
             params["symbol"] = to_venue_symbol(symbol, self.venue_id)
         rows = self._signed_request("GET", "/api/v3/openOrders", params)
-        if not isinstance(rows, list):
-            return []
         orders: list[OpenOrder] = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            oid = str(row.get("orderId") or "").strip()
-            sym = from_venue_symbol(str(row.get("symbol") or ""), self.venue_id)
-            if not oid or not sym:
-                continue
+        for row in verified_spot_open_orders(rows, "origQty"):
+            oid = str(row["orderId"]).strip()
+            sym = from_venue_symbol(row["symbol"], self.venue_id)
             self._order_symbols[oid] = sym
             orders.append(
                 OpenOrder(
@@ -509,7 +558,7 @@ class BinanceSpotClient:
             return to_venue_symbol(cached, self.venue_id), raw
         raise BrokerError("rejected", f"Binance Spot 订单 {raw} 缺少对应交易对 symbol")
 
-    def place_limit(self, *args: Any, **kwargs: Any) -> str:
+    def place_limit(self, *args: Any, report_submission: Any = None, pre_submit_check: Callable[[], bool] | None = None, **kwargs: Any) -> str:
         kw = dict(kwargs)
         explicit_cid = kw.pop("client_order_id", None) or kw.pop("newClientOrderId", None)
         _acct_id, symbol, side, qty, limit_price = unpack_place_limit_args(*args, **kw)
@@ -521,19 +570,8 @@ class BinanceSpotClient:
         if not (math.isfinite(float(qty)) and math.isfinite(float(limit_price))) or qty <= 0 or limit_price <= 0:
             raise BrokerError("rejected", "Binance 下单数量与限价必须为有限正数 (> 0)")
 
-        flt = self.get_symbol_filters(venue_sym)
-        qty_dec = 8 if float(qty) < 0.001 else 6
-        px_dec = 8 if float(limit_price) < 0.01 else 6
-        qty_val, qty_str = quantize_floor_step(qty, flt.get("step_size"), fallback_decimals=qty_dec)
-        px_val, px_str = quantize_floor_step(limit_price, flt.get("tick_size"), fallback_decimals=px_dec)
-        if qty_val <= 0.0 or px_val <= 0.0:
-            raise BrokerError("rejected", "Binance 下单数量或限价经精度规整后为 0")
-        min_qty = to_float(flt.get("min_qty"), 0.0)
-        if min_qty > 0.0 and qty_val + 1e-12 < min_qty:
-            raise BrokerError(
-                "rejected",
-                f"Binance {venue_sym} 规整后下单数量 {qty_str} 低于最小步进门槛 minQty={min_qty}",
-            )
+        qty_str, px_str = spot_limit_terms(self, venue_sym, norm_side, qty, limit_price, report_submission)
+        qty_val, px_val = float(qty_str), float(px_str)
 
         cid = str(explicit_cid or generate_client_order_id("PQBS"))
         self._cid_symbols[cid] = internal_sym
@@ -546,10 +584,12 @@ class BinanceSpotClient:
             ("price", px_str),
             ("newClientOrderId", cid),
         ]
-        resp = self._signed_request("POST", "/api/v3/order", params)
-        if not isinstance(resp, dict) or resp.get("orderId") is None:
-            raise BrokerError("other", "Binance 下单返回缺少 orderId")
-        oid = str(resp["orderId"])
+        with guarded_spot_submission(pre_submit_check):
+            resp = self._signed_request("POST", "/api/v3/order", params)
+        oid = verified_spot_submission(
+            resp, venue_sym, norm_side, qty_val, cid, quantity_key="origQty", price=px_val,
+            client_key="clientOrderId", fill_key="executedQty", report=report_submission,
+        )
         self._order_symbols[oid] = internal_sym
 
         exec_qty = to_float(resp.get("executedQty"), 0.0)
@@ -594,6 +634,7 @@ class BinanceSpotClient:
                 if isinstance(row, dict) and str(row.get("clientOrderId") or "").strip() == cid:
                     oid = str(row.get("orderId") or "").strip()
                     sym = from_venue_symbol(str(row.get("symbol") or ""), self.venue_id)
+                    row = verified_spot_order(row, to_venue_symbol(sym, self.venue_id), client_ref=("clientOrderId", cid))
                     if oid:
                         self._order_symbols[oid] = sym
                     return {
@@ -602,7 +643,7 @@ class BinanceSpotClient:
                         "symbol": sym,
                         "side": str(row.get("side") or "").strip().upper(),
                         "quantity": to_float(row.get("origQty")),
-                        "filled_quantity": to_float(row.get("executedQty")),
+                        "filled_quantity": confirmed_fill(row.get("executedQty"), row.get("status")),
                         "limit_price": to_float(row.get("price")),
                         "status": str(row.get("status") or "NEW").strip().upper(),
                     }
@@ -622,22 +663,51 @@ class BinanceSpotClient:
             raise
         if not isinstance(resp, dict) or resp.get("orderId") is None:
             return None
+        resp = verified_spot_order(resp, venue_sym, client_ref=("clientOrderId", cid))
         oid = str(resp["orderId"]).strip()
-        sym = from_venue_symbol(str(resp.get("symbol") or venue_sym), self.venue_id)
+        sym = from_venue_symbol(resp["symbol"], self.venue_id)
         if oid:
             self._order_symbols[oid] = sym
         return {
             "order_id": oid,
-            "client_order_id": str(resp.get("clientOrderId") or cid),
+            "client_order_id": resp["clientOrderId"],
             "symbol": sym,
             "side": str(resp.get("side") or "").strip().upper(),
             "quantity": to_float(resp.get("origQty")),
-            "filled_quantity": to_float(resp.get("executedQty")),
+            "filled_quantity": confirmed_fill(resp.get("executedQty"), resp.get("status")),
             "limit_price": to_float(resp.get("price")),
             "status": str(resp.get("status") or "UNKNOWN").strip().upper(),
         }
 
-    def get_order_status(self, *args: Any, **kwargs: Any) -> tuple[str, float]:
+    def base_commission(self, symbol: str, order_id: str, side: str, filled: float) -> float:
+        """只以同一委托的完整成交明细核算基础币扣费。"""
+        from decimal import Decimal
+
+        pair, oid = self._resolve_order_symbol_and_id(order_id, symbol)
+        if not pair.endswith("USDT") or side not in ("BUY", "SELL") or not oid.isdigit():
+            raise ValueError("无法确认委托身份")
+        rows = self._signed_request("GET", "/api/v3/myTrades",
+                                    [("symbol", pair), ("orderId", oid), ("limit", 1000)])
+        total = fee = Decimal(0)
+        seen = set()
+        for row in rows:
+            trade = row["id"]
+            qty, cost = Decimal(str(row["qty"])), Decimal(str(row["commission"]))
+            asset = row["commissionAsset"]
+            if (type(trade) is not int or trade < 0 or trade in seen or str(row["orderId"]) != oid
+                    or row["symbol"] != pair or row["isBuyer"] is not (side == "BUY")
+                    or not qty.is_finite() or qty <= 0 or not cost.is_finite() or cost < 0
+                    or not isinstance(asset, str) or not asset.isalnum() or not asset.isupper()):
+                raise ValueError("成交明细无法核实")
+            seen.add(trade)
+            total += qty
+            if asset == pair[:-4]:
+                fee += cost
+        if total != Decimal(str(filled)) or fee >= total:
+            raise ValueError("成交明细未齐")
+        return float(fee)
+
+    def get_order_status(self, *args: Any, expected_order: dict | None = None, **kwargs: Any) -> tuple[str, float]:
         _acct_id, order_id, explicit_sym = unpack_order_ref_args(*args, **kwargs)
         venue_sym, raw_oid = self._resolve_order_symbol_and_id(order_id, explicit_sym)
         resp = self._signed_request(
@@ -647,10 +717,12 @@ class BinanceSpotClient:
         )
         if not isinstance(resp, dict):
             raise BrokerError("other", "Binance 订单状态返回无效")
+        verified_spot_order(resp, venue_sym, raw_oid)
+        verify_order_terms(resp, expected_order, "origQty", "clientOrderId")
         status = str(resp.get("status") or "").strip().upper()
         if status == "CANCELED":
             status = "CANCELED"
-        filled = to_float(resp.get("executedQty"))
+        filled = confirmed_fill(resp.get("executedQty"), status)
         meta = self._order_meta.get(raw_oid)
         if meta and filled > float(meta.get("recorded_qty") or 0.0) + 1e-12:
             delta = filled - float(meta.get("recorded_qty") or 0.0)

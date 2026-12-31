@@ -878,7 +878,7 @@
     "vault_badge_unset": "표준 암호화",
     "vault_badge_locked": "볼트 · 잠김",
     "vault_badge_sealed": "볼트 · 봉인됨",
-    "vault_badge_unsealed": "실거래 · 준비됨",
+    "vault_badge_unsealed": "금고 · 잠금 해제",
     "nav_security_vault": "보안 볼트 & MFA",
     "sv_title": "보안 볼트 & MFA",
     "sv_sub": "제로 트러스트 4-팩터 암호화 볼트: 오프라인 Authenticator QR MFA + 3-슬롯 키 래핑(마스터 비밀번호 / 보안 질문 / 로컬 .pqkey 키), 봉인 시 메모리 제로화, MFA 긴급 복구 및 위변조 감지 감사 체인을 제공합니다.",

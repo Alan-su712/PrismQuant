@@ -1,884 +1,693 @@
+using System.Globalization;
 using System.Text.Json;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using PrismQuantDesktop.Controls;
 using PrismQuantDesktop.Dialogs;
 using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Views;
 
-/// <summary>
-/// 预测市场旗舰工作台（PredictionView v8.0，全面对齐并超越网页版 4 标签架构）：
-/// - 顶部 4 标签导航（事件盘口与定价 / 账本与活跃持仓 / 多支柱与套利引擎 / 实盘门禁与风控）
-/// - 4 张高颜值玻璃 KPI 卡（净值 / Brier 精准度 / 可出手信号 / 实盘解锁 100 笔进度条）
-/// - 双列玻璃事件盘口卡片流（市场概率条 + 校准概率圆点 + 扣滑点净 Edge + 绿买 YES / 红买 NO 一键下单）
-/// </summary>
-public sealed class PredictionView : UserControl, IWorkstationView
+public sealed partial class PredictionView : UserControl, IWorkstationView, IDisposable
 {
-    private sealed record PredEvent(
-        string MarketId, string TitleCn, string TitleEn, string UnderlyingCn, string UnderlyingEn, string Source,
-        double YesProb, double CalProb, double EdgePct, string Action,
-        double DaysLeft, double IvPct, bool HasClob, string Horizon);
-
-    private sealed record OpenPosRow(string PosId, string MarketId, string Title, string Side, double Stake, double EntryProb, double CurProb, double Pnl);
-    private sealed record SettledRow(string Time, string Title, string Side, string Outcome, double Stake, double Pnl, double Brier);
-    private sealed record ArbRow(string Title, string Pair, double SpreadPct, double EstProfit, string Status);
-
     private readonly WorkstationHost _host;
-    private string _activeTab = "events";
-    private string _filterMode = "all"; // all | edge | options
-    private bool _autoEnabled;
-    private List<PredEvent> _allEvents = [];
-    private List<PredEvent> _deribitEvents = [];
-    private OpenPosRow? _selectedOpenPos;
+    private readonly WorkspaceTabs _tabs, _filters;
+    private readonly Dictionary<string, Control> _panels;
+    private readonly ContentControl _pane = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly TextBlock _kEqVal = Value(), _kEqSub = Note(), _kBrierVal = Value(), _kBrierSub = Note();
+    private readonly TextBlock _kSigVal = Value(), _kSigSub = Note(), _kGateVal = Value(), _kGateSub = Note(), _badgeClob = Note();
+    private readonly TextBlock _title = new() { FontSize = UiScale.Heading, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _context = Note(), _scanTime = Note(), _prob = Value(), _model = Value(), _edge = Note();
+    private readonly TextBlock _advice = new() { FontSize = UiScale.Caption, Classes = { "caption" }, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _orderNote = new() { FontSize = UiScale.Caption, Classes = { "caption" }, TextWrapping = TextWrapping.Wrap };
+    private readonly ProgressBar _marketBar = Bar("#3389F5"), _modelBar = Bar("#9D7BEF");
+    private readonly Button _btnAutoToggle = Action("自动模式待同步"), _best = Action("定位最高净优势");
+    private readonly Button _liveGate = Action("实盘准入", "seg");
+    private readonly Button _chooseYes = Action("模拟买「是」", "seg"), _chooseNo = Action("模拟买「否」", "seg");
+    private readonly Button _yes = Action("确认模拟买「是」", "success"), _no = Action("确认模拟买「否」", "danger");
+    private readonly Button _preview = Action("预演买「是」"), _quoteOrder = Action("获取最新盘口", "primary");
+    private readonly TextBlock _budget = Note(), _estimate = Note();
+    private string _entrySide = "YES";
+    private readonly Button _btnCloseEarly = Action("模拟平仓"), _basket = Action("模拟建仓"), _archive = Action("归档并新建"), _reset = Action("重置");
+    private readonly TextBox _txtSearch = UiFactory.MakeSearch("事件、品种或编号", 194);
+    private readonly TextBox _stake = UiFactory.MakeInput("美元", mono: true);
+    private readonly TextBox _basketStake = UiFactory.MakeInput("美元", 80, mono: true);
+    private readonly SkiaMarketGrid _eventGrid = new() { EmptyText = "暂无对应事件，可调整筛选或重新扫描" };
+    private readonly SkiaMarketGrid _gridOpen = new() { EmptyText = "暂无模拟持仓" }, _gridSettled = new() { EmptyText = "暂无已结算事件" };
+    private readonly SkiaMarketGrid _gridArb = new() { EmptyText = "暂无组合记录" }, _gridGate = new() { EmptyText = "暂无准入报告" };
+    private readonly SkiaMarketGrid _parameters = new() { EmptyText = "暂无策略参数" };
+    private readonly LineChartControl _ledgerPnlChart = new() { EmptyText = "至少需要两笔有效结算记录" };
+    private readonly LineChartControl _brierCurveChart = new() { EmptyText = "暂无完整的配对校准样本" };
+    private readonly SkiaMetricBars _pillarBars = new() { PrimaryLegend = "活跃持仓数", EmptyText = "暂无策略持仓统计" };
+    private readonly TextBlock _iv = Note(), _arbNote = Note(), _ledgerStats = Note(), _gateSummary = Note();
+    private readonly ScrollViewer _detail = new();
+    private readonly DispatcherTimer _freshness = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private string _activeTab = "events", _filter = "all";
+    private JsonElement _data, _route, _position, _opportunity;
+    private JsonElement Config => _data.GetObj("config");
+    private JsonElement Ledger => _data.GetObj("ledger");
+    private List<PredictionEvent> _events = [];
+    private PredictionEvent? _selected;
+    private int _revision, _contextVersion;
+    private bool _busy;
 
-    private readonly Dictionary<string, Button> _tabBtns = new();
-    private readonly Dictionary<string, Control> _tabPanes = new();
-    private readonly Dictionary<string, Button> _filterBtns = new();
+    private static TextBlock Value() => new() { FontSize = UiScale.Value, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Classes = { "mono" } };
+    private static TextBlock Note(string text = "") => new() { Text = text, FontSize = UiScale.Caption, Classes = { "caption" }, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private static ProgressBar Bar(string hex) => new() { Minimum = 0, Maximum = 1, Height = 6, Foreground = new SolidColorBrush(Color.Parse(hex)) };
+    private static Button Action(string text, string style = "ghost") => new() { Content = text, Classes = { style }, FontSize = UiScale.Caption };
+    private static Button Run(string text, Func<Task> action)
+    {
+        var button = Action(text);
+        button.Click += async (_, _) => await action();
+        return button;
+    }
 
-    // 顶栏状态与控制
-    private readonly TextBlock _badgeClob;
-    private readonly Button _btnAutoToggle;
+    private static StackPanel Row(params Control[] items)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Gap, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var item in items) panel.Children.Add(item);
+        return panel;
+    }
 
-    // 4 张 KPI 卡片
-    private readonly TextBlock _kEqVal, _kEqSub;
-    private readonly TextBlock _kBrierVal, _kBrierSub, _kBrierBadge;
-    private readonly TextBlock _kSigVal, _kSigSub;
-    private readonly TextBlock _kGateVal, _kGateSub;
-    private readonly ProgressBar _gateProg;
+    private static Grid Columns(Control left, Control right, double ratio = 1.55, double minRight = 349)
+    {
+        var split = UiFactory.BentoSplitCol();
+        Grid.SetColumn(split, 1);
+        Grid.SetColumn(right, 2);
+        return new Grid { ColumnDefinitions = { UiFactory.ColStar(ratio, 510), UiFactory.ColFixed(8), UiFactory.ColStar(1, minRight) }, Children = { left, split, right } };
+    }
 
-    // 子页 1：事件盘口与定价
-    private readonly TextBlock _txtScanMeta = new() { Text = "等待盘口扫描…", FontSize = 11.5, Classes = { "muted" } };
-    private readonly TextBlock _txtRouteStatus = new() { Text = "Route A 多支柱引擎同步中…", FontSize = 11, Classes = { "muted" } };
-    private readonly TextBlock _txtIvMeta = new() { Text = "Deribit 实时隐波同步中…", FontSize = 11, Classes = { "caption", "mono" } };
-    private readonly TextBox _txtSearch;
-    private readonly Grid _cardsGrid = new() { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = 10, RowSpacing = 10 };
-
-    // 子页 2：账本与活跃持仓（含账本盈亏分析图）
-    private readonly SkiaMarketGrid _gridOpen = new() { HeaderHeight = 26, RowHeight = 28, EmptyText = "暂无活跃预测持仓" };
-    private readonly SkiaMarketGrid _gridSettled = new() { HeaderHeight = 26, RowHeight = 26, EmptyText = "暂无已结算校准记录" };
-    private readonly LineChartControl _ledgerPnlChart = new() { EmptyText = "结算后自动绘制累计盈亏与 Brier 轨迹" };
-    private readonly TextBlock _txtLedgerStats = new() { Text = "胜率 -- · 已结 -- 笔", FontSize = 11, Classes = { "muted", "mono" } };
-    private readonly Button _btnCloseEarly;
-
-    // 子页 3：多支柱与套利引擎
-    private readonly SkiaMarketGrid _gridArb = new() { HeaderHeight = 26, RowHeight = 27, EmptyText = "点击上方「扫描套利」检测跨盘口机会" };
-    private readonly TextBlock _txtArbMeta = new() { Text = "跨盘套利监测就绪", FontSize = 11, Classes = { "muted" } };
-    private readonly StackPanel _pillarDetailSp = new() { Spacing = 8, Margin = new Thickness(12, 10) };
-    private readonly SkiaMetricBars _pillarBars = new() { PrimaryLegend = "覆盖规模", EmptyText = "等待多支柱统计数据" };
-
-    // 子页 4：实盘门禁与风控
-    private readonly TextBlock _txtGateSummary = new() { Text = "实盘门禁核查：0 / 5 项通过", FontSize = 12, FontWeight = FontWeight.SemiBold };
-    private readonly ProgressBar _gateTotalProg = new() { Minimum = 0, Maximum = 5, Value = 0, Height = 6 };
-    private readonly Grid _cfgMetricGrid = new() { ColumnDefinitions = new ColumnDefinitions("*,8,*"), RowSpacing = 8 };
-    private readonly LineChartControl _brierCurveChart = new() { EmptyText = "累计结算后绘制 Brier 校准精度曲线" };
-    private readonly StackPanel _gateListSp = new() { Spacing = 8, Margin = new Thickness(14, 12) };
+    private static Grid Vertical(Control above, Control below, string rows = "Auto,*", int gap = 8)
+    {
+        Grid.SetRow(below, 1);
+        return new Grid { RowDefinitions = new RowDefinitions(rows), RowSpacing = gap, Children = { above, below } };
+    }
 
     public PredictionView(WorkstationHost host)
     {
         _host = host;
-
-        // ─── 1. 顶部 4 子标签导航 + CLOB 状态 + 自动交易开关 ──────────
-        var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (k, lbl) in new[]
-        {
-            ("events", "事件盘口与定价"),
-            ("ledger", "账本与活跃持仓"),
-            ("pillars", "多支柱与套利引擎"),
-            ("gate", "实盘门禁与风控"),
-        })
-        {
-            var b = new Button { Content = lbl, Classes = { k == _activeTab ? "seg-active" : "seg" }, Padding = new Thickness(12, 5) };
-            string cap = k;
-            b.Click += (_, _) => SwitchTab(cap);
-            _tabBtns[k] = b;
-            tabBar.Children.Add(b);
-        }
-
-        var clobPill = UiFactory.Badge("CLOB 在线 · 0 场", out _badgeClob, "#22C55E", "#2222C55E");
-        _btnAutoToggle = new Button { Content = "开启自动交易", Classes = { "ghost" }, Padding = new Thickness(11, 5) };
+        _third = new ThirdPaperPanel(host) { IsVisible = false };
+        _tabs = new WorkspaceTabs([("events", "事件定价"), ("ledger", "模拟账本"), ("pillars", "策略与组合"), ("gate", "校准与准入"), ("third", "V3 模拟盘")], _activeTab, SwitchTab);
+        _filters = new WorkspaceTabs([("all", "全部事件"), ("edge", "正净优势"), ("options", "期权定价")], _filter, SelectFilter);
+        var settings = Action("预测设置");
+        settings.Click += (_, _) => host.NavigateToSettingsSection("prediction");
         _btnAutoToggle.Click += async (_, _) => await ToggleAutoAsync();
-        var btnPredSet = new Button { Content = "预测设置", Classes = { "ghost" }, Padding = new Thickness(10, 5) };
-        btnPredSet.Click += (_, _) => _host.NavigateToSettingsSection("prediction");
-
-        var topRight = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        topRight.Children.Add(clobPill);
-        topRight.Children.Add(_btnAutoToggle);
-        topRight.Children.Add(btnPredSet);
-
-        var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(tabBar, 0); Grid.SetColumn(topRight, 1);
-        topGrid.Children.Add(tabBar); topGrid.Children.Add(topRight);
-        var topBar = new Border { Classes = { "toolbar" }, Child = topGrid };
-
-        // ─── 2. 顶部 4 张玻璃 KPI 卡片 ──────────────────────────────
-        var kpiGrid = new Grid
+        var dot = _probeDot;
+        var latency = _probeLabel;
+        var probe = Action("交易所接口");
+        probe.Content = Row(dot, latency);
+        bool probing = false;
+        async Task Measure()
         {
-            ColumnDefinitions = new ColumnDefinitions("*,*,*,*"),
-            ColumnSpacing = 10,
-            Margin = new Thickness(0, 0, 0, 10),
-        };
-        var k1 = MakePredKpiCard("模拟账户净值", "Polymarket Paper", "#60A5FA", out _kEqVal, out _kEqSub, out _);
-        var k2 = MakePredKpiCard("预测精准度 (Brier)", "0 笔校准", "#A78BFA", out _kBrierVal, out _kBrierSub, out _kBrierBadge);
-        var k3 = MakePredKpiCard("当前可出手信号", "走廊 12¢–72¢", "#F59E0B", out _kSigVal, out _kSigSub, out _);
-
-        // 第 4 卡带实盘解锁 100 笔进度条
-        _gateProg = new ProgressBar
-        {
-            Minimum = 0, Maximum = 100, Value = 0, Height = 5,
-            CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 5, 0, 5),
-            Foreground = new SolidColorBrush(Color.Parse("#22C55E")),
-        };
-        var k4 = MakePredKpiCard("实盘解锁进度", "EIP-712 Guarded", "#22C55E", out _kGateVal, out _kGateSub, out _, _gateProg);
-
-        Grid.SetColumn(k1, 0); Grid.SetColumn(k2, 1); Grid.SetColumn(k3, 2); Grid.SetColumn(k4, 3);
-        kpiGrid.Children.Add(k1); kpiGrid.Children.Add(k2); kpiGrid.Children.Add(k3); kpiGrid.Children.Add(k4);
-
-        // ─── 3. 子页 1：事件盘口与定价 ──────────────────────────────
-        var btnScan = new Button { Content = "刷新盘口", Classes = { "primary" }, Padding = new Thickness(12, 5) };
-        btnScan.Click += async (_, _) => await RunActionAsync("/api/prediction/scan", new { horizon = "all", use_llm = false }, "盘口已刷新");
-        var btnLlmCal = new Button { Content = "LLM 深度校准", Classes = { "ghost" }, Padding = new Thickness(11, 5) };
-        btnLlmCal.Click += async (_, _) => await RunActionAsync("/api/prediction/scan", new { horizon = "all", use_llm = true }, "LLM 大模型深度校准完成");
-        var btnBestBet = new Button { Content = "一键最优下注", Classes = { "success" }, Padding = new Thickness(11, 5) };
-        btnBestBet.Click += async (_, _) => await RunActionAsync("/api/prediction/paper-bet", new { auto_best = true }, "已提交最优 Edge 模拟单");
-        var btnPredBt = new Button { Content = "校准回测", Classes = { "ghost" }, Padding = new Thickness(10, 5) };
-        btnPredBt.Click += async (_, _) => await RunPredictionBacktestAsync();
-        var btnArchiveV2 = new Button { Content = "归档 v2 账本", Classes = { "ghost" }, Padding = new Thickness(10, 5) };
-        btnArchiveV2.Click += async (_, _) =>
-        {
-            if (await PrismDialog.ShowConfirmAsync("归档并开启 v2 洁净账本", "将归档当前预测账本快照并开启 v2 洁净校准账本，确定？", PrismDialogTone.Warning, "确认归档"))
-                await RunActionAsync("/api/prediction/ledger/archive-v2", new { note = "Desktop Institutional Archive" }, "已归档并开启 v2 洁净校准账本");
-        };
-        var btnReset = new Button { Content = "重置", Classes = { "ghost" }, Padding = new Thickness(10, 5) };
-        btnReset.Click += async (_, _) =>
-        {
-            if (await PrismDialog.ShowConfirmAsync("重置预测模拟账本", "确定清空当前预测模拟持仓并将本金重置为初始值吗？", PrismDialogTone.Danger, "确认重置"))
-                await RunActionAsync("/api/prediction/reset", null, "预测模拟账本已重置");
-        };
-
-        var opRow1 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var opTitleSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
-        opTitleSp.Children.Add(new TextBlock { Text = "Polymarket 预测市场", FontSize = 13, FontWeight = FontWeight.SemiBold });
-        opTitleSp.Children.Add(_txtScanMeta);
-        var opBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        opBtns.Children.Add(btnScan); opBtns.Children.Add(btnLlmCal); opBtns.Children.Add(btnBestBet); opBtns.Children.Add(btnPredBt); opBtns.Children.Add(btnArchiveV2); opBtns.Children.Add(btnReset);
-        Grid.SetColumn(opTitleSp, 0); Grid.SetColumn(opBtns, 1);
-        opRow1.Children.Add(opTitleSp); opRow1.Children.Add(opBtns);
-
-        var filterSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var (fk, fl) in new[] { ("all", "全部匹配事件"), ("edge", "仅看正 Edge"), ("options", "Deribit 期权曲面") })
-        {
-            var fb = new Button { Content = fl, Classes = { fk == _filterMode ? "seg-active" : "seg" }, Padding = new Thickness(10, 4) };
-            string cap = fk;
-            fb.Click += (_, _) => { _filterMode = cap; ApplyFilterStyles(); RenderEventCards(); };
-            _filterBtns[fk] = fb;
-            filterSp.Children.Add(fb);
-        }
-        _txtSearch = UiFactory.MakeInput("搜索 BTC / ETH / Fed / 事件关键词…", 240);
-        _txtSearch.TextChanged += (_, _) => RenderEventCards();
-
-        var opRow2 = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 8, 0, 0) };
-        Grid.SetColumn(filterSp, 0); Grid.SetColumn(_txtSearch, 1);
-        opRow2.Children.Add(filterSp); opRow2.Children.Add(_txtSearch);
-
-        var routeStrip = new Border
-        {
-            CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 6), Margin = new Thickness(0, 8, 0, 0),
-            Child = _txtRouteStatus,
-        };
-        routeStrip.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-        routeStrip.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-
-        var opCardSp = new StackPanel { Margin = new Thickness(12, 10) };
-        opCardSp.Children.Add(opRow1); opCardSp.Children.Add(opRow2); opCardSp.Children.Add(routeStrip);
-        var opCard = new Border { Classes = { "bento-pane" }, Margin = new Thickness(0, 0, 0, 10), Child = opCardSp };
-
-        var cardsScroll = new ScrollViewer
-        {
-            Content = new Border { Padding = new Thickness(10), Child = _cardsGrid },
-        };
-        var eventsListPane = UiFactory.BentoPane("Route A 事件预测实时盘口 · 绿买 YES / 红买 NO · 蓝点为校准概率", _txtIvMeta, cardsScroll);
-
-        var eventsTab = new DockPanel();
-        DockPanel.SetDock(opCard, Dock.Top);
-        eventsTab.Children.Add(opCard);
-        eventsTab.Children.Add(eventsListPane);
-
-        // ─── 4. 子页 2：账本与活跃持仓（左持仓 + 右累计盈亏分析曲线 / 下全宽已结算校准账本，零大片空洞） ──
-        _gridOpen.SetColumns(
-            new("预测事件", 0, 2.4f),
-            new("方向", 54, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("本金", 74, kind: GridColKind.Numeric),
-            new("建仓→现价", 104, kind: GridColKind.Numeric),
-            new("未实现盈亏", 96, kind: GridColKind.Pnl));
-        _gridOpen.SelectionChanged += obj => _selectedOpenPos = obj as OpenPosRow;
-
-        _btnCloseEarly = new Button { Content = "提前平仓选中项", Classes = { "danger" }, Padding = new Thickness(10, 3), FontSize = 11 };
-        _btnCloseEarly.Click += async (_, _) =>
-        {
-            if (_selectedOpenPos == null) { _host.Toast("请先在列表中选中一笔活跃持仓", "warn"); return; }
-            await RunActionAsync("/api/prediction/close-early", new { position_id = _selectedOpenPos.PosId, market_id = _selectedOpenPos.MarketId }, "已提交提前平仓");
-        };
-
-        _gridSettled.SetColumns(
-            new("结算时间", 106, kind: GridColKind.Numeric),
-            new("预测事件", 0, 2.3f),
-            new("方向", 54, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("结果", 76, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("本金", 74, kind: GridColKind.Numeric),
-            new("净盈亏", 94, kind: GridColKind.Pnl),
-            new("Brier", 64, kind: GridColKind.Numeric));
-
-        var ledgerTop = new Grid
-        {
-            ColumnDefinitions = { UiFactory.ColStar(1.45, 420), UiFactory.ColFixed(8), UiFactory.ColStar(1.0, 280) },
-        };
-        var pOpen = UiFactory.BentoPane("活跃预测持仓", _btnCloseEarly, _gridOpen);
-        var pLedCurve = UiFactory.BentoPane("账本累计已实现盈亏走势", _txtLedgerStats, _ledgerPnlChart);
-        var spLedTop = UiFactory.BentoSplitCol();
-        Grid.SetColumn(pOpen, 0); Grid.SetColumn(spLedTop, 1); Grid.SetColumn(pLedCurve, 2);
-        ledgerTop.Children.Add(pOpen); ledgerTop.Children.Add(spLedTop); ledgerTop.Children.Add(pLedCurve);
-
-        var ledgerTab = new Grid
-        {
-            RowDefinitions = { UiFactory.RowStar(0.95, 200), UiFactory.RowFixed(8), UiFactory.RowStar(1.25, 210) },
-        };
-        var pSet = UiFactory.BentoPane("已结算校准记录", _gridSettled);
-        Grid.SetRow(ledgerTop, 0);
-        var spLed = UiFactory.BentoSplitRow(); Grid.SetRow(spLed, 1);
-        Grid.SetRow(pSet, 2);
-        ledgerTab.Children.Add(ledgerTop); ledgerTab.Children.Add(spLed); ledgerTab.Children.Add(pSet);
-
-        // ─── 5. 子页 3：多支柱与套利引擎（左套利雷达 + 右上三支柱态势 + 右下支柱信号/做市占比柱图，信息饱满零空洞） ──
-        _gridArb.SetColumns(
-            new("事件 / 标的", 0, 2.0f),
-            new("套利路径", 112),
-            new("价差", 74, kind: GridColKind.Pnl),
-            new("预期收益", 82, kind: GridColKind.Numeric),
-            new("状态", 78, kind: GridColKind.Badge, align: GridColAlign.Center));
-
-        var arbRightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var btnArbScan = new Button { Content = "扫描跨盘套利", Classes = { "primary" }, Padding = new Thickness(10, 3), FontSize = 11 };
-        btnArbScan.Click += async (_, _) => await RunActionAsync("/api/prediction/arb-scan", null, "套利扫描完成");
-        var btnArbExec = new Button { Content = "模拟执行套利", Classes = { "success" }, Padding = new Thickness(10, 3), FontSize = 11 };
-        btnArbExec.Click += async (_, _) => await RunActionAsync("/api/prediction/arb-execute", null, "已提交套利模拟单");
-        arbRightBtns.Children.Add(_txtArbMeta); arbRightBtns.Children.Add(btnArbScan); arbRightBtns.Children.Add(btnArbExec);
-
-        var pilRightGrid = new Grid
-        {
-            RowDefinitions = { UiFactory.RowStar(1.25, 210), UiFactory.RowFixed(8), UiFactory.RowStar(0.85, 160) },
-        };
-        var pPil = UiFactory.BentoPane("多支柱引擎运行态势（Tail Carry & 慢盘 LP 做市）", new ScrollViewer { Content = _pillarDetailSp });
-        var pPilChart = UiFactory.BentoPane("三支柱活跃覆盖分布（场次 / 挂单）", _pillarBars);
-        var spPilR = UiFactory.BentoSplitRow();
-        Grid.SetRow(pPil, 0); Grid.SetRow(spPilR, 1); Grid.SetRow(pPilChart, 2);
-        pilRightGrid.Children.Add(pPil); pilRightGrid.Children.Add(spPilR); pilRightGrid.Children.Add(pPilChart);
-
-        var pillarsTab = new Grid
-        {
-            ColumnDefinitions = { UiFactory.ColStar(1.38, 360), UiFactory.ColFixed(8), UiFactory.ColStar(1, 300) },
-        };
-        var pArb = UiFactory.BentoPane("套利雷达机会池", arbRightBtns, _gridArb);
-        Grid.SetColumn(pArb, 0);
-        var spPil = UiFactory.BentoSplitCol(); Grid.SetColumn(spPil, 1);
-        Grid.SetColumn(pilRightGrid, 2);
-        pillarsTab.Children.Add(pArb); pillarsTab.Children.Add(spPil); pillarsTab.Children.Add(pilRightGrid);
-
-        // ─── 6. 子页 4：实盘门禁与风控（左门禁总览+5关进度卡 | 右上 2×4 风控指标矩阵 + 右下 Brier 校准趋势曲线，零空洞） ──
-        var gateLeftDock = new DockPanel { Margin = new Thickness(12, 10) };
-        var gateSummaryBox = new StackPanel { Spacing = 6, Margin = new Thickness(0, 0, 0, 10) };
-        var gateHdrRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var btnGoPredCfg = new Button { Content = "配置预测平台与风控 →", Classes = { "primary" }, Padding = new Thickness(10, 4), FontSize = 11 };
-        btnGoPredCfg.Click += (_, _) => _host.NavigateToSettingsSection("prediction");
-        Grid.SetColumn(_txtGateSummary, 0); Grid.SetColumn(btnGoPredCfg, 1);
-        gateHdrRow.Children.Add(_txtGateSummary); gateHdrRow.Children.Add(btnGoPredCfg);
-        gateSummaryBox.Children.Add(gateHdrRow);
-        gateSummaryBox.Children.Add(_gateTotalProg);
-        DockPanel.SetDock(gateSummaryBox, Dock.Top);
-        gateLeftDock.Children.Add(gateSummaryBox);
-        gateLeftDock.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Hidden, Content = _gateListSp });
-
-        var gateRightGrid = new Grid
-        {
-            RowDefinitions = { new RowDefinition(GridLength.Auto), UiFactory.RowFixed(8), UiFactory.RowStar(1, 180) },
-        };
-        var pCfgGrid = UiFactory.BentoPane("风控参数与策略配置快照", new Border { Padding = new Thickness(12, 10), Child = _cfgMetricGrid });
-        var pBrierChart = UiFactory.BentoPane("历史结算 Brier Score 校准趋势（越低越准 · 基准 0.25）", _brierCurveChart);
-        var spGateR = UiFactory.BentoSplitRow();
-        Grid.SetRow(pCfgGrid, 0); Grid.SetRow(spGateR, 1); Grid.SetRow(pBrierChart, 2);
-        gateRightGrid.Children.Add(pCfgGrid); gateRightGrid.Children.Add(spGateR); gateRightGrid.Children.Add(pBrierChart);
-
-        var gateTab = new Grid
-        {
-            ColumnDefinitions = { UiFactory.ColStar(1.15, 360), UiFactory.ColFixed(8), UiFactory.ColStar(1.0, 320) },
-        };
-        var pGateList = UiFactory.BentoPane("Polymarket / Binance 实盘解锁门禁核查", gateLeftDock);
-        Grid.SetColumn(pGateList, 0);
-        var spGate = UiFactory.BentoSplitCol(); Grid.SetColumn(spGate, 1);
-        Grid.SetColumn(gateRightGrid, 2);
-        gateTab.Children.Add(pGateList); gateTab.Children.Add(spGate); gateTab.Children.Add(gateRightGrid);
-
-        _tabPanes["events"] = eventsTab;
-        _tabPanes["ledger"] = ledgerTab;
-        _tabPanes["pillars"] = pillarsTab;
-        _tabPanes["gate"] = gateTab;
-
-        var tabHost = new Grid();
-        foreach (var (k, ctrl) in _tabPanes)
-        {
-            ctrl.IsVisible = k == _activeTab;
-            tabHost.Children.Add(ctrl);
-        }
-
-        var bodyDock = new DockPanel { Margin = new Thickness(10, 8, 10, 8) };
-        DockPanel.SetDock(kpiGrid, Dock.Top);
-        bodyDock.Children.Add(kpiGrid);
-        bodyDock.Children.Add(tabHost);
-
-        var root = new DockPanel();
-        DockPanel.SetDock(topBar, Dock.Top);
-        root.Children.Add(topBar);
-        root.Children.Add(bodyDock);
-        Content = root;
-    }
-
-    private static Border MakePredKpiCard(string label, string badge, string badgeHex, out TextBlock valTxt, out TextBlock subTxt, out TextBlock badgeTxt, Control? midExtra = null)
-    {
-        var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        var tLbl = new TextBlock { Text = label, FontSize = 11.5, Classes = { "muted" }, VerticalAlignment = VerticalAlignment.Center };
-        var bg = UiFactory.Badge(badge, out badgeTxt, badgeHex, $"#22{badgeHex.TrimStart('#')}");
-        Grid.SetColumn(tLbl, 0); Grid.SetColumn(bg, 1);
-        head.Children.Add(tLbl); head.Children.Add(bg);
-
-        valTxt = new TextBlock { Text = "--", FontSize = 20, FontWeight = FontWeight.Bold, Classes = { "mono" }, Margin = new Thickness(0, 4, 0, 2) };
-        subTxt = new TextBlock { Text = "等待数据同步…", FontSize = 10.5, Classes = { "caption" }, TextTrimming = TextTrimming.CharacterEllipsis };
-
-        var sp = new StackPanel { Margin = new Thickness(13, 10) };
-        sp.Children.Add(head);
-        sp.Children.Add(valTxt);
-        if (midExtra != null) sp.Children.Add(midExtra);
-        sp.Children.Add(subTxt);
-        return new Border { Classes = { "bento-pane" }, Child = sp };
-    }
-
-    private void SwitchTab(string tab)
-    {
-        _activeTab = tab;
-        foreach (var (k, b) in _tabBtns) UiFactory.SetExclusiveClass(b, "seg-active", "seg", k == tab);
-        foreach (var (k, c) in _tabPanes) c.IsVisible = k == tab;
-    }
-
-    private void ApplyFilterStyles()
-    {
-        foreach (var (k, b) in _filterBtns) UiFactory.SetExclusiveClass(b, "seg-active", "seg", k == _filterMode);
-    }
-
-    private async Task ToggleAutoAsync()
-    {
-        await RunActionAsync("/api/prediction/auto-toggle", new { enabled = !_autoEnabled }, _autoEnabled ? "已暂停预测自动交易" : "已开启预测自动巡航");
-    }
-
-    private async Task RunActionAsync(string path, object? body, string okMsg)
-    {
-        _host.SetBusy(true, "执行预测引擎操作…");
-        try
-        {
-            var r = await _host.Api.PostAsync(path, body);
-            _host.Toast(r.Ok ? okMsg : $"失败：{r.Error}", r.Ok ? "ok" : "error");
-            await RefreshAsync(true);
-        }
-        finally { _host.SetBusy(false, null); }
-    }
-
-    private bool _predHydratedOnce;
-
-    public async Task RefreshAsync(bool silent = false)
-    {
-        bool hadCache = false;
-        if (!_predHydratedOnce && DesktopCacheService.TryGet("pred_overview_v1", out var cOv, out _))
-        {
-            DesktopCacheService.TryGet("pred_route_a_v1", out var cRa, out _);
-            RenderOverview(cOv, cRa);
-            _predHydratedOnce = true;
-            hadCache = true;
-        }
-        if (!silent && !hadCache) _host.SetBusy(true, "同步预测市场盘口、账本与 Deribit 期权曲面…");
-        try
-        {
-            bool forceNet = !silent;
-            var tOv = _host.Api.GetSwrAsync("/api/prediction/overview", TimeSpan.FromSeconds(20), forceNet, suppressAuthEvent: silent);
-            var tRa = _host.Api.GetSwrAsync("/api/prediction/route-a/status", TimeSpan.FromSeconds(25), forceNet, suppressAuthEvent: true);
-            await Task.WhenAll(tOv, tRa);
-            if (!tOv.Result.Ok) return;
-            DesktopCacheService.Set("pred_overview_v1", tOv.Result.Data);
-            if (tRa.Result.Ok) DesktopCacheService.Set("pred_route_a_v1", tRa.Result.Data);
-            _predHydratedOnce = true;
-            RenderOverview(tOv.Result.Data, tRa.Result.Ok ? tRa.Result.Data : default);
-        }
-        finally
-        {
-            if (!silent && !hadCache) _host.SetBusy(false, null);
-        }
-    }
-
-    private void RenderOverview(JsonElement d, JsonElement ra)
-    {
-        var cfg = d.TryGetProperty("config", out var cEl) && cEl.ValueKind == JsonValueKind.Object ? cEl : default;
-        var led = d.TryGetProperty("ledger", out var lEl) && lEl.ValueKind == JsonValueKind.Object ? lEl : default;
-        var bg = d.TryGetProperty("brier_guard", out var bEl) && bEl.ValueKind == JsonValueKind.Object ? bEl : default;
-        var gate = d.TryGetProperty("live_gate", out var gEl) && gEl.ValueKind == JsonValueKind.Object ? gEl : default;
-        var scan = d.TryGetProperty("scan", out var sEl) && sEl.ValueKind == JsonValueKind.Object ? sEl : default;
-        var autoSt = d.TryGetProperty("auto_status", out var aEl) && aEl.ValueKind == JsonValueKind.Object ? aEl : default;
-
-        // 1. KPI 卡
-        double eq = led.GetDbl("equity_usd", led.GetDbl("equity"));
-        double cash = led.GetDbl("cash_usd", led.GetDbl("available_usd"));
-        double uPnl = led.GetDbl("unrealized_pnl_usd");
-        double rPnl = led.GetDbl("realized_pnl_usd");
-        _kEqVal.Text = eq > 0 ? $"${eq:N2}" : "$--";
-        _kEqSub.Text = $"可用 ${cash:N2} · 浮盈 {(uPnl >= 0 ? "+" : "")}${uPnl:N2} · 已结 {(rPnl >= 0 ? "+" : "")}${rPnl:N2}";
-
-        double brier = gate.GetPathDbl(0, "significance", "model_brier_mean");
-        if (brier <= 0) brier = led.GetDbl("brier_score");
-        if (brier <= 0) brier = bg.GetDbl("model_brier", bg.GetDbl("brier_score"));
-        double bBase = gate.GetPathDbl(0, "significance", "market_brier_mean");
-        if (bBase <= 0) bBase = bg.GetDbl("market_brier_baseline", bg.GetDbl("baseline_brier"));
-        int settledCnt = (int)gate.GetPathDbl(0, "significance", "n");
-        if (settledCnt <= 0 && led.ValueKind == JsonValueKind.Object && led.TryGetProperty("settled", out var setArr0) && setArr0.ValueKind == JsonValueKind.Array)
-            settledCnt = setArr0.GetArrayLength();
-        int targetCnt = (int)gate.GetDbl("min_settled_required", 100);
-        if (targetCnt <= 0) targetCnt = 100;
-        _kBrierVal.Text = brier > 0 ? brier.ToString("F4") : "--";
-        _kBrierBadge.Text = $"{settledCnt} 笔校准";
-        _kBrierSub.Text = bBase > 0 ? $"市场基线 {bBase:F4} · {(brier <= bBase ? "优于市场" : "待优化")}" : "持续积累结算校准样本";
-
-        _autoEnabled = cfg.GetBool(false, "prediction_auto_enabled");
-        _btnAutoToggle.Content = _autoEnabled ? "自动交易运行中 · 暂停" : "开启自动交易";
-        UiFactory.SetExclusiveClass(_btnAutoToggle, "success", "ghost", _autoEnabled);
-
-        // 2. 解析事件列表（自动剔除 5m/15m 短线噪音）+ Deribit 期权隐波曲面事件
-        _allEvents = [];
-        _deribitEvents = [];
-        int clobCnt = 0;
-        int actionCnt = 0;
-
-        static bool IsClobRow(JsonElement r)
-            => r.GetBool(false, "clob_depth_ok", "has_clob_l2")
-               || r.GetStr("book_source", "price_source").Contains("CLOB", StringComparison.OrdinalIgnoreCase);
-
-        // 从 /api/prediction/route-a/status 提取 Deribit 期权隐波曲面与 BTC/ETH ATM IV
-        double btcIv = 0, ethIv = 0;
-        if (ra.ValueKind == JsonValueKind.Object && ra.TryGetProperty("deribit_surface", out var ds) && ds.ValueKind == JsonValueKind.Object)
-        {
-            btcIv = ds.GetPathDbl(0, "surfaces", "BTC", "atm_iv_pct");
-            ethIv = ds.GetPathDbl(0, "surfaces", "ETH", "atm_iv_pct");
-            if (ds.TryGetProperty("rows", out var dsRows) && dsRows.ValueKind == JsonValueKind.Array)
+            if (probing || !host.PublicStreamsEnabled || _usingBinance) return;
+            probing = true;
+            try
             {
-                foreach (var r in dsRows.EnumerateArray())
-                {
-                    string titleEn = r.GetStr("question", "title", "question_zh");
-                    string titleCn = TranslateEventTitleCn(r.GetStr("question_zh", "question", "title"));
-                    double yesP = r.GetDbl("market_prob_yes", r.GetDbl("yes_price"));
-                    double calP = r.GetDbl("calibrated_prob_yes", r.GetDbl("model_prob_yes", yesP));
-                    double edge = r.GetDbl("net_edge_pct", r.GetDbl("edge_pct", (calP - yesP) * 100.0));
-                    string act = r.GetStr("action", "recommended_action");
-                    if (string.IsNullOrEmpty(act)) act = "PASS";
-                    string undRaw = r.GetStr("asset", "underlying_symbol", "category");
-                    if (string.IsNullOrEmpty(undRaw)) undRaw = "OPT";
-                    string undEn = undRaw.Replace("USDT", "");
-                    double ivPct = r.GetDbl("deribit_iv_q_pct", r.GetDbl("deribit_iv_p_pct", r.GetDbl("implied_vol_pct")));
-                    double dExp = r.GetDbl("expiry_days", r.GetDbl("days_to_expiry"));
-                    string pay = r.GetStr("payoff_type");
-                    _deribitEvents.Add(new PredEvent(
-                        r.GetStr("market_id"),
-                        titleCn,
-                        titleEn,
-                        TranslateCategoryCn(undEn),
-                        undEn,
-                        string.IsNullOrEmpty(pay) ? "DERIBIT_SURFACE" : $"DERIBIT_{pay}",
-                        yesP, calP, edge, act,
-                        dExp, ivPct, IsClobRow(r), "options"));
-                }
+                long ms = await HomeView.MeasureVenueAsync("polymarket");
+                if (host.PublicStreamsEnabled && !_usingBinance)
+                    HomeView.DisplayLatency(dot, latency, ms, true);
             }
+            finally { probing = false; }
         }
-
-        if (scan.ValueKind == JsonValueKind.Object)
+        probe.Click += async (_, _) =>
         {
-            string ts = scan.GetStr("updated_at", "scanned_at");
-            if (ts.Length >= 19) ts = ts[11..19];
-            if (btcIv <= 0) btcIv = scan.GetDbl("btc_atm_iv_pct", scan.GetPathDbl(0, "deribit", "btc_atm_iv"));
-            if (ethIv <= 0) ethIv = scan.GetDbl("eth_atm_iv_pct", scan.GetPathDbl(0, "deribit", "eth_atm_iv"));
-            if (btcIv > 0 || ethIv > 0)
-                _txtIvMeta.Text = $"Deribit 隐波: BTC {btcIv:F1}% · ETH {ethIv:F1}%";
-
-            if (scan.TryGetProperty("rows", out var rows) && rows.ValueKind == JsonValueKind.Array)
+            if (_usingBinance) await RefreshDepth();
+            else await Measure();
+        };
+        HomeView.WatchLatency(probe, () => host.PublicStreamsEnabled, Measure);
+        var venue = new MarketChannelPicker(host);
+        _venueButton = venue;
+        var actions = _venueTools = Row(venue, probe, _badgeClob, _btnAutoToggle, settings);
+        SizeChanged += (_, _) => _badgeClob.IsVisible = Bounds.Width >= UiScale.Wide + UiScale.Navigation && !_usingBinance;
+        _contractFilters = new WorkspaceTabs([("all", "全部事件"), ("direction", "涨跌"), ("binary", "是非"), ("held", "持仓")], "all", SelectContractFilter);
+        _contractTabs = new WorkspaceTabs([("events", "事件定价"), ("ledger", "模拟账本"), ("third", "V3 模拟盘")], "events", SelectContractTab) { IsVisible = false };
+        var strip = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = UiScale.Gap, Children = { _tabs, _contractTabs, actions } };
+        Grid.SetColumn(actions, 1);
+        var numbers = new Border[] {
+            UiFactory.KpiGlassCard("模拟账户净值", _kEqVal, _kEqSub),
+            UiFactory.KpiGlassCard("布赖尔评分", _kBrierVal, _kBrierSub),
+            UiFactory.KpiGlassCard("扫描事件", _kSigVal, _kSigSub),
+            UiFactory.KpiGlassCard("实盘准入", _kGateVal, _kGateSub) };
+        ToolTip.SetTip(_kBrierVal, LocaleService.Tr("布赖尔评分  ·  越低越好"));
+        _panels = new() { ["events"] = BuildEvents(), ["ledger"] = BuildLedger(), ["pillars"] = BuildPillars(), ["gate"] = BuildGate() };
+        var normal = UiFactory.MonitorLayout(_pane, numbers);
+        _normal = normal;
+        _binance = BinancePanel();
+        _binance.IsVisible = false;
+        Content = Vertical(UiFactory.CommandBar(strip), new Grid { Children = { normal, _binance, _third } });
+        _freshness.Tick += (_, _) =>
+        {
+            if (_usingBinance && _otherDepth.ValueKind == JsonValueKind.Object && !ValidDepth(_otherDepth))
             {
-                foreach (var r in rows.EnumerateArray())
-                {
-                    string hz = r.GetStr("horizon", "timeframe").ToLowerInvariant();
-                    string titleEn = r.GetStr("question", "title", "question_zh");
-                    string titleRaw = r.GetStr("question_zh", "question", "title");
-                    if (hz is "5m" or "15m" || titleRaw.Contains("5分钟") || titleRaw.Contains("15分钟") || titleEn.Contains("5-minute", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    double yesP = r.GetDbl("market_prob_yes", r.GetDbl("yes_price"));
-                    double calP = r.GetDbl("calibrated_prob_yes", yesP);
-                    double edge = r.GetDbl("net_edge_pct", r.GetDbl("edge_pct", (calP - yesP) * 100.0));
-                    string act = r.GetStr("action", "recommended_action");
-                    if (string.IsNullOrEmpty(act)) act = "PASS";
-                    bool hasClob = IsClobRow(r);
-                    if (hasClob) clobCnt++;
-                    if (act is "BET_YES" or "BET_NO") actionCnt++;
-
-                    string undRaw = r.GetStr("underlying_symbol", "category");
-                    if (string.IsNullOrEmpty(undRaw)) undRaw = "EVENT";
-                    string undEn = undRaw.Replace("USDT", "");
-                    string src = r.GetStr("model_source", "source");
-                    if (string.IsNullOrEmpty(src)) src = "ROUTE_A";
-
-                    _allEvents.Add(new PredEvent(
-                        r.GetStr("market_id"),
-                        TranslateEventTitleCn(titleRaw),
-                        titleEn,
-                        TranslateCategoryCn(undEn),
-                        undEn,
-                        src,
-                        yesP, calP, edge, act,
-                        r.GetDbl("days_to_expiry", r.GetDbl("days_left")),
-                        r.GetDbl("implied_vol_pct", r.GetDbl("deribit_iv_q_pct", r.GetDbl("iv_pct"))),
-                        hasClob,
-                        hz));
-                }
+                _otherDepth = default;
+                WriteDepth(!_isUp, default);
             }
-            if (clobCnt == 0) clobCnt = (int)scan.GetDbl("clob_l2_count");
-            _txtScanMeta.Text = $"{ts} · {_allEvents.Count} 场事件 · 期权曲面 {_deribitEvents.Count} 场";
-        }
-        else if (btcIv > 0 || ethIv > 0)
+            if (_usingBinance && _depth.ValueKind == JsonValueKind.Object && !ValidDepth(_depth))
+                ResetDepth("盘口已过期，等待新报价");
+            UpdateActions();
+        };
+        AttachedToVisualTree += (_, _) =>
         {
-            _txtIvMeta.Text = $"Deribit 隐波: BTC {btcIv:F1}% · ETH {ethIv:F1}%";
-        }
+            var sources = _sources = PredictionSources.Read();
+            _binancePaper = sources.Paper;
+            _venueOverride = null;
+            SelectVenue(sources.Binance);
+        };
+        DetachedFromVisualTree += (_, _) => { _listVersion++; _venueVersion++; _pairVersion++; ResetAccess(); _freshness.Stop(); _contextVersion++; _revision++; };
+        host.PrivacyMaskChanged += OnPrivacyChanged;
+        SwitchTab(_activeTab);
+        Render();
+    }
 
-        // 实时刷新三个分段按钮上的条数，支持中英双语即时切换
-        UpdateFilterButtonsLocale();
-
-        _badgeClob.Text = LocaleService.T($"CLOB 在线 · {Math.Max(clobCnt, _allEvents.Count)} 场", $"CLOB Online · {Math.Max(clobCnt, _allEvents.Count)} mkts");
-        _kSigVal.Text = actionCnt.ToString();
-        double kelly = cfg.GetDbl("prediction_kelly_fraction", 0.25);
-        _kSigSub.Text = LocaleService.T($"匹配 {_allEvents.Count} 场 · CLOB L2 {clobCnt} 场 · {kelly:0.##}x 凯利", $"Matched {_allEvents.Count} · CLOB L2 {clobCnt} · {kelly:0.##}x Kelly");
-
-        _kGateVal.Text = LocaleService.T($"{settledCnt} / {targetCnt} 笔校准", $"{settledCnt} / {targetCnt} calibrated");
-        _gateProg.Maximum = targetCnt;
-        _gateProg.Value = Math.Min(targetCnt, settledCnt);
-        double lossCap = cfg.GetDbl("prediction_daily_loss_cap_pct", 15.0);
-        double maxStake = cfg.GetDbl("prediction_max_stake_usd", 50.0);
-        _kGateSub.Text = LocaleService.T($"今日 {(uPnl >= 0 ? "+" : "")}${uPnl:N2} · 熔断 -{lossCap:0}% · 单笔 ${maxStake:0}", $"Today {(uPnl >= 0 ? "+" : "")}${uPnl:N2} · Stop -{lossCap:0}% · Cap ${maxStake:0}");
-
-        int cycles = (int)autoSt.GetDbl("cycles", autoSt.GetDbl("run_count"));
-        int openCnt = 0;
-        if (led.ValueKind == JsonValueKind.Object)
+    private Control BuildEvents()
+    {
+        var scan = Run("扫描事件", () => ScanAsync(false));
+        var review = Run("模型复核", () => ScanAsync(true));
+        _best.Click += (_, _) =>
         {
-            if (led.TryGetProperty("positions", out var opA) && opA.ValueKind == JsonValueKind.Array) openCnt = opA.GetArrayLength();
-            else if (led.TryGetProperty("open_positions", out var opB) && opB.ValueKind == JsonValueKind.Array) openCnt = opB.GetArrayLength();
+            if (_topEvent is not { } best) return;
+            _txtSearch.Text = best.Id;
+            SelectFilter("all");
+            SelectEvent(best);
+        };
+        _txtSearch.TextChanged += (_, _) => ApplyFilter();
+        _eventGrid.SetColumns(new("预测事件", 0, 3.55f), new("市场概率", 0, 1.08f, GridColKind.Numeric),
+            new("模型概率", 0, 1.08f, GridColKind.Numeric), new("净优势", 0, 1.1f, GridColKind.Pnl), new("信号", 0, .8f, GridColKind.Badge));
+        _eventGrid.SelectionChanged += item => { if (item is PredictionEvent ev) SelectEvent(ev); };
+        var left = Observation(Row(_best, scan, review), _filters, _txtSearch, _eventGrid, _scanTime, _iv);
+        Control ProbabilityRow(string title, TextBlock value, ProgressBar bar)
+        {
+            var caption = Note(title);
+            caption.TextWrapping = TextWrapping.Wrap;
+            caption.TextTrimming = TextTrimming.None;
+            var label = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = UiScale.Unit,
+                Children = { caption, value } };
+            Grid.SetColumn(value, 1);
+            bar.MinWidth = 0;
+            return Vertical(label, bar, "Auto,Auto", UiScale.Unit);
         }
-        _txtRouteStatus.Text = LocaleService.T(
-            $"Route A 多支柱模式 · 活跃持仓 {openCnt} 笔 · 累计巡航 {cycles} 轮 · CLOB L2 匹配 {clobCnt} 场",
-            $"Route A Multi-Pillar · Open {openCnt} pos · {cycles} cycles · CLOB L2 {clobCnt} mkts");
+        var probabilities = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = UiScale.Section };
+        var market = ProbabilityRow("市场 · 是", _prob, _marketBar);
+        var model = ProbabilityRow("模型 · 是", _model, _modelBar);
+        Grid.SetColumn(model, 1);
+        probabilities.Children.Add(market);
+        probabilities.Children.Add(model);
+        var details = new StackPanel
+        {
+            Margin = UiScale.PanelPadding, Spacing = UiScale.Inset,
+            Children = { _context, _title, BookTable(_yesBook, _noBook) },
+        };
+        _refreshEntry.Click += async (_, _) => await RefreshBookAsync(false);
+        _stake.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { _contextVersion++; UpdateActions(); } };
+        _liveGate.Click += (_, _) => SwitchTab("gate");
+        ToolTip.SetTip(_liveGate, "查看预测实盘授权，手动订单仅限模拟");
+        _chooseYes.Classes.Add("buy-yes");
+        _chooseNo.Classes.Add("buy-no");
+        _chooseYes.Click += async (_, _) => await ChooseSideAsync("YES");
+        _chooseNo.Click += async (_, _) => await ChooseSideAsync("NO");
+        _quoteOrder.Click += async (_, _) => await RefreshBookAsync(false);
+        _yes.Click += async (_, _) => await PaperAsync("YES");
+        _no.Click += async (_, _) => await PaperAsync("NO");
+        _preview.Click += async (_, _) => await PreviewAsync();
+        var sides = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = UiScale.Gap,
+            Children = { _chooseYes, _chooseNo } };
+        Grid.SetColumn(_chooseNo, 1);
+        foreach (var button in new[] { _chooseYes, _chooseNo, _yes, _no, _quoteOrder })
+        {
+            button.HorizontalAlignment = HorizontalAlignment.Stretch;
+            button.MinHeight = UiScale.Field;
+            button.FontSize = UiScale.Label;
+        }
+        var directions = new Border { CornerRadius = UiScale.Medium, Padding = UiScale.CompactPadding, Child = sides };
+        directions[!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceFieldBrush");
+        _stake.MaxWidth = UiScale.BrandIcon + UiScale.Large;
+        var amounts = new Grid { HorizontalAlignment = HorizontalAlignment.Left,
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto,Auto"), ColumnSpacing = UiScale.Gap,
+            Children = { Note("金额 · 美元"), _stake } };
+        Grid.SetColumn(_stake, 1);
+        foreach (int value in new[] { 1, 5, 10 })
+        {
+            var preset = Action("$" + value, "seg");
+            preset.MinHeight = UiScale.Control;
+            preset.Click += (_, _) => _stake.Text = value.ToString("0.00", CultureInfo.InvariantCulture);
+            Grid.SetColumn(preset, amounts.Children.Count);
+            amounts.Children.Add(preset);
+        }
+        amounts.Bind(IsEnabledProperty, _stake.GetObservable(IsEnabledProperty));
+        var amountRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = UiScale.Gap,
+            Children = { amounts, _liveGate } };
+        Grid.SetColumn(_liveGate, 1);
+        amounts.MaxWidth = _stake.MaxWidth + UiScale.Navigation;
+        var submit = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            Children = { _yes, _no, _quoteOrder, _preview } };
+        Grid.SetColumn(_preview, 1);
+        _context.TextWrapping = _estimate.TextWrapping = _edge.TextWrapping = TextWrapping.Wrap;
+        _context.TextTrimming = _estimate.TextTrimming = _edge.TextTrimming = TextTrimming.None;
+        var order = new StackPanel { Spacing = UiScale.Gap, Margin = UiScale.PanelPadding,
+            Children = { directions, _switchPoly, amountRow, _estimate, _orderNote, submit } };
+        var source = new StackPanel { Spacing = UiScale.Inset, Margin = UiScale.PanelPadding,
+            Children = { probabilities, _edge, _advice, _gateHint } };
+        return PricingLayout(left, _detail, _refreshEntry, details, _budget, order, source);
+    }
 
-        RenderEventCards();
-        RenderLedger(led);
-        RenderPillars(d);
-        RenderGatesAndConfig(gate, cfg, d);
+    private static Control Observation(Control actions, WorkspaceTabs tabs, TextBox search, Control events, TextBlock stamp, TextBlock extra)
+    {
+        var filters = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = UiScale.Unit, Children = { tabs, search } };
+        search.Margin = new Thickness(0, UiScale.Unit, UiScale.Gap, UiScale.Unit);
+        Grid.SetColumn(search, 1);
+        var metadata = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = UiScale.Unit, Margin = UiScale.FieldPadding, Children = { stamp, extra } };
+        Grid.SetColumn(extra, 1);
+        return UiFactory.BentoPane("事件观察", actions, Vertical(filters, Vertical(events, metadata, "*,Auto", 0), gap: 0));
+    }
+
+    private static Control PricingLayout(Control left, ScrollViewer scroll, Control refresh, Control details, Control budget, Control order, Control source)
+    {
+        scroll.AllowAutoHide = false;
+        scroll.Margin = new Thickness(0, 0, -UiScale.Gap, 0);
+        scroll.Content = new StackPanel { Spacing = UiScale.Gap, Margin = new Thickness(0, 0, UiScale.Gap, 0), Children =
+        {
+            UiFactory.BentoPane("事件定价", refresh, details),
+            UiFactory.BentoPane("手动模拟", budget, order),
+            UiFactory.BentoPane("模型复核", source),
+        } };
+        return Columns(left, scroll, 1.65, 370);
+    }
+
+    private Control BuildLedger()
+    {
+        _gridOpen.SetColumns(new("持仓事件", 0, 3.2f), new("方向", 0, .8f), new("金额", 0, 1.1f, GridColKind.Numeric),
+            new("入场", 0, 1, GridColKind.Numeric), new("当前", 0, 1, GridColKind.Numeric), new("浮盈", 0, 1.1f, GridColKind.Pnl));
+        _gridOpen.SelectionChanged += item =>
+        {
+            _position = item is JsonElement row ? row : default;
+            _exitQuote = null;
+            _exitRequested = false;
+            _contextVersion++;
+            UpdateActions();
+        };
+        _refreshExit.Click += async (_, _) => await RefreshBookAsync(true);
+        _gridSettled.SetColumns(new("结算时间", 0, 1.6f), new("事件", 0, 3.5f), new("方向", 0, .75f), new("结果", 0, 1),
+            new("金额", 0, 1, GridColKind.Numeric), new("已实现", 0, 1, GridColKind.Pnl), new("模型评分", 0, 1, GridColKind.Numeric),
+            new("市场评分", 0, 1, GridColKind.Numeric));
+        _btnCloseEarly.Click += async (_, _) => await CloseEarlyAsync();
+        _archive.Click += async (_, _) => await ResetAsync(true);
+        _reset.Click += async (_, _) => await ResetAsync(false);
+        var holdings = UiFactory.BentoPane("模拟持仓", Row(_refreshExit, _btnCloseEarly), Vertical(_gridOpen, _exitNote, "*,Auto", 0));
+        var upper = Columns(holdings, UiFactory.BentoPane("累计已实现盈亏", _ledgerPnlChart), 1.64);
+        return Vertical(upper, UiFactory.BentoPane("已结算事件", Row(_ledgerStats, _archive, _reset), _gridSettled), "*,*");
+    }
+
+    private Control BuildPillars()
+    {
+        _gridArb.SetColumns(new("组合", 0, 3), new("腿数", 0, .83f, GridColKind.Numeric), new("单位成本", 0, 1.2f, GridColKind.Numeric),
+            new("测算收益率", 0, 1.25f, GridColKind.Pnl), new("组合状态", 0, 1.15f, GridColKind.Badge));
+        _gridArb.SelectionChanged += item => { _opportunity = (JsonElement)item!; _contextVersion++; UpdateActions(); };
+        _basketStake.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) { _contextVersion++; UpdateActions(); } };
+        _basket.Click += async (_, _) => await BasketAsync();
+        var scan = Run("扫描组合", () => RunActionAsync("/api/prediction/arb-scan", new { }, "组合扫描已完成"));
+        var note = new TextBlock { FontSize = UiScale.Caption, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(12), Classes = { "caption" },
+            Text = "按扫描时的全部合约价格估算。各腿成交时点不同，成本、深度与结算规则均可能变化。仅支持模拟账本。" };
+        var table = Vertical(Vertical(_gridArb, note, "*,Auto", 0), Row(Note("  模拟金额  ·  美元"), _basketStake, _basket, _arbNote), "*,Auto", 0);
+        table.Margin = new Thickness(0, 0, 0, 10);
+        return Columns(UiFactory.BentoPane("组合机会", scan, table), UiFactory.BentoPane("按策略统计", _pillarBars), 1.8);
+    }
+
+    private readonly TextBlock _gateHint = new() { FontSize = UiScale.Caption, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _accessNote = new() { FontSize = UiScale.Caption, TextWrapping = TextWrapping.Wrap };
+    private readonly Button _access = Action("开启预测实盘", "primary");
+    private readonly TextBox _confirmLive = new() { Watermark = "输入“确认实盘”" };
+    private readonly TextBox _otp = new() { Watermark = "动态口令", PasswordChar = '●', MaxLength = 6 };
+    private readonly CheckBox _acceptLive = new() { Content = "已阅读手册，理解真实交易可能损失资金", IsEnabled = false };
+
+    private static bool CompleteReport(JsonElement report, JsonElement config)
+    {
+        var checks = report.GetArr("checks");
+        int passed = checks.Count(row => Flag(row, "passed") == true);
+        return checks.Count > 0 && report.GetDouble("total_checks") == checks.Count
+            && report.GetDouble("passed_count") == passed && checks.All(c => Flag(c, "passed").HasValue)
+            && checks.All(c => c.GetStr("id").Length > 0) && checks.Select(c => c.GetStr("id")).Distinct().Count() == checks.Count &&
+            report.GetStr("provider") == config.GetStr("prediction_live_provider") && report.GetStr("provider").Length > 0;
+    }
+
+    private static bool CanArm(JsonElement data)
+    {
+        var config = data.GetObj("config");
+        var gate = data.GetObj("live_gate");
+        return Inactive(config) && config.GetStr("prediction_live_provider") is "polymarket" or "binance_prediction"
+            && Limit(config) is double cap and >= 1 && Math.Round(cap, 2) == cap && cap <= gate.GetDouble("single_order_cap_usd")
+            && Flag(gate, "vault_enrolled") == true && Flag(gate, "vault_unsealed") == true
+            && CompleteReport(gate, config) && Flag(gate, "live_unlocked") == true
+            && gate.GetArr("checks").All(c => Flag(c, "passed") == true);
+    }
+
+    private void ResetAccess()
+    {
+        _acceptLive.IsChecked = _acceptLive.IsEnabled = false;
+        _confirmLive.Text = _otp.Text = "";
+    }
+
+    private Control BuildAccess()
+    {
+        var manual = Run("阅读实盘手册", async () =>
+        {
+            ResetAccess();
+            int version = _contextVersion;
+            var docs = await _host.Api.GetAsync("/api/docs/manuals");
+            if (!Current || version != _contextVersion || _host.PrivacyMasked) return;
+            string text = docs.Data.GetStr("live_manual_md");
+            if (!docs.Ok || !MarketChannel.Confirmed(docs.Data, "ok") || string.IsNullOrWhiteSpace(text))
+            { _host.Toast("手册读取失败，请重试", "warn"); return; }
+            if (await PrismDialog.ShowConfirmAsync("实盘交易手册", text, PrismDialogTone.Warning, "已阅读") &&
+                Current && version == _contextVersion && !_host.PrivacyMasked) _acceptLive.IsEnabled = true;
+        });
+        _access.Click += async (_, _) =>
+        {
+            if (!Current || _busy || _host.PrivacyMasked) return;
+            const string path = "/api/prediction/live-mode";
+            if (Flag(Config, "prediction_live_enabled") == true)
+            {
+                await RunActionAsync(path, new { mode = "paper" }, "预测实盘已关闭", "关闭预测实盘授权？此操作不会平仓。",
+                    receipt: d => Flag(d, "prediction_live_enabled") == false);
+                return;
+            }
+            if (!CanArm(_data) || !_acceptLive.IsEnabled || _acceptLive.IsChecked != true || _confirmLive.Text != "确认实盘"
+                || _otp.Text is not { Length: 6 } code || !code.All(char.IsAsciiDigit))
+            { _host.Toast("请核对准入条件、手册、风险确认、确认短语和六位动态口令", "warn"); return; }
+            string provider = Config.GetStr("prediction_live_provider");
+            double? cap = Limit(Config);
+            ResetAccess();
+            await RunActionAsync(path, new { mode = "live", prediction_live_provider = provider, prediction_max_stake_usd = cap,
+                confirm_phrase = "确认实盘", live_manual_read = true, acknowledge_risk = true, totp_code = code },
+                "预测实盘已授权", $"允许 {provider} 使用真实资金交易？单笔上限 {Money(cap)}。", CanArm,
+                d => Flag(d, "prediction_live_enabled") == true && d.GetStr("prediction_live_provider") == provider && Limit(d) == cap);
+        };
+        var fields = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), ColumnSpacing = UiScale.Gap, Children = { _confirmLive, _otp } };
+        Grid.SetColumn(_otp, 1);
+        return UiFactory.BentoPane("预测实盘授权", manual, new StackPanel { Margin = new Thickness(UiScale.Gap),
+            Spacing = UiScale.Gap, Children = { _accessNote, fields, _acceptLive, _access } });
+    }
+
+    private Control BuildGate()
+    {
+        _gridGate.SetColumns(new("核验项目", 0, 2.25f), new("状态", 0, .85f, GridColKind.Badge), new("当前依据", 0, 2.5f));
+        _parameters.SetColumns(new("策略约束", 0, 1.4f), new("当前配置", 0, 1, GridColKind.Text, GridColAlign.Right));
+        var backtest = Run("比特币五分钟回测", RunBacktestAsync);
+        var left = Vertical(UiFactory.BentoPane("服务端准入核验", _gateSummary, _gridGate),
+            UiFactory.BentoPane("逐笔布赖尔评分  ·  已结算", backtest, _brierCurveChart), "*,*");
+        return Columns(left, Vertical(UiFactory.BentoPane("预测策略参数", _parameters), BuildAccess(), "*,Auto"), 1.76);
+    }
+
+    public void ApplyTheme(bool light, bool glass)
+    {
+        _pillarBars.IsLightTheme = _ledgerPnlChart.IsLightTheme = _brierCurveChart.IsLightTheme = light;
+        _ledgerPnlChart.IsGlassBackdrop = _brierCurveChart.IsGlassBackdrop = glass;
+    }
+
+    private void SwitchTab(string key)
+    {
+        if (SelectThird(key)) return;
+        if (!_panels.TryGetValue(key, out var page)) return;
+        if (_activeTab != key) { _contextVersion++; ResetAccess(); }
+        _tabs.Select(_activeTab = key);
+        _pane.Content = page;
+        if (_usingBinance) SelectVenue(false);
+        StartPair();
+        MotionEngine.PlayTabCrossFade(page);
+        UpdateActions();
+    }
+
+    private void SelectFilter(string filter)
+    {
+        _filters.Select(_filter = filter);
+        ApplyFilter();
     }
 
     public void OnLocaleChanged()
     {
-        UpdateFilterButtonsLocale();
-        RenderEventCards();
-    }
-
-    private void UpdateFilterButtonsLocale()
-    {
-        int edgeOnlyCnt = _allEvents.Count(e => e.Action is "BET_YES" or "BET_NO")
-            + _deribitEvents.Count(e => e.Action is "BET_YES" or "BET_NO" && _allEvents.All(x => x.MarketId != e.MarketId));
-        if (_filterBtns.TryGetValue("all", out var bAll)) bAll.Content = LocaleService.T($"全部匹配事件 ({_allEvents.Count})", $"All Events ({_allEvents.Count})");
-        if (_filterBtns.TryGetValue("edge", out var bEdge)) bEdge.Content = LocaleService.T($"仅看正 Edge ({edgeOnlyCnt})", $"Actionable Edge ({edgeOnlyCnt})");
-        if (_filterBtns.TryGetValue("options", out var bOpt)) bOpt.Content = LocaleService.T($"Deribit 期权曲面 ({_deribitEvents.Count})", $"Deribit IV Surface ({_deribitEvents.Count})");
-    }
-
-    private void RenderEventCards()
-    {
-        _cardsGrid.Children.Clear();
-        _cardsGrid.RowDefinitions.Clear();
-
-        string q = (_txtSearch.Text ?? "").Trim();
-        IEnumerable<PredEvent> pool;
-        if (_filterMode == "options")
+        Render();
+        if (_usingBinance && _openMarkets.Count > 0)
         {
-            pool = _deribitEvents.Count > 0
-                ? _deribitEvents
-                : _allEvents.Where(ev => ev.Source.Contains("DERIBIT", StringComparison.OrdinalIgnoreCase) || ev.IvPct > 0);
-        }
-        else if (_filterMode == "edge")
-        {
-            var merged = new List<PredEvent>(_allEvents.Where(ev => ev.Action is "BET_YES" or "BET_NO"));
-            foreach (var dEv in _deribitEvents)
-                if (dEv.Action is "BET_YES" or "BET_NO" && merged.All(x => x.MarketId != dEv.MarketId))
-                    merged.Add(dEv);
-            pool = merged;
-        }
-        else
-        {
-            pool = _allEvents;
-        }
-
-        var filtered = pool.Where(ev =>
-        {
-            if (!string.IsNullOrEmpty(q)
-                && !ev.TitleCn.Contains(q, StringComparison.OrdinalIgnoreCase)
-                && !ev.TitleEn.Contains(q, StringComparison.OrdinalIgnoreCase)
-                && !ev.UnderlyingCn.Contains(q, StringComparison.OrdinalIgnoreCase)
-                && !ev.UnderlyingEn.Contains(q, StringComparison.OrdinalIgnoreCase))
-                return false;
-            return true;
-        }).OrderByDescending(ev => Math.Abs(ev.EdgePct)).Take(36).ToList();
-
-        if (filtered.Count == 0)
-        {
-            _cardsGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-            var emp = new TextBlock { Text = LocaleService.T("当前筛选条件下暂无匹配事件，请点击「刷新盘口」或放宽筛选", "No matching events under current filter. Click Refresh or relax filters."), FontSize = 12, Classes = { "muted" }, Margin = new Thickness(8, 24), HorizontalAlignment = HorizontalAlignment.Center };
-            Grid.SetColumnSpan(emp, 2);
-            _cardsGrid.Children.Add(emp);
-            return;
-        }
-
-        int rows = (filtered.Count + 1) / 2;
-        for (int r = 0; r < rows; r++) _cardsGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-
-        for (int i = 0; i < filtered.Count; i++)
-        {
-            var card = BuildEventCard(filtered[i]);
-            Grid.SetRow(card, i / 2);
-            Grid.SetColumn(card, i % 2);
-            _cardsGrid.Children.Add(card);
+            FilterContracts();
+            _ = TranslateMarkets(_listVersion);
         }
     }
 
-    private Border BuildEventCard(PredEvent ev)
+    public async Task RefreshAsync(bool silent = false)
     {
-        bool en = LocaleService.IsEnglish;
-        bool strong = ev.Action is "BET_YES" or "BET_NO" || Math.Abs(ev.EdgePct) >= 4.0;
-        double yesCents = Math.Clamp(ev.YesProb * 100.0, 0.1, 99.9);
-        double noCents = Math.Clamp((1.0 - ev.YesProb) * 100.0, 0.1, 99.9);
-        double calPct = Math.Clamp(ev.CalProb * 100.0, 0.0, 100.0);
-        string dispUnd = en ? (string.IsNullOrEmpty(ev.UnderlyingEn) ? "EVENT" : ev.UnderlyingEn) : (string.IsNullOrEmpty(ev.UnderlyingCn) ? "预测事件" : ev.UnderlyingCn);
-        string dispTitle = en ? (string.IsNullOrEmpty(ev.TitleEn) ? ev.TitleCn : ev.TitleEn) : ev.TitleCn;
-
-        // 顶行：标的徽章 + 来源/到期 + Edge 状态
-        var topLeft = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        topLeft.Children.Add(UiFactory.Badge(dispUnd, out _, "#F59E0B", "#24F59E0B"));
-        string metaStr = (en ? $"Rem {ev.DaysLeft:0.#}d" : $"剩余 {ev.DaysLeft:0.#}天")
-            + (ev.HasClob ? " · CLOB L2" : "")
-            + (ev.IvPct > 0 ? $" · IV {ev.IvPct:F1}%" : "");
-        topLeft.Children.Add(new TextBlock { Text = metaStr, FontSize = 10.5, Classes = { "caption" }, VerticalAlignment = VerticalAlignment.Center });
-
-        string actionText = ev.Action switch
+        if (!Current || silent && _busy) return;
+        if (_third.IsVisible) { if (!silent) await _third.RefreshAsync(); return; }
+        var sources = PredictionSources.Read();
+        if (sources != _sources)
         {
-            "BET_YES" => en ? "Buy YES" : "建议买 YES",
-            "BET_NO" => en ? "Buy NO" : "建议买 NO",
-            _ => ev.EdgePct >= 0 ? (en ? "Buy YES" : "建议买 YES") : (en ? "Buy NO" : "建议买 NO"),
-        };
-        var statusBadge = strong
-            ? UiFactory.Badge(en ? $"Actionable · {actionText}" : $"可出手 · {actionText}", out _, "#22C55E", "#2422C55E")
-            : UiFactory.Badge(en ? "Hold · Low Edge" : "观望 · 优势不足", out _, "#94A3B8", "#1E94A3B8");
-        var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(topLeft, 0); Grid.SetColumn(statusBadge, 1);
-        topRow.Children.Add(topLeft); topRow.Children.Add(statusBadge);
-
-        // 标题
-        var titleTxt = new TextBlock
-        {
-            Text = dispTitle,
-            FontSize = 13, FontWeight = FontWeight.SemiBold,
-            TextWrapping = TextWrapping.Wrap, MaxLines = 2,
-            Margin = new Thickness(0, 7, 0, 8),
-            Tag = "keep_locale",
-        };
-
-        // 市场概率 vs 校准概率对比条
-        var probHdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 4) };
-        var tMkt = new TextBlock { Text = en ? $"Market YES {yesCents:F1}%" : $"市场概率 YES {yesCents:F1}%", FontSize = 11, Classes = { "muted", "mono" }, Tag = "keep_locale" };
-        var tCal = new TextBlock
-        {
-            Text = en ? $"Model Calib {calPct:F1}%" : $"模型校准 {calPct:F1}%",
-            FontSize = 11, FontWeight = FontWeight.SemiBold, Classes = { "mono" },
-            Foreground = new SolidColorBrush(Color.Parse(ev.CalProb >= ev.YesProb ? "#22C55E" : "#EF4444")),
-            Tag = "keep_locale",
-        };
-        Grid.SetColumn(tMkt, 0); Grid.SetColumn(tCal, 1);
-        probHdr.Children.Add(tMkt); probHdr.Children.Add(tCal);
-
-        var barGrid = new Grid { Height = 10, Margin = new Thickness(0, 0, 0, 6) };
-        var track = new Border { Height = 5, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(Color.Parse("#38EF4444")), VerticalAlignment = VerticalAlignment.Center };
-        var fillGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions($"{Math.Max(1, yesCents):0.##}*,{Math.Max(1, 100 - yesCents):0.##}*"),
-            Height = 5, VerticalAlignment = VerticalAlignment.Center,
-        };
-        var greenFill = new Border { CornerRadius = new CornerRadius(3, 0, 0, 3), Background = new SolidColorBrush(Color.Parse("#22C55E")) };
-        Grid.SetColumn(greenFill, 0);
-        fillGrid.Children.Add(greenFill);
-
-        // 校准概率蓝点指示器
-        var calDotGrid = new Grid
-        {
-            ColumnDefinitions = new ColumnDefinitions($"{Math.Max(0.5, calPct):0.##}*,Auto,{Math.Max(0.5, 100 - calPct):0.##}*"),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var calDot = new Avalonia.Controls.Shapes.Ellipse
-        {
-            Width = 9, Height = 9, Fill = new SolidColorBrush(Color.Parse("#38BDF8")),
-            Stroke = Brushes.White, StrokeThickness = 1.5,
-        };
-        Grid.SetColumn(calDot, 1);
-        calDotGrid.Children.Add(calDot);
-
-        barGrid.Children.Add(track);
-        barGrid.Children.Add(fillGrid);
-        barGrid.Children.Add(calDotGrid);
-
-        // 扣滑点净优势与隐波行
-        var edgeRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 0, 0, 10) };
-        var tEdge = new TextBlock
-        {
-            Text = en ? $"Net Edge {(ev.EdgePct >= 0 ? "+" : "")}{ev.EdgePct:F2}%" : $"扣滑点净优势 {(ev.EdgePct >= 0 ? "+" : "")}{ev.EdgePct:F2}%",
-            FontSize = 11.5, FontWeight = FontWeight.SemiBold, Classes = { "mono" },
-            Foreground = new SolidColorBrush(Color.Parse(Math.Abs(ev.EdgePct) >= 3.0 ? "#22C55E" : "#94A3B8")),
-            Tag = "keep_locale",
-        };
-        string srcLbl = en
-            ? (ev.Source.Contains("DERIBIT", StringComparison.OrdinalIgnoreCase) ? "Deribit Options IV" : "Bayes Quant Pricing")
-            : TranslateSourceCn(ev.Source);
-        string rightHint = ev.IvPct > 0
-            ? (en ? $"IV {ev.IvPct:F1}% · {srcLbl}" : $"隐波 {ev.IvPct:F1}% · {srcLbl}")
-            : srcLbl;
-        var tIv = new TextBlock { Text = rightHint, FontSize = 10.5, Classes = { "caption", "mono" }, Tag = "keep_locale" };
-        Grid.SetColumn(tEdge, 0); Grid.SetColumn(tIv, 1);
-        edgeRow.Children.Add(tEdge); edgeRow.Children.Add(tIv);
-
-        // 绿买 YES / 红买 NO 一键下注 + CLOB 真实深度预演
-        var btnRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,*,6,Auto") };
-        var btnYes = new Button
-        {
-            Content = en ? $"Buy YES  {yesCents:F1}¢" : $"买 YES  {yesCents:F1}¢",
-            Classes = { "success" },
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(8, 7),
-            FontWeight = FontWeight.SemiBold,
-            Tag = "keep_locale",
-        };
-        btnYes.Click += async (_, _) => await RunActionAsync("/api/prediction/paper-bet", new { market_id = ev.MarketId, side = "YES" }, LocaleService.T($"已模拟买入 YES · {dispUnd}", $"Paper BUY YES submitted · {dispUnd}"));
-
-        var btnNo = new Button
-        {
-            Content = en ? $"Buy NO  {noCents:F1}¢" : $"买 NO  {noCents:F1}¢",
-            Classes = { "danger" },
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(8, 7),
-            FontWeight = FontWeight.SemiBold,
-            Tag = "keep_locale",
-        };
-        btnNo.Click += async (_, _) => await RunActionAsync("/api/prediction/paper-bet", new { market_id = ev.MarketId, side = "NO" }, LocaleService.T($"已模拟买入 NO · {dispUnd}", $"Paper BUY NO submitted · {dispUnd}"));
-
-        var btnPreview = new Button
-        {
-            Content = en ? "CLOB Depth" : "CLOB 预演",
-            Classes = { "ghost" },
-            Padding = new Thickness(9, 7),
-            FontSize = 11,
-            Tag = "keep_locale",
-        };
-        btnPreview.Click += async (_, _) => await ShowClobDepthPreviewAsync(ev);
-
-        Grid.SetColumn(btnYes, 0); Grid.SetColumn(btnNo, 2); Grid.SetColumn(btnPreview, 4);
-        btnRow.Children.Add(btnYes); btnRow.Children.Add(btnNo); btnRow.Children.Add(btnPreview);
-
-        var sp = new StackPanel { Margin = new Thickness(14, 12) };
-        sp.Children.Add(topRow);
-        sp.Children.Add(titleTxt);
-        sp.Children.Add(probHdr);
-        sp.Children.Add(barGrid);
-        sp.Children.Add(edgeRow);
-        sp.Children.Add(btnRow);
-
-        var card = new Border { CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), Child = sp };
-        card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-        card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-        return card;
+            _sources = sources;
+            _binancePaper = sources.Paper;
+            _venueOverride = null;
+            SelectVenue(sources.Binance);
+        }
+        int revision = ++_revision;
+        var overview = _host.Api.GetSwrAsync("/api/prediction/overview", TimeSpan.FromSeconds(4), !silent, true, 12);
+        var detail = _host.Api.GetSwrAsync("/api/prediction/route-a/status", TimeSpan.FromSeconds(15), !silent, true, 12);
+        var result = await overview;
+        if (!Current || revision != _revision) return;
+        if (!result.Ok || !Same(Config, result.Data.GetObj("config"))) ResetAccess();
+        _data = result.Ok && MarketChannel.Confirmed(result.Data, "ok") ? result.Data : default;
+        _route = default;
+        if (!detail.IsCompleted && _data.ValueKind == JsonValueKind.Object) Render();
+        var route = await detail;
+        if (!Current || revision != _revision || _busy && silent) return;
+        _route = _data.ValueKind == JsonValueKind.Object && route.Ok && route.Data.GetBool("ok", true) ? route.Data : default;
+        Render();
     }
 
-    private async Task ShowClobDepthPreviewAsync(PredEvent ev)
+    private static bool? Flag(JsonElement row, string field) => row.TryProp(field, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : null;
+    private static string Number(double? value, string pattern = "0.00", string suffix = "") => value is double v ? v.ToString(pattern) + suffix : "—";
+    private static string Prob(double? value) => Number(PredictionEvent.Probability(value) * 100, "0.00", "%");
+    private static string Side(string code) => code switch { "BET_YES" or "YES" => "是", "BET_NO" or "NO" => "否", _ => "—" };
+    private static string Clock(string time) => DateTimeOffset.TryParse(time, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var d)
+        ? d.AtDisplayZone().ToString("MM-dd HH:mm") : "—";
+    private string Money(double? value) => value is double number ? _host.MaskAmount(JsonExt.FmtUsd(number)) : "—";
+
+    private static string Title(JsonElement row)
     {
-        string side = ev.EdgePct >= 0 ? "BUY" : "SELL";
-        var sb = new System.Text.StringBuilder();
-        sb.AppendLine($"事件：{ev.TitleCn}");
-        sb.AppendLine($"Market ID: {ev.MarketId} · 市场 YES {ev.YesProb * 100:F1}% · 模型校准 {ev.CalProb * 100:F1}% · 名义 Edge {ev.EdgePct:+0.00;-0.00;0.00}%");
-        sb.AppendLine();
-        foreach (double stake in new[] { 10.0, 25.0, 50.0 })
+        string raw = row.GetStr("question", "title", "question_zh");
+        if (LocaleService.IsEnglish && raw.Length > 0) return raw;
+        return TranslateEventTitleCn(row.GetStrOr("question_zh", raw));
+    }
+
+    private void Render()
+    {
+        var scan = _data.GetObj("scan");
+        var gate = _data.GetObj("live_gate");
+        var stats = gate.GetObj("significance");
+        _events = PredictionEvent.Read(_data, _route);
+        _topEvent = _events.Where(e => e.Edge > 0 && !e.Conflict).MaxBy(e => e.Edge);
+        _kEqVal.Text = Money(Ledger.GetDouble("equity_usd"));
+        _kEqSub.Text = $"可用 {Money(Ledger.GetDouble("cash_usd"))}   已实现 {Money(Ledger.GetDouble("realized_pnl_usd"))}";
+        double? score = stats.GetDouble("model_brier_mean") ?? Ledger.GetDouble("brier_score");
+        _kBrierVal.Text = Number(PredictionEvent.Probability(score), "0.0000");
+        _kBrierSub.Text = $"市场 {Number(stats.GetDouble("market_brier_mean"), "0.0000")}   配对样本 {stats.GetStrOr("n", "—")}";
+        _kSigVal.Text = scan.TryProp("rows", out _) || _events.Count > 0 ? _events.Count.ToString() : "—";
+        _kSigSub.Text = $"期权定价 {_events.Count(e => e.HasSurface)} 项   正净优势 {_events.Count(e => e.Edge > 0)} 项";
+        _badgeClob.Text = $"已核实快照  {_events.Count(e => e.Verified)} / {_events.Count}";
+        _scanTime.Text = $"上次扫描  {Clock(scan.GetStr("generated_utc", "updated_at", "scanned_at"))}";
+        var surface = _route.GetObj("deribit_surface").GetObj("surfaces");
+        string Iv(string key) => Number(surface.GetObj(key).GetDouble("atm_iv_pct"), "0.0", "%");
+        _iv.Text = $"平值隐波   BTC {Iv("BTC")}    ETH {Iv("ETH")}";
+        _opportunity = default;
+        RenderLedger();
+        RenderPillars();
+        RenderGate(gate);
+        ApplyFilter();
+    }
+
+    private PredictionEvent? _topEvent;
+
+    private void ApplyFilter()
+    {
+        string search = _txtSearch.Text?.Trim() ?? "";
+        var visible = _events.Where(e => (_filter == "all" || _filter == "options" && e.HasSurface || _filter == "edge" && e.Edge > 0) &&
+            (search.Length == 0 || Title(e.Row).Contains(search, StringComparison.OrdinalIgnoreCase) || e.Id.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || e.Row.GetStr("question").Contains(search, StringComparison.OrdinalIgnoreCase)
+                || e.Row.GetStr("underlying_symbol", "asset").Contains(search, StringComparison.OrdinalIgnoreCase))).ToList();
+        _eventGrid.SetRows(visible, e => [Title(e.Row), Prob(e.Market), Prob(e.Model), Number(e.Edge, "+0.00;-0.00;0.00", "%"),
+            e.Conflict ? "待核" : e.Side == "" ? "观察" : Side(e.Side)]);
+        SelectEvent(visible.FirstOrDefault(e => e.Key == _selected?.Key) ?? visible.FirstOrDefault());
+    }
+
+    private void SelectEvent(PredictionEvent? ev)
+    {
+        if (ev?.Key != _selected?.Key || ev != null && _selected != null && !Same(ev.Row, _selected.Row))
         {
-            var res = await _host.Api.PostAsync("/api/prediction/clob-preview", new { market_id = ev.MarketId, side, stake_usd = stake }, timeoutSec: 20);
-            if (res.Ok)
+            _contextVersion++;
+            _entryQuote = null;
+            _entryRequested = false;
+            _entryProblem = "";
+            if (ev?.Key != _selected?.Key || ev?.Side != _selected?.Side)
+                _entrySide = ev?.Side == "NO" ? "NO" : "YES";
+        }
+        if (ev?.Key != _selected?.Key)
+        {
+            _detail.Offset = default;
+            double suggested = ev?.Row.GetDouble("suggested_stake_usd") ?? 0;
+            double available = Math.Min(Limit(Config) ?? 0, Ledger.GetDouble("cash_usd") ?? 0);
+            double amount = Math.Min(suggested > .50 ? suggested : 5, Math.Floor(available * 100) / 100);
+            _stake.Text = !_host.PrivacyMasked && ev != null && amount > .50 ? amount.ToString("0.00", CultureInfo.InvariantCulture) : null;
+        }
+        bool changed = _selected?.Key != ev?.Key || _selected?.Condition != ev?.Condition ||
+            _selected?.CanQuote("YES") != ev?.CanQuote("YES") ||
+            _selected?.Row.GetStr("end_date") != ev?.Row.GetStr("end_date") ||
+            _selected?.Token("YES") != ev?.Token("YES") || _selected?.Token("NO") != ev?.Token("NO");
+        _selected = ev;
+        if (changed) StartPair();
+        _eventGrid.Highlight(ev);
+        _title.Text = ev != null ? Title(ev.Row) : "选择一个事件";
+        _marketBar.Value = ev?.Market ?? 0;
+        _modelBar.Value = ev?.Model ?? 0;
+        _marketBar.IsVisible = ev?.Market != null;
+        _modelBar.IsVisible = ev?.Model != null;
+        _prob.Text = Prob(ev?.Market);
+        _model.Text = Prob(ev?.Model);
+        var row = ev?.Row ?? default;
+        _context.Text = ev == null ? "暂无市场扫描结果" :
+            $"{TranslateCategoryCn(row.GetStr("category", "underlying_symbol", "asset"))}   ·   到期  {Clock(row.GetStr("end_date"))}";
+        ToolTip.SetTip(_context, ev?.Id);
+        _edge.Text = $"概率差  {Number((ev?.Model - ev?.Market) * 100, "+0.00;-0.00;0.00", " 个百分点")}     净优势  {Number(ev?.Edge, "+0.00;-0.00;0.00", "%")}";
+        string model = TranslateSourceCn(row.GetStr("model_source", "source", "strategy_pillar"));
+        string summary = row.GetStr("summary_zh", "summary");
+        _advice.Text = ev == null ? "" : $"{model}   ·   {row.GetStrOr("venue", "渠道未知")}\n{summary}".TrimEnd();
+        UpdateActions();
+    }
+
+    private void RenderLedger()
+    {
+        _gridSettled.Clear();
+        _ledgerPnlChart.SetData([]);
+        _brierCurveChart.SetData([]);
+        _ledgerStats.Text = "";
+        var open = _host.PrivacyMasked ? [] : Ledger.GetArr("positions", "open_positions");
+        var old = _position;
+        _position = open.FirstOrDefault(p => SameHolding(old, p));
+        if (_position.ValueKind != JsonValueKind.Object)
+        {
+            if (old.ValueKind == JsonValueKind.Object) _contextVersion++;
+            _exitRequested = false;
+            _exitQuote = null;
+        }
+        _gridOpen.SetRows(open, p =>
+        [
+            Title(p), Side(p.GetStr("side")), Money(p.GetDouble("stake_usd", "cost_usd")),
+            Prob(p.GetDouble("entry_prob")), Prob(p.GetDouble("current_prob")),
+            Number(p.GetDouble("unrealized_pnl_usd", "pnl_usd"), "+0.00;-0.00;0.00"),
+        ]);
+        _gridOpen.Highlight(_position.ValueKind == JsonValueKind.Object ? _position : null);
+        if (_host.PrivacyMasked) return;
+        var settlements = Ledger.GetArr("settled", "settled_trades");
+        string Date(JsonElement r) => r.GetStr("settled_utc", "settled_at", "closed_at");
+        double? Pnl(JsonElement r) => r.GetDouble("pnl_usd", "realized_pnl_usd");
+        var sorted = settlements.Select(row => (Row: row, Timestamp: DateTimeOffset.TryParse(Date(row), CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal, out var date) ? date : (DateTimeOffset?)null)).OrderBy(p => p.Timestamp).ToList();
+        _ledgerStats.Text = $"结算 {sorted.Count} 笔";
+        _gridSettled.SetRows(sorted.AsEnumerable().Reverse().Select(x => x.Row), r =>
+        [
+            Clock(Date(r)), Title(r), Side(r.GetStr("side")),
+            r.GetBool("resolution_void") ? "作废" : r.GetStr("close_reason").Length > 0 ? "提前平仓" :
+                Flag(r, "outcome_won") switch { true => "命中", false => "未中", _ => "—" },
+            Money(r.GetDouble("stake_usd")), Number(Pnl(r), "+0.00;-0.00;0.00"),
+            Number(r.GetDouble("model_brier"), "0.0000"), Number(r.GetDouble("market_brier"), "0.0000"),
+        ]);
+        if (sorted.Count >= 2 && sorted.All(p => p.Timestamp.HasValue && Pnl(p.Row).HasValue))
+        {
+            double total = 0;
+            var curve = sorted.Select(x => total += Pnl(x.Row)!.Value).ToArray();
+            _ledgerPnlChart.SetData([new ChartSeries("结算", Color.Parse("#3989FA"), curve, true)],
+                sorted.Select(x => Clock(Date(x.Row))).ToList(), prefix: "$");
+        }
+        var pairs = sorted.Where(x => x.Timestamp.HasValue && !x.Row.GetBool("resolution_void"))
+            .Select(x => (Label: Clock(Date(x.Row)), Model: PredictionEvent.Probability(x.Row.GetDouble("model_brier")),
+                Market: PredictionEvent.Probability(x.Row.GetDouble("market_brier"))))
+            .Where(x => x.Model.HasValue && x.Market.HasValue).ToList();
+        if (pairs.Count >= 2)
+            _brierCurveChart.SetData([new ChartSeries("模型", Color.Parse("#438CFF"), pairs.Select(x => x.Model!.Value).ToArray()),
+                new ChartSeries("市场", Color.Parse("#E29B30"), pairs.Select(x => x.Market!.Value).ToArray())], pairs.Select(x => x.Label).ToList());
+    }
+
+    private static bool CanSimulateBasket(JsonElement entry) => entry.GetStr("arb_id").Length > 0 &&
+        Flag(entry, "executable") == true && !entry.GetBool("observe_only") && Flag(entry, "all_legs_clob_verified") == true &&
+        Flag(entry, "complete_event_verified") != false && entry.GetArr("legs").Count >= 2 && entry.GetDouble("cost_per_unit") > 0;
+
+    private void RenderPillars()
+    {
+        var scan = _data.GetObj("arb_scan");
+        var list = scan.GetArr("opportunities");
+        _gridArb.SetRows(list, entry => [Title(entry), entry.GetStrOr("leg_count", "—"), Number(entry.GetDouble("cost_per_unit"), "0.0000"),
+            Number(entry.GetDouble("guaranteed_roi_pct"), "+0.00;-0.00;0.00", "%"), CanSimulateBasket(entry) ? "可模拟" : "观察"]);
+        _arbNote.Text = $"{list.Count} 项   ·   选择组合后输入金额";
+        var pillars = _route.GetObj("pillar_positions");
+        if (_host.PrivacyMasked || pillars.ValueKind != JsonValueKind.Object) { _pillarBars.SetItems([]); return; }
+        _pillarBars.SetItems(pillars.EnumerateObject().Where(p => p.Value.GetDouble("open") >= 0).Select(p =>
+        {
+            string label = p.Name switch
             {
-                var d = res.Data;
-                var ord = d.GetObj("order");
-                double px = ord.GetNum("price", d.GetNum("limit_price", ev.YesProb));
-                double feeBps = ord.GetNum("fee_rate_bps", d.GetNum("fee_rate_bps", 0));
-                bool gateOk = d.GetBool(true, "ok");
-                double slipPct = Math.Abs(px - ev.YesProb) * 100.0;
-                double effEdge = ev.EdgePct - slipPct - feeBps / 100.0;
-                sb.AppendLine($"• 下注 ${stake:N0} ({side}): 挂单价 {px * 100:F2}¢ · 费率 {feeBps:0} bps · 预估扣深净 Edge {effEdge:+0.00;-0.00;0.00}% · EIP-712 门禁 {(gateOk ? "PASS" : "BLOCKED")}");
-            }
-            else
-            {
-                sb.AppendLine($"• 下注 ${stake:N0}: 预检受限 ({res.Error})");
-            }
-        }
-        await PrismDialog.ShowInfoAsync("Polymarket CLOB 真实深度与 EIP-712 预演", sb.ToString());
+                "DERIBIT_SURFACE" => "期权定价", "TAIL_CARRY" => "尾部策略", "MANUAL" => "手动模拟",
+                "COMBINATORIAL_ARB" => "组合策略", "PRISM_MIND_AUTO" => "自动策略", "LEGACY_5M" => "历史五分钟", _ => p.Name,
+            };
+            return new MetricBarItem(label, p.Value.GetNum("open"), p.Value.GetStr("open"));
+        }));
     }
 
-    private async Task RunPredictionBacktestAsync()
+    private void RenderGate(JsonElement report)
     {
-        await _host.RunBusyAsync("运行预测市场历史校准回测…", async () =>
+        var checks = report.GetArr("checks");
+        int passed = checks.Count(row => Flag(row, "passed") == true);
+        bool complete = CompleteReport(report, Config);
+        var pending = checks.Where(c => Flag(c, "passed") != true).Select(c => c.GetStrOr("title", c.GetStr("id")));
+        _gateHint.Text = _host.PrivacyMasked ? "已隐匿" : !complete ? "预测实盘 · 等待服务端核验" :
+            $"预测实盘 · {SwitchValue("prediction_live_enabled")}    准入 {passed}/{checks.Count}\n" +
+            (passed < checks.Count ? "待通过    " + string.Join("、", pending) : "在「预测实盘」核对授权，事件订单仅模拟。");
+        _access.Content = Flag(Config, "prediction_live_enabled") == true ? "关闭预测实盘" : "开启预测实盘";
+        _accessNote.Text = Flag(Config, "prediction_live_enabled") == true ? "已授权，事件页仍仅模拟" :
+            Flag(Config, "prediction_auto_enabled") == true ? "请先暂停自动模式" :
+            Flag(report, "vault_unsealed") == false ? "请先在设置中解锁金库" :
+            !CanArm(_data) ? "请核对单笔上限并完成左侧准入核验" : "请阅读手册，核对单笔上限后确认风险";
+        _kGateVal.Text = complete ? $"{passed} / {checks.Count}" : "待核实";
+        _kGateSub.Text = complete && passed == checks.Count && Flag(report, "live_unlocked") == true ? "准入检查通过" : "未确认全部通过";
+        _gateSummary.Text = $"预测实盘  ·  {SwitchValue("prediction_live_enabled")}";
+        _gridGate.SetRows(checks, row =>
+        [
+            row.GetStrOr("title", row.GetStr("id")), Flag(row, "passed") switch { true => "通过", false => "未通过", _ => "待核实" },
+            _host.PrivacyMasked ? "已隐匿" : row.GetStrOr("current", "—"),
+        ]);
+        string SwitchValue(string key) => Flag(Config, key) switch { true => "已开启", false => "已关闭", _ => "待核实" };
+        _parameters.SetRows(new string[][]
         {
-            var res = await _host.Api.PostAsync("/api/prediction/backtest", new { }, timeoutSec: 45);
-            if (!res.Ok)
-            {
-                _host.Notify($"校准回测失败：{res.Error}", true);
-                return;
-            }
-            var d = res.Data;
-            double brier = d.GetNum("brier_score", d.GetObj("summary").GetNum("brier_score", 0));
-            double roi = d.GetNum("roi_pct", d.GetObj("summary").GetNum("roi_pct", 0));
-            double win = d.GetNum("win_rate_pct", d.GetObj("summary").GetNum("win_rate_pct", 0));
-            int n = (int)d.GetNum("total_trades", d.GetObj("summary").GetNum("total_trades", 0));
-            await PrismDialog.ShowInfoAsync("预测市场历史校准回测报告",
-                $"样本总笔数：{n} 笔\nBrier 精准度：{brier:F4}\n历史胜率：{win:F1}%\n累计模拟 ROI：{roi:+0.00;-0.00;0.00}%\n\n注：完整校准轨迹已同步至「账本与活跃持仓」与「实盘门禁与风控」。");
-            await RefreshAsync(true);
-        });
+            ["预测渠道", Config.GetStr("prediction_live_provider") switch { "binance_prediction" => "币安", "polymarket" => "Polymarket", _ => "—" }],
+            ["自动模式", SwitchValue("prediction_auto_enabled")],
+            ["扫描间隔", Number(Config.GetDouble("prediction_auto_interval_sec"), "0.##", " 秒")],
+            ["起始模拟本金", Money(Config.GetDouble("prediction_paper_capital_usd"))],
+            ["单笔金额上限", Money(Config.GetDouble("prediction_max_stake_usd"))],
+            ["单日亏损限制", Number(Config.GetDouble("prediction_daily_loss_cap_pct"), "0.##", "%")],
+            ["最小净优势", Number(Config.GetDouble("prediction_min_edge_pct"), "0.##", "%")],
+            ["自动执行净优势", Number(Config.GetDouble("prediction_auto_min_edge_pct"), "0.##", "%")],
+            ["凯利仓位系数", Number(Config.GetDouble("prediction_kelly_fraction"), "0.###")],
+            ["最大持仓数", Config.GetStrOr("prediction_auto_max_open", "—")],
+            ["要求二级盘口", SwitchValue("prediction_require_clob_l2")],
+            ["短周期仅观察", SwitchValue("prediction_short_shadow_only")],
+        }, row => row);
     }
 
     private static string TranslateSourceCn(string raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return "Route A 多支柱";
+        if (string.IsNullOrWhiteSpace(raw)) return "模型来源待核";
         string u = raw.Trim().ToUpperInvariant();
         if (u.Contains("BAYES_QUANT")) return "贝叶斯量化定价";
         if (u.Contains("DERIBIT")) return "Deribit 期权隐波";
         if (u.Contains("LLM") || u.Contains("SUPERFORECAST")) return "AI 预测模型";
-        if (u.Contains("TAIL_CARRY")) return "尾部 Carry 定价";
+        if (u.Contains("TAIL_CARRY")) return "尾部定价";
         if (u.Contains("ARB")) return "组合套利雷达";
-        if (u.Contains("ROUTE_A")) return "Route A 多支柱";
+        if (u.Contains("ROUTE_A")) return "多策略定价";
         return raw;
     }
 
@@ -890,10 +699,18 @@ public sealed class PredictionView : UserControl, IWorkstationView
         foreach (var p in parts)
         {
             string lo = p.ToLowerInvariant();
-            if (lo.StartsWith("reward") || double.TryParse(lo, out _)) continue;
+            if (lo.StartsWith("reward") || lo.StartsWith("ends ") || double.TryParse(lo, out _)) continue;
             string mapped = lo switch
             {
                 "iran" => "伊朗",
+                "cuba" => "古巴",
+                "venezuela" => "委内瑞拉",
+                "fomc" => "联邦公开市场委员会",
+                "tech" => "科技",
+                "games" => "比赛",
+                "bitcoin" => "比特币",
+                "crypto prices" => "加密货币价格",
+                "trump" => "特朗普",
                 "israel" => "以色列",
                 "ukraine" => "乌克兰",
                 "russia" => "俄罗斯",
@@ -909,7 +726,7 @@ public sealed class PredictionView : UserControl, IWorkstationView
                 "crypto" => "加密市场",
                 "ai" => "AI 算力",
                 "h100" => "H100 GPU",
-                "trump" or "trump-machado" => "美洲政局",
+                "trump-machado" => "美洲政局",
                 "the odyssey" => "院线电影",
                 "event" => "综合事件",
                 _ => p,
@@ -1016,274 +833,95 @@ public sealed class PredictionView : UserControl, IWorkstationView
         return s;
     }
 
-    private void RenderLedger(JsonElement led)
+    private async Task PreviewAsync()
     {
-        var openList = new List<OpenPosRow>();
-        JsonElement oa = default;
-        if (led.ValueKind == JsonValueKind.Object)
+        if (!Current || _busy || !_preview.IsEnabled || _selected is not { } ev || !Amount(_stake, out var stake) ||
+            !Tradable(ev, "YES", stake) || EntryBook("YES") is not { } book) return;
+        int version = _contextVersion;
+        _busy = true;
+        UpdateActions();
+        try
         {
-            if (led.TryGetProperty("positions", out var oa1) && oa1.ValueKind == JsonValueKind.Array) oa = oa1;
-            else if (led.TryGetProperty("open_positions", out var oa2) && oa2.ValueKind == JsonValueKind.Array) oa = oa2;
-        }
-        if (oa.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var p in oa.EnumerateArray())
+            var result = await _host.Api.PostAsync("/api/prediction/clob-preview",
+                new { market_id = ev.Id, side = "BUY", token_id = book.Token, stake_usd = stake, best_bid = book.Bid, best_ask = book.Ask }, timeoutSec: 30);
+            if (!Current || version != _contextVersion || _host.PrivacyMasked) return;
+            var quote = result.Data.GetObj("maker_quote");
+            var spec = result.Data.GetObj("eip712");
+            double? price = quote.GetDouble("maker_limit_price");
+            if (!book.Fresh || !result.Ok || !MarketChannel.Confirmed(result.Data, "ok") || result.Data.GetStr("mode") != "DRY_RUN_PREVIEW" ||
+                quote.GetStr("side") != "BUY" || !MarketChannel.Confirmed(quote, "post_only") ||
+                spec.GetObj("typed_data").GetObj("message").GetStr("tokenId") != book.Token ||
+                price is not (> 0 and < 1) || price >= book.Ask || spec.GetObj("summary").GetDouble("stake_usd") is not > 0)
             {
-                double stake = p.GetDbl("stake_usd", p.GetDbl("cost_usd"));
-                double ep = p.GetDbl("entry_prob", p.GetDbl("entry_price", 0.5));
-                double cp = p.GetDbl("current_prob", p.GetDbl("mark_price", ep));
-                double shares = p.GetDbl("shares");
-                double pnl = p.TryGetProperty("unrealized_pnl_usd", out _)
-                    ? p.GetDbl("unrealized_pnl_usd")
-                    : (p.TryGetProperty("pnl_usd", out _) ? p.GetDbl("pnl_usd") : (shares > 0 ? shares * cp - stake : 0));
-                string title = TranslateEventTitleCn(p.GetStr("question_zh", "question", "title"));
-                if (string.IsNullOrWhiteSpace(title)) title = p.GetStr("market_id");
-                openList.Add(new OpenPosRow(
-                    p.GetStr("position_id", "id"),
-                    p.GetStr("market_id"),
-                    title,
-                    p.GetStrOr("side", "YES").ToUpperInvariant(),
-                    stake, ep, cp, pnl));
+                _host.Toast("盘口未通过预演校验，请重新扫描", "warn");
+                return;
             }
+            await PrismDialog.ShowInfoAsync("肯定方向挂单预演",
+                $"{Title(ev.Row)}\n限价概率  {Prob(price)}\n预演金额  {Money(spec.GetObj("summary").GetDouble("stake_usd"))}\n\n未发送委托，费用以渠道核定为准。");
         }
-        _gridOpen.SetRows(openList.Select(p => (
-            (object)p,
-            new[]
-            {
-                p.Title, p.Side, $"${p.Stake:N2}",
-                $"{p.EntryProb * 100:0.0}¢→{p.CurProb * 100:0.0}¢",
-                $"{(p.Pnl >= 0 ? "+" : "-")}${Math.Abs(p.Pnl):N2}",
-            },
-            0.0, p.Pnl >= 0 ? 1 : -1)));
-
-        var setList = new List<SettledRow>();
-        JsonElement sa = default;
-        if (led.ValueKind == JsonValueKind.Object)
-        {
-            if (led.TryGetProperty("settled", out var sa1) && sa1.ValueKind == JsonValueKind.Array) sa = sa1;
-            else if (led.TryGetProperty("settled_trades", out var sa2) && sa2.ValueKind == JsonValueKind.Array) sa = sa2;
-        }
-        if (sa.ValueKind == JsonValueKind.Array)
-        {
-            var chrono = sa.EnumerateArray().ToList();
-            var cumPnlVals = new List<double>();
-            var cumPnlLbls = new List<string>();
-            var brierVals = new List<double>();
-            var brierLbls = new List<string>();
-            double runPnl = 0;
-            int wins = 0;
-            int idxC = 0;
-            foreach (var s in chrono)
-            {
-                idxC++;
-                double pnl = s.GetDbl("pnl_usd", s.GetDbl("realized_pnl_usd"));
-                runPnl += pnl;
-                if (pnl > 0) wins++;
-                string tsRaw = s.GetStr("settled_at", "closed_at", "updated_at", "opened_at");
-                string tsShort = tsRaw.Length >= 16 ? tsRaw[5..16].Replace('T', ' ') : $"#{idxC}";
-                cumPnlVals.Add(runPnl);
-                cumPnlLbls.Add(tsShort);
-                double br = s.GetDbl("model_brier", s.GetDbl("brier_score"));
-                if (br > 0) { brierVals.Add(br); brierLbls.Add(tsShort); }
-            }
-            if (cumPnlVals.Count >= 2)
-                _ledgerPnlChart.SetData([new ChartSeries("累计已实现盈亏", Color.Parse(runPnl >= 0 ? "#22C55E" : "#EF4444"), cumPnlVals, true)], cumPnlLbls, prefix: "$");
-            else if (cumPnlVals.Count == 1)
-                _ledgerPnlChart.SetData([new ChartSeries("累计已实现盈亏", Color.Parse(runPnl >= 0 ? "#22C55E" : "#EF4444"), [0, runPnl], true)], ["初始", cumPnlLbls[0]], prefix: "$");
-
-            double winRate = chrono.Count > 0 ? wins * 100.0 / chrono.Count : 0;
-            _txtLedgerStats.Text = $"胜率 {winRate:F1}% ({wins}/{chrono.Count}) · 累计 {(runPnl >= 0 ? "+" : "-")}${Math.Abs(runPnl):N2}";
-
-            if (brierVals.Count >= 2)
-                _brierCurveChart.SetData([
-                    new ChartSeries("模型 Brier", Color.Parse("#38BDF8"), brierVals, true),
-                    new ChartSeries("随机基准 0.25", Color.Parse("#64748B"), Enumerable.Repeat(0.25, brierVals.Count).ToList()),
-                ], brierLbls);
-
-            foreach (var s in chrono.AsEnumerable().Reverse().Take(40))
-            {
-                string ts = s.GetStr("settled_at", "closed_at", "updated_at", "opened_at");
-                if (ts.Length >= 16) ts = ts[5..16].Replace('T', ' ');
-                if (string.IsNullOrWhiteSpace(ts)) ts = "已结算";
-                double pnlV = s.GetDbl("pnl_usd", s.GetDbl("realized_pnl_usd"));
-                string rawOut = s.GetStr("outcome", "result", "close_reason").ToUpperInvariant();
-                string dispOut = rawOut switch
-                {
-                    "WIN" or "YES" when pnlV >= 0 => "盈利结算",
-                    "LOSS" or "NO" when pnlV < 0 => "亏损结算",
-                    "EARLY_CLOSE" or "EARLY_TP" => "提前止盈",
-                    "EARLY_SL" or "STOP_LOSS" => "提前止损",
-                    _ => pnlV > 0 ? "盈利" : (pnlV < 0 ? "亏损" : "平盘"),
-                };
-                setList.Add(new SettledRow(
-                    ts,
-                    TranslateEventTitleCn(s.GetStr("question_zh", "question")),
-                    s.GetStr("side").ToUpperInvariant(),
-                    dispOut,
-                    s.GetDbl("stake_usd"),
-                    pnlV,
-                    s.GetDbl("model_brier", s.GetDbl("brier_score"))));
-            }
-        }
-        _gridSettled.SetRows(setList.Select(s => (
-            (object)s,
-            new[]
-            {
-                s.Time, s.Title, s.Side, s.Outcome,
-                $"${s.Stake:N2}", $"{(s.Pnl >= 0 ? "+" : "-")}${Math.Abs(s.Pnl):N2}",
-                s.Brier > 0 ? s.Brier.ToString("0.000") : "--",
-            },
-            0.0, s.Pnl >= 0 ? 1 : -1)));
+        finally { _busy = false; UpdateActions(); }
     }
 
-    private void RenderPillars(JsonElement d)
+    private async Task RunBacktestAsync()
     {
-        var arbList = new List<ArbRow>();
-        int actionableArb = 0;
-        if (d.TryGetProperty("arb_scan", out var arb) && arb.ValueKind == JsonValueKind.Object && arb.TryGetProperty("opportunities", out var ops) && ops.ValueKind == JsonValueKind.Array)
+        if (_busy) return;
+        _busy = true;
+        UpdateActions();
+        try
         {
-            foreach (var o in ops.EnumerateArray())
+            var response = await _host.Api.PostAsync("/api/prediction/backtest", new { symbol = "BTCUSDT", windows = 240 }, timeoutSec: 50);
+            if (!IsEffectivelyVisible) return;
+            var report = response.Data;
+            if (!response.Ok || !report.GetBool("ok") || report.GetStr("symbol") != "BTCUSDT")
             {
-                string pair = o.GetStr("pair", "strategy");
-                if (string.IsNullOrEmpty(pair)) pair = "CLOB 跨盘";
-                double spPct = o.GetDbl("spread_pct", o.GetDbl("edge_pct"));
-                if (spPct >= 0.5) actionableArb++;
-                string stRaw = o.GetStrOr("status", "READY").ToUpperInvariant();
-                string stCn = spPct >= 0.5 ? "可套利" : (stRaw == "READY" ? "监测中" : stRaw);
-                arbList.Add(new ArbRow(
-                    TranslateEventTitleCn(o.GetStr("title", "question")),
-                    pair,
-                    spPct,
-                    o.GetDbl("est_profit_usd"),
-                    stCn));
+                _host.Toast("未获得比特币五分钟的有效回测结果", "warn");
+                return;
             }
+            var metrics = report.GetObj("metrics");
+            await PrismDialog.ShowInfoAsync("比特币五分钟  ·  滚动回测",
+                $"样本窗口  {report.GetStrOr("windows_evaluated", "—")}\n模型评分  {Number(metrics.GetDouble("student_t_brier"), "0.0000")}" +
+                $"\n基准评分  {Number(metrics.GetDouble("market_baseline_brier"), "0.0000")}\n模拟收益  {Number(report.GetObj("simulation").GetDouble("total_return_pct"), "0.00", "%")}\n\n" +
+                "基准由分钟线构造，价差和成交均为模拟。结果只用于研究。");
         }
-        _txtArbMeta.Text = $"扫描 {arbList.Count} 组 · 可套利 {actionableArb} 组";
-        _gridArb.SetRows(arbList.Select(a => (
-            (object)a,
-            new[] { a.Title, a.Pair, $"{a.SpreadPct:+0.00;-0.00}%", $"${a.EstProfit:N2}", a.Status },
-            0.0, a.SpreadPct >= 0.5 ? 1 : 0)));
-
-        _pillarDetailSp.Children.Clear();
-        void AddPillarBlock(string title, string badgeTxt, string badgeHex, string detail)
-        {
-            var hdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            var tt = new TextBlock { Text = title, FontSize = 12.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-            var bg = UiFactory.Badge(badgeTxt, out _, badgeHex, $"#22{badgeHex.TrimStart('#')}");
-            Grid.SetColumn(tt, 0); Grid.SetColumn(bg, 1);
-            hdr.Children.Add(tt); hdr.Children.Add(bg);
-
-            var sp = new StackPanel { Spacing = 5, Margin = new Thickness(12, 10) };
-            sp.Children.Add(hdr);
-            sp.Children.Add(new TextBlock { Text = detail, FontSize = 11.5, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap });
-            var b = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Child = sp };
-            b.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-            b.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-            _pillarDetailSp.Children.Add(b);
-        }
-
-        var tc = d.TryGetProperty("tail_carry_scan", out var tcEl) && tcEl.ValueKind == JsonValueKind.Object ? tcEl : default;
-        var lp = d.TryGetProperty("slow_lp_state", out var lpEl) && lpEl.ValueKind == JsonValueKind.Object ? lpEl : default;
-        int tcCnt = tc.ValueKind == JsonValueKind.Object && tc.TryGetProperty("opportunities", out var tco) && tco.ValueKind == JsonValueKind.Array ? tco.GetArrayLength() : 0;
-        int lpActive = (int)lp.GetDbl("active_markets_count");
-        int lpTwoSided = (int)lp.GetDbl("two_sided_count");
-
-        AddPillarBlock("支柱 1 · Route A 定向事件套利", $"{_allEvents.Count} 场扫描", "#38BDF8",
-            $"Deribit 期权隐波曲面 + 贝叶斯校准，自动屏蔽 5m/15m 短线噪音，严守 [12¢, 72¢] 赔率走廊。");
-        AddPillarBlock("支柱 2 · 尾盘高确定性 Carry 雷达", $"{tcCnt} 个机会", tcCnt > 0 ? "#22C55E" : "#94A3B8",
-            $"监控临近结算高胜率折价盘口，自动按无风险年化利率折现排序并过滤流动性缺口。");
-        AddPillarBlock("支柱 3 · 慢盘 Logit LP 双边做市", $"{lpActive} 场做市", lpActive > 0 ? "#A855F7" : "#94A3B8",
-            $"当前活跃做市 {lpActive} 场（双边挂单 {lpTwoSided} 场），实时风控监控库存偏移与单边敞口。");
-
-        _pillarBars.SetItems([
-            new MetricBarItem("Route A 盘口", _allEvents.Count, $"{_allEvents.Count} 场"),
-            new MetricBarItem("跨盘套利监测", arbList.Count, $"{arbList.Count} 组"),
-            new MetricBarItem("慢盘 LP 做市", lpActive, $"{lpActive} 场"),
-            new MetricBarItem("LP 双边挂单", lpTwoSided, $"{lpTwoSided} 场"),
-            new MetricBarItem("Tail Carry 机会", tcCnt, $"{tcCnt} 笔"),
-        ]);
+        finally { _busy = false; UpdateActions(); }
     }
 
-    private void RenderGatesAndConfig(JsonElement gate, JsonElement cfg, JsonElement root)
+    private Task ResetAsync(bool archive)
     {
-        _gateListSp.Children.Clear();
-        _cfgMetricGrid.Children.Clear();
-        _cfgMetricGrid.RowDefinitions.Clear();
+        if (_busy || !(archive ? _archive : _reset).IsEnabled) return Task.CompletedTask;
+        string path = archive ? "/api/prediction/ledger/archive-v2" : "/api/prediction/reset";
+        string message = archive ? "归档当前模拟账本并新建空账本" : "重置当前模拟账本，清空持仓和结算历史";
+        var ledger = Ledger;
+        return RunActionAsync(path, new { }, "已更新预测模拟账本",
+            $"{message}。同时会重置模拟做市状态。\n\n起始资金  {Money(Config.GetDouble("prediction_paper_capital_usd"))}\n请确认已保留所需记录。",
+            fresh => Same(fresh.GetObj("ledger"), ledger) && Inactive(fresh.GetObj("config")),
+            data => data.GetObj("ledger").ValueKind == JsonValueKind.Object);
+    }
 
-        int passCount = 0;
-        void AddCheck(string label, bool passed, string note, double progressRatio = -1, string? actionLabel = null, Action? onAction = null)
+    private void OnPrivacyChanged(bool masked)
+    {
+        if (_third.IsVisible) _ = _third.RefreshAsync();
+        if (_usingBinance) SelectVenue(true);
+        _contextVersion++;
+        if (masked)
         {
-            if (passed) passCount++;
-            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 8 };
-            var l = new StackPanel { Spacing = 3 };
-            l.Children.Add(new TextBlock { Text = label, FontSize = 12, FontWeight = FontWeight.SemiBold });
-            l.Children.Add(new TextBlock { Text = note, FontSize = 11, Classes = { "muted" }, TextWrapping = TextWrapping.Wrap });
-            if (progressRatio >= 0)
-                l.Children.Add(new ProgressBar { Minimum = 0, Maximum = 100, Value = Math.Clamp(progressRatio * 100.0, 0, 100), Height = 4, Margin = new Thickness(0, 3, 0, 0) });
-
-            var rightSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-            if (!string.IsNullOrEmpty(actionLabel) && onAction != null)
-            {
-                var ab = new Button { Content = actionLabel, Classes = { "ghost" }, Padding = new Thickness(8, 2), FontSize = 10.5, Height = 24 };
-                ab.Click += (_, _) => onAction();
-                rightSp.Children.Add(ab);
-            }
-            rightSp.Children.Add(UiFactory.Badge(passed ? "已通过" : "未达标", out _, passed ? "#22C55E" : "#F59E0B", passed ? "#2222C55E" : "#22F59E0B"));
-            Grid.SetColumn(l, 0); Grid.SetColumn(rightSp, 1);
-            g.Children.Add(l); g.Children.Add(rightSp);
-            var card = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(12, 9), Child = g };
-            card.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-            card.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-            _gateListSp.Children.Add(card);
+            ResetAccess();
+            _stake.Text = _basketStake.Text = "";
+            _entryQuote = null;
+            _entryRequested = false;
         }
+        Render();
+    }
 
-        int settled = (int)gate.GetPathDbl(0, "significance", "n");
-        if (settled <= 0 && root.TryGetProperty("ledger", out var lg0) && lg0.TryGetProperty("settled", out var sa0) && sa0.ValueKind == JsonValueKind.Array)
-            settled = sa0.GetArrayLength();
-        int minReq = (int)gate.GetDbl("min_settled_required", 100);
-        if (minReq <= 0) minReq = 100;
-        bool liveReady = gate.GetBool(false, "live_unlocked", "ready");
-        bool manualAck = !string.IsNullOrEmpty(cfg.GetStr("live_manual_acknowledged_at"));
-        bool hasKey = root.TryGetProperty("prediction_credentials", out var pc) && !string.IsNullOrEmpty(pc.GetStr("polymarket_private_key"));
-
-        AddCheck("1. 模拟盘结算样本门禁", settled >= minReq, $"当前已结算 {settled} / {minReq} 笔校准样本", (double)settled / minReq);
-        AddCheck("2. Brier 校准精度守护", gate.GetBool(false, "brier_ok"), "要求模型 Brier Score 稳定优于市场基准隐含概率");
-        AddCheck("3. EIP-712 金库私钥凭证", hasKey, hasKey ? "Polymarket 签名私钥已安全托管于 PrismVault" : "尚未在设置 → 预测市场平台配置签名私钥",
-            actionLabel: hasKey ? null : "去配置", onAction: () => _host.NavigateToSettingsSection("prediction"));
-        AddCheck("4. 实盘安全手册确认", manualAck, manualAck ? "已签署实盘风控确认" : "解锁实盘前须阅读并确认风险手册",
-            actionLabel: manualAck ? null : "去金库", onAction: () => _host.NavigateToSettingsSection("security-vault"));
-        AddCheck("5. 实盘总闸门状态", liveReady, liveReady ? "满足全部条件，可按需开启实盘" : "当前处于模拟盘保护模式，绝不发出真金实盘单");
-
-        _txtGateSummary.Text = $"实盘解锁门禁核查：{passCount} / 5 项已通过";
-        _gateTotalProg.Value = passCount;
-
-        var kvItems = new (string K, string V, string? Accent)[]
-        {
-            ("模拟初始资金", $"${cfg.GetDbl("prediction_paper_capital_usd", 1000):N0}", null),
-            ("最小净优势门槛", $"{cfg.GetDbl("prediction_min_edge_pct", 4.0):F1}%", "#38BDF8"),
-            ("凯利下注比例", $"{cfg.GetDbl("prediction_kelly_fraction", 0.25):0.##}x", "#A855F7"),
-            ("单笔下注上限", $"${cfg.GetDbl("prediction_max_stake_usd", 50):N0}", null),
-            ("日内最大亏损熔断", $"-{cfg.GetDbl("prediction_daily_loss_cap_pct", 15):0.#}%", "#EF4444"),
-            ("最大同时持仓数", $"{cfg.GetDbl("prediction_auto_max_open", 4):0} 笔", null),
-            ("强制 CLOB L2 校验", cfg.GetBool(true, "prediction_require_clob_l2") ? "已开启" : "未开启", "#22C55E"),
-            ("主实盘预测轨道", string.Equals(cfg.GetStr("prediction_live_provider"), "binance_prediction", StringComparison.OrdinalIgnoreCase) ? "Binance 预测" : "Polymarket CLOB", "#6366F1"),
-        };
-        int rows = (kvItems.Length + 1) / 2;
-        for (int r = 0; r < rows; r++) _cfgMetricGrid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-        for (int i = 0; i < kvItems.Length; i++)
-        {
-            var (k, v, hex) = kvItems[i];
-            var cellSp = new StackPanel { Spacing = 3 };
-            cellSp.Children.Add(new TextBlock { Text = k, FontSize = 11, Classes = { "muted" } });
-            var valTb = new TextBlock { Text = v, FontSize = 14, FontWeight = FontWeight.Bold, Classes = { "mono" } };
-            if (!string.IsNullOrEmpty(hex)) valTb.Foreground = new SolidColorBrush(Color.Parse(hex));
-            cellSp.Children.Add(valTb);
-            var cell = new Border { CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1), Padding = new Thickness(11, 8), Child = cellSp };
-            cell.Bind(Border.BackgroundProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("SurfaceSubtleBrush"));
-            cell.Bind(Border.BorderBrushProperty, new Avalonia.Markup.Xaml.MarkupExtensions.DynamicResourceExtension("BorderSubtleBrush"));
-            Grid.SetRow(cell, i / 2);
-            Grid.SetColumn(cell, i % 2 == 0 ? 0 : 2);
-            _cfgMetricGrid.Children.Add(cell);
-        }
+    public void Dispose()
+    {
+        ResetAccess();
+        _closed = true;
+        _third.Stop();
+        _contextVersion++;
+        _revision++;
+        _freshness.Stop();
+        _host.PrivacyMaskChanged -= OnPrivacyChanged;
+        _venueVersion++;
     }
 }

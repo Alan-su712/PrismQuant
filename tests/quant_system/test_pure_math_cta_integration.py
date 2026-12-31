@@ -20,7 +20,7 @@ def _synth_bars(sym: str, n: int, drift: float, base_px: float = 100.0) -> list[
     out: list[Bar] = []
     px = base_px
     for i in range(n):
-        step = drift + 0.004 * math.sin(i * 0.35 + (hash(sym) % 7))
+        step = drift + 0.004 * math.sin(i * 0.35 + (sum(map(ord, sym)) % 7))
         o = px
         c = max(1.0, px * (1.0 + step))
         h = max(o, c) * 1.005
@@ -63,15 +63,17 @@ def test_tradfi_pure_math_cta_registered_and_produces_bounded_weights() -> None:
     assert spec.max_position_pct <= 0.35
 
     bars = {
-        "NVDA": _synth_bars("NVDA", 120, 0.0045, 130.0),
-        "MSFT": _synth_bars("MSFT", 120, 0.0028, 420.0),
-        "AAPL": _synth_bars("AAPL", 120, 0.0019, 225.0),
-        "TSLA": _synth_bars("TSLA", 120, -0.0025, 250.0),
-        "AMD": _synth_bars("AMD", 120, -0.0018, 150.0),
-        "SPY": _synth_bars("SPY", 120, 0.0012, 580.0),
+        "NVDA": _synth_bars("NVDA", 180, 0.0045, 130.0),
+        "MSFT": _synth_bars("MSFT", 180, 0.0028, 420.0),
+        "AAPL": _synth_bars("AAPL", 180, 0.0019, 225.0),
+        "TSLA": _synth_bars("TSLA", 180, -0.0025, 250.0),
+        "AMD": _synth_bars("AMD", 180, -0.0018, 150.0),
+        "SPY": _synth_bars("SPY", 180, 0.0012, 580.0),
     }
+    assert spec.target_fn({s: seq[:120] for s, seq in bars.items()}, []) == {}
     weights = spec.target_fn(bars, [])
     assert isinstance(weights, dict) and len(weights) >= 1
+    assert weights.keys() & bars.keys()
     assert sum(weights.values()) <= 1.0001
     for sym, w in weights.items():
         assert w > 0
@@ -282,6 +284,7 @@ def test_multi_horizon_trend_causal_and_derivatives_cta_pipeline() -> None:
     )
     assert res["ok"] is True
     assert res["multi_horizon_enabled"] is True
+    assert res["paper_kernels"]["rebalance_bars"] == 4
     assert res["derivatives_active"] is True
     assert res["derivatives_coverage_pct"] >= 80.0
     assert res["pyramiding_enabled"] is True

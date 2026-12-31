@@ -878,7 +878,7 @@
     "vault_badge_unset": "Chiff. Standard",
     "vault_badge_locked": "Coffre · Verrouillé",
     "vault_badge_sealed": "Coffre · Scellé",
-    "vault_badge_unsealed": "Réel · Prêt",
+    "vault_badge_unsealed": "Coffre ouvert",
     "nav_security_vault": "Coffre de sécurité & MFA",
     "sv_title": "Coffre de sécurité & MFA",
     "sv_sub": "Coffre cryptographique zéro confiance à 4 facteurs : MFA QR hors ligne + enveloppement 3 emplacements (Mot de passe maître / Q&R sécurité / clé locale .pqkey), effacement mémoire au scellement, récupération MFA d'urgence et chaîne d'audit inviolable.",

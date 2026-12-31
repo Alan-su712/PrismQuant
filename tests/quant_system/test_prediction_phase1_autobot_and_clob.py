@@ -77,18 +77,22 @@ def test_prediction_ledger_mtm_and_early_close_preserves_brier(tmp_path: Path) -
         entry_prob=0.50,
         calibrated_prob_side=0.72,
         stake_usd=40.0,
-        extra_meta={"book_source": "CLOB_L2", "entry_mode": "AUTO_PILOT"},
+        extra_meta={"book_source": "CLOB_L2", "entry_mode": "MANUAL_EVENT_CARD"},
     )
     assert b2["ok"] is True
     lg.mark_positions_to_market({"mk-early-2": {"exit_prob_yes": 0.88, "book_source": "CLOB_L2"}})
     pos2 = lg.state["positions"][0]
     assert pos2["current_prob"] == 0.88
-    assert pos2["unrealized_pnl_usd"] > 29.0  # 80 shares * 0.88 - 40 = +30.40
+    # 固定压力系数每份入场费 0.015625 美元，40 美元总预算另含 0.02 固定成本。
+    assert pos2["shares"] == 77.5369
+    assert pos2["fee_usd"] == round(77.5369 * .0625 * .50 * .50, 5)
+    assert pos2["unrealized_pnl_usd"] == round(77.5369 * .88 - 40, 2) == 28.23
 
     ex = lg.close_position_early(market_id="mk-early-2", exit_prob=0.88, reason="AUTO_EARLY_TP")
     assert ex["ok"] is True
-    # V2 真实会计：入场与提前平仓均扣减 Taker 费率 (0.0625*p*(1-p)) + Polygon Gas ($0.02)，净利严格低于毛利 30.40
-    assert 28.0 < ex["pnl_usd"] < 30.40
+    exit_fee = round(77.5369 * .0625 * .88 * .12, 5)
+    assert ex["exit_fee_usd"] == exit_fee
+    assert ex["pnl_usd"] == round(77.5369 * .88 - exit_fee - .02 - 40, 2) == 27.70
     assert len(lg.state["positions"]) == 0
     # 关键不变量：提前平仓不污染到期 Brier 分！
     assert lg.state["brier_score"] == 0.04
@@ -96,7 +100,7 @@ def test_prediction_ledger_mtm_and_early_close_preserves_brier(tmp_path: Path) -
     assert lg.state["early_exit_count"] == 1
 
 
-def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Path) -> None:
+def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Path, monkeypatch) -> None:
     """7×24 自治引擎闭环测试：CLOB 扣滑点建仓 -> 盘中涨至 90c 自动止盈 -> 单日亏损超熔断线禁止新开仓。"""
     cfg_p = tmp_path / "user_config.json"
     ledger_p = tmp_path / "pred_ledger.json"
@@ -114,6 +118,8 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
         prediction_alpha_mode="legacy_5m_twap",
     )
     save_runtime_config(cfg, cfg_p)
+    from quant_system.prediction import auto_runner, prediction_ledger
+    from tests.quant_system.prediction_evidence import short_proof
 
     win_ts = 1_796_058_300
     now1 = datetime.fromtimestamp(win_ts + 120, tz=timezone.utc)  # 剩 180s
@@ -122,6 +128,15 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
     slug = f"btc-updown-5m-{win_ts}"
 
     phase_state = {"ask_yes": "0.51", "bid_yes": "0.49"}
+    # 盘口接收时钟和模拟决策同步，避免把测试当天的报价借给历史时点。
+    receipt_time = now1.timestamp()
+    monkeypatch.setattr("quant_system.prediction.polymarket_client.time.time", lambda: receipt_time)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(receipt_time, tz)
+
+    monkeypatch.setattr(prediction_ledger, "datetime", Clock)
 
     def _poly_tx(method: str, url: str, headers: dict, body: bytes | None, timeout: float) -> bytes:
         parsed = urllib.parse.urlparse(url)
@@ -187,7 +202,23 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
         kline_transport=_bn_kline_tx,
     )
 
-    # Round 1: 自动扫描并按 CLOB L2 卖一价建仓
+    # 自定义传输没有正式来源证明，必须先拒绝，再用独立的合成收包证据测试完整流程。
+    scan = auto_runner.scan_prediction_opportunities
+    assert not runner.run_once(now=now1)["entries"]
+
+    def with_receipts(**kwargs):
+        result = scan(**kwargs)
+        for row in result["rows"]:
+            book = row.get("clob_book_yes")
+            if not book:
+                continue
+            assert book["token_id"] == row["clob_token_yes"] and row["condition_id"] == "cond-auto-1"
+            proof = dict(book_verified=True, book_ts=receipt_time - 1, book_received_ts=receipt_time)
+            book.update(market=row["condition_id"], **proof)
+            row.update(**short_proof(kwargs["now"]), **proof)
+        return result
+
+    monkeypatch.setattr(auto_runner, "scan_prediction_opportunities", with_receipts)
     r1 = runner.run_once(now=now1)
     assert r1["ok"] is True
     assert r1["clob_l2_count"] >= 1
@@ -199,6 +230,15 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
     phase_state["ask_yes"] = "0.97"
     phase_state["bid_yes"] = "0.96"
     now2 = datetime.fromtimestamp(win_ts + 180, tz=timezone.utc)
+    receipt_time = now2.timestamp()
+    # 模拟已核实的补拉回执，仅给本次退出使用，保留扫描传输层的原有检查。
+    fetch_book = pclient.fetch_clob_book
+
+    def _exit_book(token_id, **kwargs):
+        return {**fetch_book(token_id, **kwargs), "market": "cond-auto-1", "book_verified": True,
+                "book_ts": receipt_time - 1, "book_received_ts": receipt_time}
+
+    monkeypatch.setattr(pclient, "fetch_clob_book", _exit_book)
     r2 = runner.run_once(now=now2)
     assert len(r2["early_exits"]) == 1
     assert r2["early_exits"][0]["pnl_usd"] > 0.0
@@ -206,7 +246,8 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
     # Round 2b: 同一个 market_id 平仓后，哪怕盘口再次出现高 Edge，也绝不允许二次重入刷单！
     phase_state["ask_yes"] = "0.51"
     phase_state["bid_yes"] = "0.49"
-    r2b = runner.run_once(now=datetime.fromtimestamp(win_ts + 190, tz=timezone.utc))
+    receipt_time = win_ts + 190
+    r2b = runner.run_once(now=datetime.fromtimestamp(receipt_time, tz=timezone.utc))
     assert len(r2b["entries"]) == 0
 
     # Round 3: 构造当日大额已实现亏损超过 -15% (-$150)，校验单日熔断拦截新开仓
@@ -221,7 +262,8 @@ def test_prediction_auto_runner_entry_early_tp_and_daily_loss_halt(tmp_path: Pat
         "settled_utc": now2.isoformat(timespec="seconds"),
     })
     lg.save()
-    r3 = runner.run_once(now=datetime.fromtimestamp(win_ts + 200, tz=timezone.utc))
+    receipt_time = win_ts + 200
+    r3 = runner.run_once(now=datetime.fromtimestamp(receipt_time, tz=timezone.utc))
     assert r3["daily_loss_halted"] is True
     assert len(r3["entries"]) == 0
 
@@ -314,6 +356,10 @@ def test_dashboard_prediction_auto_toggle_and_close_early_endpoints(tmp_path: Pa
     monkeypatch.setattr(auto_mod, "PREDICTION_AUTO_STATUS_PATH", status_p)
 
     # 预置一笔活跃持仓供手动提前平仓接口测试
+    from tests.quant_system.prediction_evidence import paper_book
+
+    monkeypatch.setattr(PolymarketClient, "fetch_clob_book",
+                        lambda _, token, **kwargs: paper_book(token, "c-early", .75, .76))
     lg = PredictionPaperLedger(ledger_path=ledger_p, initial_capital=1000.0)
     lg.place_paper_bet(
         market_id="mk-http-early",
@@ -322,6 +368,8 @@ def test_dashboard_prediction_auto_toggle_and_close_early_endpoints(tmp_path: Pa
         entry_prob=0.50,
         calibrated_prob_side=0.70,
         stake_usd=30.0,
+        extra_meta={"venue": "polymarket", "end_date": "2099-01-01T00:00:00Z",
+                    "clob_token_id": "yes-early", "condition_id": "c-early"},
     )
 
     server = create_server(
@@ -379,15 +427,17 @@ def test_dashboard_prediction_auto_toggle_and_close_early_endpoints(tmp_path: Pa
         # 3) 调用盘中提前平仓接口
         req_close = urllib.request.Request(
             f"{base}/api/prediction/close-early",
-            data=json.dumps({"market_id": "mk-http-early", "exit_prob": 0.75, "reason": "TEST_CLOSE"}).encode("utf-8"),
+            data=json.dumps({"market_id": "mk-http-early", "reason": "TEST_CLOSE"}).encode("utf-8"),
             headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(req_close, timeout=5) as resp:
             d_cl = json.loads(resp.read().decode("utf-8"))
         assert d_cl["ok"] is True
-        # V2 真实会计扣减双边 Taker 费与 Polygon Gas，净利严格低于毛利 15.0
-        assert 13.0 < d_cl["pnl_usd"] < 15.0
+        # 同一压力假设下，30 美元预算最多购入 58.1430 份，按卖出价另计出场费。
+        exit_fee = round(58.143 * .0625 * .75 * .25, 5)
+        assert d_cl["exit_fee_usd"] == exit_fee
+        assert d_cl["pnl_usd"] == round(58.143 * .75 - exit_fee - .02 - 30, 2) == 12.91
     finally:
         runner = auto_mod.get_prediction_auto_runner(runtime_config_path=cfg_p, secrets_path=tmp_path / "secrets.json")
         runner.stop()

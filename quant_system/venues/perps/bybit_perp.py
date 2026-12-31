@@ -40,6 +40,8 @@ from quant_system.venues.perps.base import (
     is_order_not_found_error,
     normalize_open_order_record,
     normalize_perp_client_order_id,
+    observed_funding_pct,
+    observed_perp_prices,
     parse_bool_flag,
     unconfigured_account_summary,
 )
@@ -222,7 +224,8 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
         if symbol:
             params["symbol"] = _norm_bybit_symbol(symbol)
         res = self._public_get("/v5/market/tickers", params)
-        return [r for r in (res.get("list") or []) if isinstance(r, dict)]
+        return [dict(r, _linear_feed=res.get("category") == "linear")
+                for r in (res.get("list") or []) if isinstance(r, dict)]
 
     def premium_index(self, symbol: str | None = None) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
@@ -247,6 +250,11 @@ class BybitOmniAdapter(BaseOmniPerpAdapter):
                 "index_price": index,
                 "basis_bps": round(basis_bps, 2),
                 "last_funding_rate": fr,
+                "observed_funding_pct": observed_funding_pct(r.get("fundingRate")) if (
+                    sym not in out and r.get("_linear_feed") is True
+                    and r.get("contractType", "LinearPerpetual") == "LinearPerpetual"
+                ) else None,
+                **observed_perp_prices(r.get("markPrice"), r.get("indexPrice")),
                 "last_funding_pct": round(fr * 100.0, 4),
                 "annualized_funding_pct": round(fr * ann_mult, 2),
                 "next_funding_ms": int(to_float(r.get("nextFundingTime"), 0.0)),

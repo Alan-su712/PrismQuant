@@ -39,7 +39,17 @@ public static class LocaleService
         SupportedLanguages.Select(x => x.NativeLabel).Concat(SupportedLanguages.Select(x => x.Code)),
         StringComparer.OrdinalIgnoreCase);
 
-    public static string CurrentLanguage { get; private set; } = "zh-CN";
+    private static string _language = "zh-CN";
+    [ThreadStatic] private static string? _previewLanguage;
+    public static string CurrentLanguage { get => _previewLanguage ?? _language; private set => _language = value; }
+
+    // 只在同步生成引导页时覆盖本线程的翻译，不触发主窗口语言事件。
+    internal static void RenderPreview(string language, Action render)
+    {
+        var previous = _previewLanguage;
+        try { _previewLanguage = language; render(); }
+        finally { _previewLanguage = previous; }
+    }
     public static bool IsDefaultChinese => string.Equals(CurrentLanguage, "zh-CN", StringComparison.OrdinalIgnoreCase);
     public static bool IsTraditionalChinese => string.Equals(CurrentLanguage, "zh-TW", StringComparison.OrdinalIgnoreCase);
     public static bool IsEnglish => CurrentLanguage.StartsWith("en", StringComparison.OrdinalIgnoreCase);
@@ -409,6 +419,8 @@ public static class LocaleService
             source = _lastTrSrc;
             _lastTrSrc = null; _lastTrDst = null; _lastTrLang = null;
         }
+        else if (origTable.TryGetValue(control, out var previous) && TranslateString(previous) == current)
+            source = previous;
         else if (TryRecoverSource(current, out var knownSource))
         {
             source = knownSource;
@@ -464,11 +476,6 @@ public static class LocaleService
         {
             foreach (char ch in text)
                 if (ch >= 0xAC00 && ch <= 0xD7A3) return true;
-        }
-        if (lang == "zh-TW")
-        {
-            var pack = GetPack("zh-TW");
-            if (pack != null && pack.Exact.TryGetValue(text.Trim(), out _)) return true;
         }
         var idx = GetLocaleIndex(lang);
         return idx.Values.Contains(text.Trim());
@@ -593,17 +600,24 @@ public static class LocaleService
         return next;
     }
 
+    private static string EnglishLanguageName(LanguageOption language) => language.Code switch
+    {
+        "zh-CN" => "Simplified Chinese",
+        "zh-TW" => "Traditional Chinese",
+        _ => System.Globalization.CultureInfo.GetCultureInfo(language.Code).Parent.EnglishName
+    };
+
     private static void Visit(Visual node, HashSet<Visual> visited, int depth)
     {
         // 防循环引用与超深递归保护（杜绝 StackOverflowException）
         if (depth > 64 || !visited.Add(node)) return;
-        // 语言选择器本身免疫翻译，永远保持母语自名
+        // 语言菜单由设置页按界面语言重建，避免反向翻译。
         if (node is Control tagCtrl && string.Equals(tagCtrl.Tag?.ToString(), "keep_locale", StringComparison.Ordinal))
             return;
 
-        if (node is TextBlock tb)
+        // 富文本由行内元素承载。给空的 Text 赋值会清掉整段行内内容。
+        if (node is TextBlock { Text: { } cur } tb && (tb.Inlines is not { Count: > 0 } || OriginalText.TryGetValue(tb, out _)))
         {
-            string cur = tb.Text ?? "";
             if (!NativeLangLabels.Contains(cur.Trim()))
             {
                 string next = ResolveTargetText(tb, cur, OriginalText, LastAppliedText);
@@ -692,6 +706,9 @@ public static class LocaleService
             }
         }
 
+        // 折叠或尚未套用模板时，按钮中的标题还没有进入可视树。
+        if (node is Button { Content: Visual title }) Visit(title, visited, depth + 1);
+
         if (node is Expander exp)
         {
             if (exp.Header is Visual hv) Visit(hv, visited, depth + 1);
@@ -754,17 +771,30 @@ public static class LocaleService
         return false;
     }
 
+    private static readonly (string Template, Regex Pattern)[] CountLabels =
+        new[] { "本页 {0} 项未保存", "不含心跳  ·  共 {0} 条", "假设通过数 / 总数  ·  共 {0} 次试验", "样本外 {0} 期", "样本库  {0} 行", "样本库  {0} 组", "每 {0} 根", "{0} 倍", "{0} 期", "{0} 基点", "第 {0} 轮", "{0} 个标的", "有效试验 {0} 次", "还需 {0} 期达到最低样本要求。请在有新行情时推进一期。" }
+        .Select(label => (label, new Regex("^" + Regex.Escape(label).Replace(@"\{0}", @"([0-9,.-]+)") + "$"))).ToArray();
+
     public static string TranslateString(string zh)
     {
         if (string.IsNullOrEmpty(zh) || IsDefaultChinese) return zh;
         string trimmed = zh.Trim();
-        if (NativeLangLabels.Contains(trimmed)) return zh;
+        if (NativeLangLabels.Contains(trimmed))
+            return IsEnglish && SupportedLanguages.FirstOrDefault(l => l.NativeLabel == trimmed) is { } language
+                ? EnglishLanguageName(language) : zh;
 
         string lang = CurrentLanguage;
         var pack = GetPack(lang);
 
         // 精确词条命中优先（zh-TW 直接返回繁体原词条）
         if (pack != null && pack.Exact.TryGetValue(trimmed, out var exactTarget)) return exactTarget;
+
+        if (pack != null && trimmed.Any(char.IsDigit))
+        {
+            foreach (var (template, pattern) in CountLabels)
+                if (pattern.Match(trimmed) is { Success: true } found && pack.Exact.TryGetValue(template, out var localized))
+                    return localized.Replace("{0}", found.Groups[1].Value);
+        }
 
         var mergedEn = GetMergedExactDict();
         if (lang != "zh-TW" && mergedEn.TryGetValue(trimmed, out var exactEn))
@@ -823,6 +853,27 @@ public static class LocaleService
                 "ko-KR" => "상승 $1 / 하락 $2",
                 _ => "Up $1 / Dn $2",
             });
+            if (lang == "en-US")
+            {
+                s = Regex.Replace(s, @"^(\d+) / (\d+) 笔\s+·\s+盈 (\d+)\s+·\s+亏 (\d+)$", "$1 / $2 positions · $3 up · $4 down");
+                s = Regex.Replace(s, @"^日内往返 (\d+) 次\s+·\s+未受限$", "Day trades $1 · Unrestricted");
+                s = Regex.Replace(s, @"^日内往返 (\d+) 次\s+·\s+交易受限$", "Day trades $1 · Restricted");
+                s = Regex.Replace(s, @"^快照提醒 (\d+) 条$", "Snapshot alerts $1");
+                s = Regex.Replace(s, @"^已同步 (\d+) / (\d+) 个渠道\s+·\s+(\d+) 笔持仓$", "$1 / $2 venues synced · $3 positions");
+                s = Regex.Replace(s, @"^已同步 (\d+) / (\d+) 个渠道\s+·\s+未合计$", "$1 / $2 venues synced · No total");
+                s = Regex.Replace(s, @"^(\d+) 个账户$", "$1 accounts");
+                s = Regex.Replace(s, @"^市值 (.+?)\s+·\s+浮盈亏 (.+)$", "Value $1 · Open P&L $2");
+                s = Regex.Replace(s, @"^期权定价 (\d+) 项\s+正净优势 (\d+) 项$", "Options $1 · Positive edge $2");
+                s = Regex.Replace(s, @"^剩余 ([\d.]+) 天 ([\d.]+) 小时", "$1d $2h left").Replace(" · 到期 ", " · Expires ");
+                s = Regex.Replace(s, @"(\d+) 个标的", "$1 symbols");
+                s = Regex.Replace(s, @"(\d+) 分钟", "$1 min");
+                s = Regex.Replace(s, @"(\d+) 秒", "$1 s");
+                s = Regex.Replace(s, @"前瞻 (\d+) 期", "Fwd $1");
+                s = Regex.Replace(s, @"(\d+) 毫秒", "$1 ms");
+                s = Regex.Replace(s, @"(\d+) 期", "$1 periods");
+                s = Regex.Replace(s, @"(\d+) 只", "$1 symbols");
+                s = Regex.Replace(s, @"涨 (\d+)\s+平 (\d+)\s+跌 (\d+)", "Up $1 · Flat $2 · Down $3");
+            }
             s = RxNumGen.Replace(s, "Gen $1");
             s = RxWfFold.Replace(s, "WF Fold $1");
             s = RxFold.Replace(s, "Fold $1");
@@ -844,7 +895,11 @@ public static class LocaleService
         }
 
         if (ContainsCjk(s))
-            s = TranslateSegmentsCached(s, lang);
+        {
+            var translated = TranslateSegmentsCached(s, lang);
+            if (lang == "en-US" && ContainsCjk(translated) && (trimmed.Contains("。") || trimmed.Contains("，") || trimmed.Contains(" · "))) return zh;
+            s = translated;
+        }
 
         if (lang == "zh-TW" && pack != null)
         {
@@ -913,6 +968,8 @@ public static class LocaleService
             }
             if (bestLen > 0 && bestVal != null)
             {
+                if (lang == "en-US" && sb.Length > 0 && char.IsLetterOrDigit(sb[^1]) && !string.IsNullOrEmpty(bestVal) && char.IsLetterOrDigit(bestVal[0]))
+                    sb.Append(' ');
                 sb.Append(bestVal);
                 i += bestLen;
             }
@@ -976,6 +1033,15 @@ public static class LocaleService
 
     private static readonly Dictionary<string, string> ExactDict = new(StringComparer.Ordinal)
     {
+        ["向右滑到底确认急停，途中松开取消。键盘按右方向键四次，再按回车。"] = "Slide to the end to stop. Release early to cancel. Keyboard: Right four times, then Enter.",
+        ["向右滑动确认急停"] = "Slide to stop",
+        ["切换到币安模拟"] = "Use Binance paper trading",
+        ["切换到 Polymarket 模拟"] = "Use Polymarket paper trading",
+        ["自动切换"] = "Auto switch",
+        ["传统资产永续行情"] = "Traditional asset perpetuals",
+        ["币安现货下查看传统资产永续时，自动读取币安永续行情。仅看盘，不切换交易账户。"] = "Use Binance perpetual quotes for traditional assets on Binance Spot. Your trading account stays unchanged.",
+        ["仅限价单"] = "Limit only",
+        ["币安永续 · 自动"] = "Binance Perps · Auto",
         // 主导航 & 顶栏 & 底栏
         ["总览"] = "Overview",
         ["市场"] = "Markets",

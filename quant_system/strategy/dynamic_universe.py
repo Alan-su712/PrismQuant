@@ -183,15 +183,21 @@ def rank_causal_dynamic_universe(
         src_bars = bars_by_sym.get(sym)
         if not src_bars:
             continue
-        closed = [b for b in src_bars if b.timestamp.astimezone(ET).date() < as_of_date]
-        if len(closed) < max(22, int(min_history)):
+        # 同一交易日只能贡献一个样本。缺少修订可用时间时，不猜测冲突版本。
+        by_day: dict[date, Bar] = {}
+        for bar in src_bars:
+            if bar.timestamp.tzinfo is None or bar.symbol.strip().upper() != sym:
+                continue
+            day = bar.timestamp.astimezone(ET).date()
+            if day >= as_of_date:
+                continue
+            if day in by_day and by_day[day] != bar:
+                by_day.clear()
+                break
+            by_day[day] = bar
+        if len(by_day) < max(22, int(min_history)):
             continue
-        # 仅在乱序时重排
-        if any(
-            closed[i].timestamp > closed[i + 1].timestamp
-            for i in range(max(0, len(closed) - 5), len(closed) - 1)
-        ):
-            closed.sort(key=lambda b: b.timestamp)
+        closed = [by_day[day] for day in sorted(by_day)]
         last_close = float(closed[-1].close)
         if not math.isfinite(last_close) or last_close < 10.0:
             continue
@@ -514,6 +520,8 @@ def resolve_active_dynamic_universe(
     force_refresh: bool = False,
 ) -> dict[str, Any]:
     """解析模拟盘当前月无后视镜动态滚动 Top-20 标的池并按月原子缓存。"""
+    if as_of is not None and as_of.utcoffset() is None:
+        raise ValueError("动态选池的决策时点必须带时区")
     now_et = (as_of or datetime.now(timezone.utc)).astimezone(ET)
     as_of_d = now_et.date()
     month_key = as_of_d.strftime("%Y-%m")
@@ -523,7 +531,12 @@ def resolve_active_dynamic_universe(
     if not force_refresh and eff_cache.is_file():
         try:
             cached = json.loads(eff_cache.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and cached.get("month_key") == month_key:
+            if isinstance(cached, dict) and cached.get("month_key") == month_key and cached.get("top_k") == top_k:
+                selected_at = datetime.fromisoformat(str(cached.get("selected_at", "")))
+                if (selected_at.tzinfo is None or selected_at > now_et
+                        or selected_at.astimezone(ET).date().isoformat() != cached.get("as_of_date")
+                        or selected_at.astimezone(ET).strftime("%Y-%m") != month_key):
+                    raise ValueError("换池缓存时点不适用")
                 sel = tuple(str(s).strip().upper() for s in (cached.get("selected_symbols") or []) if str(s).strip())
                 if sel:
                     eff = tuple(dict.fromkeys([*sel, *clean_held]))
@@ -557,6 +570,12 @@ def resolve_active_dynamic_universe(
         if h19_p.is_file():
             try:
                 h19_data = json.loads(h19_p.read_text(encoding="utf-8"))
+                if not isinstance(h19_data, dict):
+                    raise ValueError("观察清单格式无效")
+                generated = datetime.fromisoformat(str(h19_data.get("generated_utc", "")))
+                if (generated.tzinfo is None or generated > now_et
+                        or date.fromisoformat(str(h19_data.get("as_of", ""))) >= as_of_d):
+                    raise ValueError("观察清单在决策时尚不可用")
                 for row in (h19_data.get("top20") or h19_data.get("holdings") or []):
                     sym = str(row.get("symbol") or "").strip().upper() if isinstance(row, dict) else str(row).strip().upper()
                     if sym and sym not in selected and sym not in _EXCLUDED_ETFS:
@@ -604,6 +623,8 @@ def resolve_active_dynamic_universe(
     payload = {
         "month_key": month_key,
         "as_of_date": as_of_d.isoformat(),
+        "selected_at": now_et.isoformat(),
+        "top_k": top_k,
         "selection_rule": "Zero-Hindsight Causal Rolling Top-20 (63D/126D Risk-Adj Mom + FIP - CrashGap)",
         "source": source_tag,
         "selected_symbols": selected,

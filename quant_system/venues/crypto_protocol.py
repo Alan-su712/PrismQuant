@@ -15,6 +15,8 @@ import base64
 import hashlib
 import hmac
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
@@ -144,10 +146,29 @@ def is_exchange_timestamp_drift(err: Exception) -> bool:
     return "timestamp for this request" in msg or ("recv_window" in msg and "10002" in msg)
 
 
+class _ClockRejected(BrokerError):
+    """仅交易所明确拒签的时间错误允许写请求重签。"""
+
+
+def _has_order_evidence(row: Any) -> bool:
+    """网关错误与受理或成交证据并存时，不得按明确拒绝处理。"""
+    return isinstance(row, dict) and (
+        any(row.get(k) for k in ("orderId", "ordId", "executedQty", "cumExecQty", "accFillSz", "fillSz"))
+        or str(row.get("sCode")) == "0"
+        or any(str(row.get(k) or "").strip() for k in ("status", "orderStatus", "state"))
+    )
+
+
 def unwrap_binance_payload(payload: Any, *, venue_label: str = "Binance") -> Any:
     """检查币安 REST 响应中的负值错误码并映射为分类 BrokerError。"""
-    if isinstance(payload, dict) and isinstance(payload.get("code"), int) and int(payload["code"]) < 0:
+    if isinstance(payload, dict) and str(payload.get("code", "")).strip().startswith("-"):
+        if not str(payload["code"]).strip()[1:].isdecimal():
+            raise BrokerError("unknown", "币安返回无法核实的错误码")
         code = int(payload["code"])
+        if code in {-1000, -1001, -1006, -1007} or _has_order_evidence(payload):
+            raise BrokerError("unknown", f"币安执行结果未知 ({code})，须查单确认")
+        if code == -1021:
+            raise _ClockRejected("rejected", "币安时间戳拒签 (-1021)")
         detail = payload.get("msg") if payload.get("msg") is not None else payload.get("message", "")
         cat = "auth" if code in _BINANCE_AUTH_CODES else "rejected"
         raise BrokerError(cat, f"{venue_label} 错误 ({code}): {detail}")
@@ -161,9 +182,14 @@ def unwrap_bybit_v5_payload(
     if not isinstance(payload, dict):
         raise BrokerError("other", f"{venue_label} 返回结构无效")
     try:
-        code_int = int(payload.get("retCode", 0) or 0)
-    except (TypeError, ValueError):
-        code_int = -1
+        code_int = int(str(payload["retCode"]))
+    except (KeyError, TypeError, ValueError):
+        raise BrokerError("unknown", "响应缺少有效的交易所状态码") from None
+    if (code_int in {10000, 10016}
+            or (code_int and (_has_order_evidence(payload) or _has_order_evidence(payload.get("result"))))):
+        raise BrokerError("unknown", f"执行结果未知 ({code_int})，须查单确认")
+    if code_int == 10002:
+        raise _ClockRejected("rejected", "时间戳拒签 (10002)")
     if code_int != 0:
         msg = str(payload.get("retMsg") or "未知错误")
         cat = "auth" if code_int in _BYBIT_AUTH_CODES else "rejected"
@@ -176,20 +202,31 @@ def unwrap_bybit_v5_payload(
 
 
 def unwrap_okx_v5_payload(
-    payload: Any, *, venue_label: str = "OKX V5", check_sub_order: bool = False, dict_only: bool = False
+    payload: Any, *, venue_label: str = "OKX V5", check_sub_order: bool = False, dict_only: bool = False,
+    strict_rows: bool = False,
 ) -> list[Any]:
     """解包 OKX V5 标准响应（校验 code == '0'，可选校验 data[0].sCode 子单状态）。"""
     if not isinstance(payload, dict):
         raise BrokerError("other", f"{venue_label} 返回结构无效")
     data = payload.get("data")
     rows: list[Any] = list(data) if isinstance(data, list) else []
-    code = str(payload.get("code", "0")).strip()
+    code = str(payload.get("code", "")).strip()
+    uncertain = {"50004", "50026"}
+    if (code in uncertain or any(isinstance(row, dict) and str(row.get("sCode")).strip() in uncertain for row in rows)
+            or (code != "0" and (_has_order_evidence(payload) or any(map(_has_order_evidence, rows))))):
+        raise BrokerError("unknown", "执行结果未知，须查单确认")
+    if code == "50102":
+        raise _ClockRejected("rejected", "时间戳拒签 (50102)")
+    if not code.isdecimal():
+        raise BrokerError("unknown", "响应缺少有效的交易所状态码")
     if code != "0":
         sub_msg = str(rows[0].get("sMsg") or "") if rows and isinstance(rows[0], dict) else ""
         base_msg = str(payload.get("msg") or "未知错误")
         detail = f"{base_msg} ({sub_msg})" if sub_msg else base_msg
         cat = "auth" if code in _OKX_AUTH_CODES else "rejected"
         raise BrokerError(cat, f"{venue_label} 错误 ({code}): {detail}")
+    if strict_rows and ("code" not in payload or not isinstance(data, list) or not all(isinstance(row, dict) for row in rows)):
+        raise BrokerError("blocked", f"{venue_label} 现货挂单列表无效")
     if check_sub_order and rows and isinstance(rows[0], dict):
         s_code = str(rows[0].get("sCode") or "0").strip()
         if s_code != "0":
@@ -244,6 +281,37 @@ def execute_public_request(
     raise last_err
 
 
+_spot_guard: ContextVar[Callable[[], bool] | None] = ContextVar("spot_submit_check", default=None)
+
+
+def _check_submission(check: Callable[[], bool] | None) -> None:
+    if check is not None:
+        try:
+            permitted = check() is True
+        except Exception:
+            permitted = False
+        if not permitted:
+            raise BrokerError("rejected", "复核实盘授权失败，禁止提交")
+
+
+def recheck_spot_submission() -> None:
+    check = _spot_guard.get()
+    if check is None:
+        raise BrokerError("rejected", "未绑定手工实盘复核")
+    _check_submission(check)
+
+
+@contextmanager
+def guarded_spot_submission(check: Callable[[], bool] | None):
+    """现货请求入口及每次签名后均复核，兼容原签名接口，禁止并发委托串用授权。"""
+    _check_submission(check)
+    token = _spot_guard.set(check)
+    try:
+        yield
+    finally:
+        _spot_guard.reset(token)
+
+
 def execute_signed_request(
     transport: TransportFn,
     method: str,
@@ -256,6 +324,7 @@ def execute_signed_request(
     fallback_bases: Sequence[str] = (),
     resync_fn: Callable[[], Any] | None = None,
     pre_sync_fn: Callable[[], Any] | None = None,
+    pre_submit_check: Callable[[], bool] | None = None,
     cache_key: str | None = None,
     clear_cache_on_drift: bool = True,
     on_base_switch: Callable[[str], None] | None = None,
@@ -276,6 +345,8 @@ def execute_signed_request(
         request_suffix, headers, body_bytes = build_signed_call()
         last_err: BrokerError | None = None
         for base in bases:
+            if not is_idempotent:
+                _check_submission(pre_submit_check if pre_submit_check is not None else _spot_guard.get())
             try:
                 raw = transport(verb, f"{base}{request_suffix}", headers, body_bytes, timeout)
                 payload = decode_transport_result(raw, venue_label)
@@ -283,10 +354,21 @@ def execute_signed_request(
                 if is_idempotent and base != clean_base and on_base_switch is not None:
                     on_base_switch(base)
                 return result
+            except TimeoutError:
+                raise BrokerError("network" if is_idempotent else "unknown", "请求超时，无法确认执行结果") from None
             except BrokerError as err:
                 last_err = err
                 if is_idempotent and err.category == "network":
                     continue
+                # 传输器可能把交易所返回的错误对象放进 HTTP 异常。只信完整结构，禁用消息关键字重放。
+                if not is_idempotent and getattr(err, "_http_status", None) == 400 and unwrap_fn is not None:
+                    msg = str(err)
+                    try:
+                        error_body = json.loads(msg[msg.index("{"):msg.rindex("}") + 1])
+                    except ValueError:
+                        raise BrokerError("unknown", "交易所错误回执不完整，须查单确认") from None
+                    unwrap_fn(error_body)
+                    raise BrokerError("unknown", "传输状态与交易所回执冲突，须查单确认") from None
                 raise
         assert last_err is not None
         raise last_err
@@ -294,7 +376,7 @@ def execute_signed_request(
     try:
         return _attempt_once()
     except BrokerError as err:
-        if resync_fn is not None and is_exchange_timestamp_drift(err):
+        if resync_fn is not None and (isinstance(err, _ClockRejected) or (is_idempotent and is_exchange_timestamp_drift(err))):
             if clear_cache_on_drift and cache_key:
                 clear_cached_time_offset_ms(cache_key)
             resync_fn()
@@ -318,6 +400,7 @@ def execute_binance_signed_request(
     fallback_bases: Sequence[str] = (),
     resync_fn: Callable[[], Any] | None = None,
     pre_sync_fn: Callable[[], Any] | None = None,
+    pre_submit_check: Callable[[], bool] | None = None,
     cache_key: str | None = None,
     clear_cache_on_drift: bool = True,
     on_base_switch: Callable[[str], None] | None = None,
@@ -339,6 +422,7 @@ def execute_binance_signed_request(
     return execute_signed_request(
         transport, verb, base_url, timeout=timeout, venue_label=venue_label, build_signed_call=_build_call,
         unwrap_fn=effective_unwrap, fallback_bases=fallback_bases, resync_fn=resync_fn, pre_sync_fn=pre_sync_fn,
+        pre_submit_check=pre_submit_check,
         cache_key=cache_key, clear_cache_on_drift=clear_cache_on_drift, on_base_switch=on_base_switch,
     )
 
@@ -417,6 +501,7 @@ def execute_okx_v5_signed_request(
     on_base_switch: Callable[[str], None] | None = None,
     check_sub_order: bool = False,
     dict_only: bool = False,
+    strict_rows: bool = False,
 ) -> list[Any]:
     """执行 OKX V5 Spot / SWAP 标准 Base64 HMAC-SHA256 签名请求。"""
     verb = method.upper()
@@ -441,7 +526,9 @@ def execute_okx_v5_signed_request(
 
     return execute_signed_request(
         transport, verb, base_url, timeout=timeout, venue_label=venue_label, build_signed_call=_build_call,
-        unwrap_fn=lambda p: unwrap_okx_v5_payload(p, venue_label=venue_label, check_sub_order=check_sub_order, dict_only=dict_only),
+        unwrap_fn=lambda p: unwrap_okx_v5_payload(
+            p, venue_label=venue_label, check_sub_order=check_sub_order, dict_only=dict_only, strict_rows=strict_rows,
+        ),
         fallback_bases=fallback_bases, resync_fn=resync_fn, pre_sync_fn=pre_sync_fn, cache_key=cache_key,
         clear_cache_on_drift=clear_cache_on_drift, on_base_switch=on_base_switch,
     )

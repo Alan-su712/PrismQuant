@@ -8,312 +8,257 @@ using PrismQuantDesktop.Services;
 
 namespace PrismQuantDesktop.Views;
 
-/// <summary>
-/// Lumen OS 专属旗舰页面：三市场共振作战墙（Mission Control · Lumen Pulse）：
-/// - 中央 120fps 纯 Skia GPU 三市场跨资产共振星图（美股 TradFi × 加密 Crypto × 预测 Prediction）
-/// - 顶部宏观共振评分、三市场总净值、组合 VaR 与 F11 副屏大屏墙模式一键切换
-/// - 底部 Lumen Live Tape 全市场实时异动流水带（双击任意一条直达对应标的/预测/合约）
-/// </summary>
-public sealed class LumenMissionControlView : UserControl, IWorkstationView
+/// <summary>跨市场对照只展示公共行情和事件快照。每条曲线都从同一个交易日开始计算。</summary>
+public sealed class LumenMissionControlView : UserControl, IWorkstationView, IDisposable
 {
+    private static readonly string[] Stocks = ["SPY", "QQQ", "NVDA", "GLD", "TLT", "IWM"];
+    private static readonly string[] Tokens = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "LINKUSDT"];
+    private static readonly string[] Series = ["SPY", "QQQ", "BTCUSDT", "ETHUSDT"];
+    private static readonly Color[] Colors = [Color.Parse("#438BF3"), Color.Parse("#A487EB"), Color.Parse("#E5A338"), Color.Parse("#13BF99")];
     private readonly WorkstationHost _host;
-    private readonly Action? _onToggleWallboard;
+    private readonly SkiaResonanceCanvas _resonanceCanvas = new();
+    private readonly LineChartControl _chart = new();
+    private readonly SkiaMarketGrid _gridTape = new() { FitRowHeight = 32, CellPadding = 7, EmptyText = "暂无同源成交报价" };
+    private readonly SkiaMarketGrid _events = new() { FitRowHeight = 29, CellPadding = 8, EmptyText = "本次未取得预测事件" };
+    private readonly TextBlock _spy = Number(), _btc = Number(), _breadth = Number(), _rates = Number();
+    private readonly TextBlock _spySub = Caption(), _btcSub = Caption(), _breadthSub = Caption(), _ratesSub = Caption();
+    private readonly TextBlock _curveMeta = Caption(), _eventMeta = Caption(), _quoteMeta = Caption();
+    private readonly Button _orbit = new() { Content = "三维视图", Classes = { "ghost" }, FontSize = UiScale.Caption };
+    private readonly MarketChannelPicker _picker;
+    private readonly Grid _analysis;
+    private readonly ContentControl _main = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly Border _sphere;
+    private readonly Dictionary<int, Button> _periods = [];
+    private readonly Dictionary<string, SortedDictionary<DateOnly, double>> _curves = [];
+    private int _days = 30, _version;
+    private bool _light, _loading, _historyCached;
 
-    private readonly SkiaResonanceCanvas _resonanceCanvas = new() { MinHeight = 295 };
-    private readonly TextBlock _kTotalNav = MakeKpi();
-    private readonly TextBlock _kResonance = MakeKpi();
-    private readonly TextBlock _kMacroRegime = MakeKpi();
-    private readonly TextBlock _kRiskGuard = MakeKpi();
-    private readonly TextBlock _txtTapeMeta = new() { Text = "全市场实时异动流 · 0 条", FontSize = 11, Classes = { "caption", "mono" }, VerticalAlignment = VerticalAlignment.Center };
-    private readonly SkiaMarketGrid _gridTape = new() { HeaderHeight = 26, RowHeight = 26, EmptyText = "正在聚合美股、加密永续与预测市场实时异动流…" };
-    private readonly SkiaMetricBars _crossSignalBars = new() { Bidirectional = true, PrimaryLegend = "方向动能", EmptyText = "等待三市场方向信号…" };
-
-    private sealed record TapeRow(string Time, string Domain, string Symbol, string Signal, string Metric, string Detail, string ActionMarket, string ActionTarget, int Dir);
-
-    private static TextBlock MakeKpi() => new() { Text = "--", FontSize = 18.5, FontWeight = FontWeight.Bold, Classes = { "mono" } };
+    private sealed record Observation(string Market, string Symbol, double Price, double? Change);
+    private static TextBlock Number() => new() { FontSize = UiScale.Value, FontWeight = FontWeight.SemiBold, Classes = { "mono" }, TextTrimming = TextTrimming.CharacterEllipsis };
+    private static TextBlock Caption() => new() { FontSize = UiScale.Caption, Classes = { "caption" }, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
 
     public LumenMissionControlView(WorkstationHost host, Action? onToggleWallboard = null)
     {
         _host = host;
-        _onToggleWallboard = onToggleWallboard;
+        _picker = new MarketChannelPicker(host);
+        var wall = new Button { Content = "全屏  F11", Classes = { "ghost" }, FontSize = UiScale.Caption };
+        wall.Click += (_, _) => onToggleWallboard?.Invoke();
+        var reload = new Button { Content = "刷新", Classes = { "primary" }, FontSize = UiScale.Caption };
+        reload.Click += async (_, _) => await RefreshAsync(false);
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Gap, Children = { _orbit, wall, reload } };
+        var bar = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), ColumnSpacing = UiScale.Inset };
+        bar.Children.Add(_picker);
+        Grid.SetColumn(_quoteMeta, 1);
+        bar.Children.Add(_quoteMeta);
+        Grid.SetColumn(actions, 2);
+        bar.Children.Add(actions);
 
-        var titleSp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        titleSp.Children.Add(UiFactory.MakePrismLogo(22));
-        titleSp.Children.Add(new TextBlock { Text = "Lumen 作战墙 · 三市场共振指挥中心", FontSize = 14.5, FontWeight = FontWeight.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        titleSp.Children.Add(UiFactory.Badge("LUMEN OS EXCLUSIVE", out _, "#38BDF8", "#2438BDF8"));
-
-        var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        var bWall = new Button { Content = "F11 大屏墙模式", Classes = { "ghost" }, Padding = new Thickness(10, 4), FontSize = 11.5 };
-        bWall.Click += (_, _) => _onToggleWallboard?.Invoke();
-        var bRef = new Button { Content = "立即同步全市场", Classes = { "primary" }, Padding = new Thickness(11, 4), FontSize = 11.5 };
-        bRef.Click += async (_, _) => await RefreshAsync(false);
-        rightBtns.Children.Add(bWall); rightBtns.Children.Add(bRef);
-
-        var topGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        Grid.SetColumn(titleSp, 0); Grid.SetColumn(rightBtns, 1);
-        topGrid.Children.Add(titleSp); topGrid.Children.Add(rightBtns);
-        var topBar = new Border { Classes = { "toolbar" }, Child = topGrid };
-
-        // 4 联战略 KPI 卡
-        var kpis = new Grid { ColumnDefinitions = new ColumnDefinitions("*,8,*,8,*,8,*"), Margin = new Thickness(10, 8, 10, 8) };
-        Border KpiCard(string title, TextBlock val, string accent)
+        var kpis = new Border[] {
+            UiFactory.KpiGlassCard("标普 500  ·  SPY", _spy, _spySub),
+            UiFactory.KpiGlassCard("比特币  ·  BTC / USDT", _btc, _btcSub),
+            UiFactory.KpiGlassCard("观察清单上涨占比", _breadth, _breadthSub),
+            UiFactory.KpiGlassCard("美债利差  ·  10 年减 2 年", _rates, _ratesSub) };
+        var periods = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Unit, Children = { _curveMeta } };
+        foreach (int days in new[] { 7, 30, 90 })
         {
-            var sp = new StackPanel { Spacing = 3 };
-            sp.Children.Add(new TextBlock { Text = title, FontSize = 11, Classes = { "muted" } });
-            val.Foreground = new SolidColorBrush(Color.Parse(accent));
-            sp.Children.Add(val);
-            return new Border { Classes = { "bento-pane" }, Padding = new Thickness(13, 9), Child = sp };
+            var btn = new Button { Content = $"{days} 日", FontSize = UiScale.Caption, Padding = new Thickness(7, 2), Classes = { "seg" } };
+            btn.Click += (_, _) => { _days = days; DrawHistory(); };
+            periods.Children.Add(btn);
+            _periods.Add(days, btn);
         }
-        var c1 = KpiCard("三市场合计净资产 (USD)", _kTotalNav, "#60A5FA");
-        var c2 = KpiCard("跨市场宏观共振指数", _kResonance, "#38BDF8");
-        var c3 = KpiCard("当前宏观 / 信用体制", _kMacroRegime, "#F59E0B");
-        var c4 = KpiCard("实时组合风控防线 (1D VaR)", _kRiskGuard, "#22C55E");
-        Grid.SetColumn(c1, 0); Grid.SetColumn(c2, 2); Grid.SetColumn(c3, 4); Grid.SetColumn(c4, 6);
-        kpis.Children.Add(c1); kpis.Children.Add(c2); kpis.Children.Add(c3); kpis.Children.Add(c4);
-
-        // 中部：左 65% 三市场 120fps Skia 共振星图 | 右 35% 跨市场动能对比条
-        var midGrid = new Grid
+        var chart = UiFactory.BentoPane("累计涨跌", periods, _chart);
+        ToolTip.SetTip(_curveMeta, "仅取所示序列共同具有收盘价的日期，按首日收盘价归零。缺少的日期不补价，最新日线可能尚未收盘。");
+        _events.SetColumns(new("预测事件", 0, 3.8f), new("市场概率", 0, 1.1f, GridColKind.Numeric),
+            new("校准概率", 0, 1.1f, GridColKind.Numeric), new("差值 百分点", 0, 1.18f, GridColKind.Pnl));
+        _events.RowDoubleClicked += _ => host.Navigate("prediction");
+        var events = UiFactory.BentoPane("事件概率", _eventMeta, _events);
+        _analysis = new Grid { RowDefinitions = new RowDefinitions("1.7*,*"), RowSpacing = UiScale.Gap };
+        Grid.SetRow(events, 1);
+        _analysis.Children.Add(chart);
+        _analysis.Children.Add(events);
+        _resonanceCanvas.NodeClicked += host.Navigate;
+        _sphere = new Border { Classes = { "bento-pane" }, Child = _resonanceCanvas };
+        _main.Content = _analysis;
+        _orbit.Click += (_, _) =>
         {
-            ColumnDefinitions = { UiFactory.ColStar(1.85, 320), UiFactory.ColFixed(8), UiFactory.ColStar(1.0, 200) },
-            Margin = new Thickness(10, 0, 10, 8),
+            bool show = _main.Content == _analysis;
+            var target = show ? (Control)_sphere : _analysis;
+            _main.Content = target;
+            _orbit.Content = show ? "返回走势" : "三维视图";
+            MotionEngine.PlayTabCrossFade(target, 0);
         };
-        var pStar = UiFactory.BentoPane("美股 × 加密 × 预测 · 3D 全息棱镜量子星仪（拖动旋转 · 滚轮缩放 · 点击卡片直达）", null, _resonanceCanvas);
-        _resonanceCanvas.NodeClicked += targetKey => _host.Navigate(targetKey);
-        var pMom = UiFactory.BentoPane("三市场核心资产方向动能雷达", null, _crossSignalBars);
-        var spMid = UiFactory.BentoSplitCol();
-        Grid.SetColumn(pStar, 0); Grid.SetColumn(spMid, 1); Grid.SetColumn(pMom, 2);
-        midGrid.Children.Add(pStar); midGrid.Children.Add(spMid); midGrid.Children.Add(pMom);
-
-        // 底部：Lumen Live Tape 全市场异动流水带
-        _gridTape.SetColumns(
-            new("时间", 76, kind: GridColKind.Numeric),
-            new("市场域", 86, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("标的 / 事件", 118, kind: GridColKind.Symbol),
-            new("信号类型", 104, kind: GridColKind.Badge, align: GridColAlign.Center),
-            new("关键数值", 96, kind: GridColKind.Pnl),
-            new("实时遥测摘要（双击直达）", 0, 1));
-        _gridTape.RowDoubleClicked += obj =>
+        _gridTape.SetColumns(new("标的", 0, 1.12f, GridColKind.Symbol), new("周期", 0, .74f),
+            new("最新价", 0, 1.18f, GridColKind.Numeric), new("涨跌", 0, .95f, GridColKind.Pnl));
+        _gridTape.RowDoubleClicked += row => { if (row is Observation r) _host.OpenSymbolInTrade(r.Market, r.Symbol); };
+        var tape = UiFactory.BentoPane("观察清单", new TextBlock { Text = "双击打开图表", Classes = { "caption" } }, _gridTape);
+        var split = UiFactory.BentoSplitCol();
+        var body = new Grid { ColumnDefinitions = { UiFactory.ColStar(1.95, 580), UiFactory.ColFixed(8), UiFactory.ColStar(1, 330) } };
+        Grid.SetColumn(split, 1);
+        Grid.SetColumn(tape, 2);
+        body.Children.Add(_main);
+        body.Children.Add(split);
+        body.Children.Add(tape);
+        var work = UiFactory.MonitorLayout(body, kpis);
+        Grid.SetRow(work, 1);
+        Content = new Grid
         {
-            if (obj is TapeRow r)
-            {
-                if (r.ActionMarket is "tradfi" or "crypto") _host.OpenTrade(r.ActionMarket, r.ActionTarget);
-                else _host.Navigate(r.ActionMarket);
-            }
+            RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = UiScale.Gap,
+            Children = { UiFactory.CommandBar(bar), work },
         };
-        var pTape = UiFactory.BentoPane("Lumen Live Tape · 跨市场异动、资金费率、预测 Edge 与风控实时流水带", _txtTapeMeta, _gridTape);
-        pTape.Margin = new Thickness(10, 0, 10, 10);
-
-        var bodyGrid = new Grid
-        {
-            RowDefinitions = { UiFactory.RowStar(1.15, 220), UiFactory.RowFixed(8), UiFactory.RowStar(1.0, 160) },
-        };
-        var spRow = UiFactory.BentoSplitRow();
-        Grid.SetRow(midGrid, 0); Grid.SetRow(spRow, 1); Grid.SetRow(pTape, 2);
-        bodyGrid.Children.Add(midGrid); bodyGrid.Children.Add(spRow); bodyGrid.Children.Add(pTape);
-
-        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*") };
-        Grid.SetRow(topBar, 0); Grid.SetRow(kpis, 1); Grid.SetRow(bodyGrid, 2);
-        root.Children.Add(topBar); root.Children.Add(kpis); root.Children.Add(bodyGrid);
-        Content = root;
+        _host.ChannelChanged += SourceChanged;
+        RenderSummary([], default, default);
+        DrawHistory();
     }
-
-    private bool _missionHydratedOnce;
 
     public void ApplyTheme(bool isLight)
     {
+        _light = isLight;
         _resonanceCanvas.IsLightTheme = isLight;
-        _crossSignalBars.IsLightTheme = isLight;
+        _chart.IsLightTheme = isLight;
+        DrawHistory();
     }
 
-    private void HydrateFromCacheSync()
+    public void ApplyFont(string cssFont) => _chart.ApplyFont(cssFont);
+
+    private void SourceChanged(string market)
     {
-        if (_missionHydratedOnce) return;
-        bool any = false;
-        any |= DesktopCacheService.TryGet("mkt_mtm_tradfi_v1", out var cMtm, out _);
-        any |= DesktopCacheService.TryGet("home_status_tradfi_v1", out var cSt, out _) || DesktopCacheService.TryGet("mkt_status_v1", out cSt, out _);
-        any |= DesktopCacheService.TryGet("cr_omni_binance_all", out var cCr, out _);
-        any |= DesktopCacheService.TryGet("cr_carry_v1", out var cCarry, out _);
-        any |= DesktopCacheService.TryGet("pred_overview_v1", out var cPm, out _);
-        any |= DesktopCacheService.TryGet("rv_pa_v1", out var cPa, out _);
-        any |= DesktopCacheService.TryGet("inst_altdata_v2", out var cAlt, out _);
-        if (!any) return;
-        _missionHydratedOnce = true;
-        RenderMissionPayload(cMtm, cSt, cCr, cCarry, cPm, cPa, cAlt);
+        _version++;
+        _loading = false;
+        _picker.Sync();
+        _curves.Clear();
+        _historyCached = false;
+        DrawHistory();
+        RenderSummary([], default, default);
+        if (TopLevel.GetTopLevel(this) != null) _ = RefreshAsync(false);
     }
 
     public async Task RefreshAsync(bool silent = false)
     {
-        // 0ms 秒开：切入作战墙即刻用两级缓存注水 3D 全息星仪、KPI 与流水带，告别 7 路接口等待坐牢
-        HydrateFromCacheSync();
-        bool forceNet = !silent;
-        var ttl = TimeSpan.FromSeconds(15);
-
-        var tMtm = _host.Api.GetSwrAsync("/api/realtime/mtm?domain=tradfi", ttl, forceNet, suppressAuthEvent: true, timeoutSec: 12);
-        var tSt = _host.Api.GetSwrAsync($"/api/status?venue={Uri.EscapeDataString(_host.ActiveTradfiVenue)}", ttl, forceNet, suppressAuthEvent: true, timeoutSec: 12);
-        var tCr = _host.Api.GetSwrAsync("/api/crypto/omni", ttl, forceNet, suppressAuthEvent: true, timeoutSec: 12);
-        var tCarry = _host.Api.GetSwrAsync("/api/crypto/carry-overview", TimeSpan.FromSeconds(25), forceNet, suppressAuthEvent: true, timeoutSec: 12);
-        var tPm = _host.Api.GetSwrAsync("/api/prediction/overview", TimeSpan.FromSeconds(25), forceNet, suppressAuthEvent: true, timeoutSec: 12);
-        var tPa = _host.Api.GetSwrAsync("/api/risk/portfolio-analytics", TimeSpan.FromSeconds(30), forceNet, suppressAuthEvent: true, timeoutSec: 12);
-        var tAlt = _host.Api.GetSwrAsync("/api/research/altdata/status", TimeSpan.FromSeconds(45), forceNet, suppressAuthEvent: true, timeoutSec: 12);
-        await Task.WhenAll(tMtm, tSt, tCr, tCarry, tPm, tPa, tAlt);
-
-        if (tMtm.Result.Ok) DesktopCacheService.Set("mkt_mtm_tradfi_v1", tMtm.Result.Data);
-        if (tSt.Result.Ok) DesktopCacheService.Set("home_status_tradfi_v1", tSt.Result.Data);
-        if (tCr.Result.Ok) DesktopCacheService.Set("cr_omni_binance_all", tCr.Result.Data);
-        if (tCarry.Result.Ok) DesktopCacheService.Set("cr_carry_v1", tCarry.Result.Data);
-        if (tPm.Result.Ok) DesktopCacheService.Set("pred_overview_v1", tPm.Result.Data);
-        if (tPa.Result.Ok) DesktopCacheService.Set("rv_pa_v1", tPa.Result.Data);
-        if (tAlt.Result.Ok) DesktopCacheService.Set("inst_altdata_v2", tAlt.Result.Data);
-        _missionHydratedOnce = true;
-
-        RenderMissionPayload(
-            tMtm.Result.Ok ? tMtm.Result.Data : default,
-            tSt.Result.Ok ? tSt.Result.Data : default,
-            tCr.Result.Ok ? tCr.Result.Data : default,
-            tCarry.Result.Ok ? tCarry.Result.Data : default,
-            tPm.Result.Ok ? tPm.Result.Data : default,
-            tPa.Result.Ok ? tPa.Result.Data : default,
-            tAlt.Result.Ok ? tAlt.Result.Data : default);
+        if (_loading && silent) return;
+        _loading = true;
+        int request = ++_version;
+        var ttl = silent ? TimeSpan.FromSeconds(12) : TimeSpan.Zero;
+        if (_curves.Count == 0) _chart.SetLoading(true, "读取各市场日线");
+        try
+        {
+            var stock = QuoteBatch.LoadAsync(_host, "tradfi", Stocks, ttl);
+            var crypto = QuoteBatch.LoadAsync(_host, "crypto", Tokens, ttl);
+            var prediction = _host.Api.GetSwrAsync("/api/prediction/overview", TimeSpan.FromSeconds(25), !silent, suppressAuthEvent: true, timeoutSec: 10);
+            var macro = _host.Api.GetSwrAsync("/api/research/altdata/status", TimeSpan.FromMinutes(2), !silent, suppressAuthEvent: true, timeoutSec: 10);
+            var history = Task.WhenAll(Series.Select(s => LoadHistoryAsync(s, silent)));
+            await Task.WhenAll(stock, crypto, prediction, macro);
+            if (request != _version) return;
+            var quotes = new List<Observation>();
+            void Add(QuoteBatch batch, string market, string[] ids)
+            {
+                foreach (var symbol in ids)
+                    if (batch.Quotes.TryGetValue(symbol, out var q) && q.Px > 0)
+                        quotes.Add(new(market, symbol, q.Px, q.Pct));
+            }
+            Add(stock.Result, "tradfi", Stocks);
+            Add(crypto.Result, "crypto", Tokens);
+            RenderSummary(quotes, prediction.Result.Ok ? prediction.Result.Data : default, macro.Result.Ok ? macro.Result.Data : default);
+            if (stock.Result.FromCache || crypto.Result.FromCache) _quoteMeta.Text += "  ·  含缓存";
+            var samples = await history;
+            if (request != _version) return;
+            _curves.Clear();
+            foreach (var sample in samples.Where(x => x.Values.Count > 1)) _curves[sample.Symbol] = sample.Values;
+            _historyCached = samples.Any(x => x.Cached && x.Values.Count > 0);
+            DrawHistory();
+        }
+        finally { if (request == _version) _loading = false; }
     }
 
-    private void RenderMissionPayload(
-        JsonElement mtmRoot,
-        JsonElement stRoot,
-        JsonElement crRoot,
-        JsonElement carryRoot,
-        JsonElement pmRoot,
-        JsonElement paRoot,
-        JsonElement altRoot)
+    private async Task<(string Symbol, SortedDictionary<DateOnly, double> Values, bool Cached)> LoadHistoryAsync(string symbol, bool silent)
     {
-        double usEq = stRoot.ValueKind == JsonValueKind.Object ? stRoot.GetObj("status").GetNum("equity", 0) : 0;
-        double crEq = crRoot.ValueKind == JsonValueKind.Object ? crRoot.GetObj("alpha_x").GetNum("equity_usd", 0) : 0;
-        double pmEq = pmRoot.ValueKind == JsonValueKind.Object ? pmRoot.GetObj("ledger").GetNum("equity_usd", 0) : 0;
-        double totalNav = usEq + crEq + pmEq;
-        _kTotalNav.Text = totalNav > 0 ? $"${totalNav:N2}" : "--";
-
-        double spyChg = 0, qqqChg = 0, spyPx = 0, btcPx = 0, btcChg = 0, avgApr = 0;
-        var bars = new List<MetricBarItem>();
-        var tape = new List<TapeRow>();
-        string nowStr = DateTime.Now.ToString("HH:mm:ss");
-
-        if (mtmRoot.ValueKind == JsonValueKind.Object)
+        var channel = _host.Channel(symbol.EndsWith("USDT", StringComparison.Ordinal) ? "crypto" : "tradfi");
+        var result = await _host.Api.GetSwrAsync(channel.CandleUrl(symbol, "1d", 120), TimeSpan.FromMinutes(4), !silent,
+            suppressAuthEvent: true, timeoutSec: 12);
+        var days = new SortedDictionary<DateOnly, double>();
+        if (result.Ok && channel.AcceptsCandles(result.Data, symbol, "1d"))
         {
-            var mtm = mtmRoot.GetObj("mtm");
-            var quotes = mtm.GetObj("quotes");
-            if (quotes.ValueKind == JsonValueKind.Object)
+            foreach (var bar in result.Data.GetObj("klines").GetArr("candles"))
             {
-                foreach (var sym in new[] { "SPY", "QQQ", "NVDA", "TLT", "GLD" })
-                {
-                    if (!quotes.TryGetProperty(sym, out var q)) continue;
-                    double px = q.GetDbl("price", q.GetDbl("last"));
-                    double chg = q.GetDbl("change_pct", q.GetDbl("pct_change"));
-                    if (sym == "SPY") { spyPx = px; spyChg = chg; }
-                    if (sym == "QQQ") qqqChg = chg;
-                    if (px > 0)
-                    {
-                        bars.Add(new MetricBarItem(sym, chg, $"{chg:+0.00;-0.00;0.00}%"));
-                        if (Math.Abs(chg) >= 0.4)
-                            tape.Add(new(nowStr, "美股", sym, chg >= 0 ? "多头动能" : "回撤走弱", $"{chg:+0.00;-0.00;0.00}%", $"最新价 ${px:N2} · 美股核心风向标实时脉冲", "tradfi", sym, chg >= 0 ? 1 : -1));
-                    }
-                }
+                long t = (long)bar.GetNum("t", bar.GetNum("time", bar.GetNum("ts")));
+                if (t > 100_000_000_000L) t /= 1000;
+                if (t is <= 0 or > 253402300799 || bar.GetDouble("c", "close") is not double close || close <= 0) continue;
+                var day = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeSeconds(t).UtcDateTime);
+                days[day] = close;
             }
         }
+        return (symbol, days, result.FromCache);
+    }
 
-        if (carryRoot.ValueKind == JsonValueKind.Object)
+    private void DrawHistory()
+    {
+        foreach (var (n, button) in _periods) UiFactory.SetExclusiveClass(button, "seg-active", "seg", _days == n);
+        var days = _curves.Values.SelectMany(series => series.Keys).Distinct().Order().ToList();
+        if (days.Count > 0)
         {
-            var cd = carryRoot;
-            avgApr = cd.GetNum("avg_funding_apr_pct", 0);
-            foreach (var r in cd.GetArr("rows").Take(4))
+            var since = days[^1].AddDays(1 - _days);
+            days.RemoveAll(day => day < since || !_curves.Values.All(series => series.ContainsKey(day)));
+        }
+        _chart.EmptyText = "至少需要两个来源序列和两个共同交易日";
+        bool ready = _curves.Count >= 2 && days.Count >= 2;
+        _curveMeta.Text = ready ? $"{days.Count} 个共同日期{(_historyCached ? "  ·  缓存" : "")}" : "缺少共同样本";
+        var plots = new List<ChartSeries>();
+        if (ready)
+        {
+            foreach (var (sym, values) in _curves)
             {
-                string sym = r.GetStr("symbol");
-                double apr = r.GetNum("funding_apr_pct");
-                double px = r.GetNum("mark_price");
-                if (sym == "BTCUSDT") btcPx = px;
-                if (Math.Abs(apr) >= 8.0)
-                    tape.Add(new(nowStr, "加密Carry", sym, r.GetStrOr("carry_signal", "FUNDING"), $"{apr:+0.0;-0.0;0.0}%", $"年化费率 {apr:+0.0;-0.0;0.0}% · 基差 {r.GetNum("basis_bps"):+0.0;-0.0;0.0}bp · {r.GetStr("venue")}", "crypto", sym, apr >= 0 ? 1 : -1));
+                var points = days.Select(day => 100 * (values[day] / values[days[0]] - 1)).ToArray();
+                var index = Array.IndexOf(Series, sym);
+                var color = _light ? Color.Parse(new[] { "#1D62B8", "#7151BC", "#A15C01", "#007E66" }[index]) : Colors[index];
+                plots.Add(new ChartSeries(sym.Replace("USDT", ""), color, points));
             }
         }
+        _chart.SetData(plots, days.Select(d => d.ToString("MM-dd")).ToList(), suffix: "%");
+    }
 
-        if (crRoot.ValueKind == JsonValueKind.Object)
-        {
-            var rows = crRoot.GetObj("scan").GetArr("rows");
-            foreach (var r in rows.Take(4))
-            {
-                string sym = r.GetStr("symbol");
-                double chg = r.GetDbl("change_24h_pct", r.GetDbl("ret_24h_pct"));
-                double px = r.GetDbl("mark_price", r.GetDbl("price"));
-                if (sym == "BTCUSDT") { if (px > 0) btcPx = px; btcChg = chg; }
-                if (sym is "BTCUSDT" or "ETHUSDT" or "SOLUSDT")
-                    bars.Add(new MetricBarItem(sym.Replace("USDT", ""), chg, $"{chg:+0.00;-0.00;0.00}%"));
-            }
-        }
+    private void RenderSummary(List<Observation> quotes, JsonElement prediction, JsonElement macro)
+    {
+        var stock = quotes.FirstOrDefault(q => q.Symbol == "SPY");
+        var coin = quotes.FirstOrDefault(q => q.Symbol == "BTCUSDT");
+        var equityChannel = _host.Channel("tradfi");
+        var coinChannel = _host.Channel("crypto");
+        _spy.Text = stock == null ? "—" : "$" + QuoteDisplay.Price(stock.Price);
+        _btc.Text = QuoteDisplay.Price(coin?.Price);
+        _spySub.Text = $"{equityChannel.Label}  ·  当日  {QuoteDisplay.Change(stock?.Change)}";
+        _btcSub.Text = $"{coinChannel.Label}  ·  24 小时  {QuoteDisplay.Change(coin?.Change)}";
+        var valid = quotes.Where(q => q.Change.HasValue).ToList();
+        int rising = valid.Count(q => q.Change > 0), falling = valid.Count(q => q.Change < 0);
+        double? share = valid.Count == 0 ? null : 100d * rising / valid.Count;
+        _breadth.Text = share.HasValue ? $"{share:F1}%" : "—";
+        _breadthSub.Text = valid.Count == 0 ? "暂无有效涨跌幅" : $"涨 {rising}    平 {valid.Count - rising - falling}    跌 {falling}";
+        _quoteMeta.Text = quotes.Count == 0 ? "暂无有效报价" : $"{quotes.Count} / {Stocks.Length + Tokens.Length}  有报价  ·  美股按日，加密按 24 小时";
+        _gridTape.SetRows(quotes, r => [r.Symbol, r.Market == "crypto" ? "24h" : "当日",
+                QuoteDisplay.Price(r.Price), QuoteDisplay.Change(r.Change)],
+            r => (Math.Min(100, Math.Abs(r.Change ?? 0) * 18), Math.Sign(r.Change ?? 0)));
+        double? rates = macro.GetDouble("yield_curve_2s10s_bps");
+        _rates.Text = rates.HasValue ? $"{rates:+0.##;-0.##;0} bp" : "—";
+        _ratesSub.Text = rates switch { < 0 => "长短端倒挂", > 0 => "长端利率较高", 0 => "长短端持平", _ => "缺少同源利率" };
 
-        int edgeCnt = 0;
-        double topEdge = 0;
-        string topPredTitle = "Polymarket 监控中";
-        if (pmRoot.ValueKind == JsonValueKind.Object)
-        {
-            var rows = pmRoot.GetArr("rows");
-            if (rows.Count == 0) rows = pmRoot.GetObj("scan").GetArr("rows");
-            foreach (var r in rows.Take(10))
-            {
-                double edge = r.GetNum("net_edge_pct", r.GetNum("edge_pct", 0));
-                if (Math.Abs(edge) >= 3.0)
-                {
-                    edgeCnt++;
-                    if (Math.Abs(edge) > Math.Abs(topEdge))
-                    {
-                        topEdge = edge;
-                        topPredTitle = r.GetStrOr("question_cn", r.GetStrOr("question", "宏观事件"));
-                    }
-                    tape.Add(new(nowStr, "预测市场", r.GetStrOr("underlying", "EVENT"), edge >= 0 ? "买YES优势" : "买NO优势", $"{edge:+0.0;-0.0;0.0}%", r.GetStrOr("question_cn", r.GetStr("question")), "prediction", "", edge >= 0 ? 1 : -1));
-                }
-            }
-        }
+        static double? Probability(double? value) => value is >= 0 and <= 1 ? value * 100 : null;
+        static string Percent(double? value) => value.HasValue ? $"{value:F2}%" : "—";
+        var scan = prediction.GetObj("scan");
+        var events = scan.GetArr("rows").Select(r => (
+            Name: LocaleService.CurrentLanguage == "en-US" ? r.GetStr("question", "title", "question_zh") : r.GetStr("question_zh", "question", "title"),
+            Market: Probability(r.GetDouble("market_prob_yes", "yes_price")),
+            Model: Probability(r.GetDouble("calibrated_prob_yes"))))
+            .Where(r => r.Name.Length > 0 && r.Market.HasValue).OrderByDescending(r => Math.Abs(r.Model - r.Market ?? 0)).ToList();
+        _events.SetRows(events, row => [row.Name, Percent(row.Market), Percent(row.Model),
+            (row.Model - row.Market)?.ToString("+0.00;-0.00;0.00") ?? "—"]);
+        _eventMeta.Text = events.Count == 0 ? "暂无合格样本" : $"按概率差绝对值排序  ·  {events.Count} 项";
+        _resonanceCanvas.UpdateTelemetry(new ResonanceTelemetry(share, "样本上涨占比",
+            $"SPY  {_spy.Text}", _spySub.Text, stock?.Change ?? 0,
+            $"BTC  {_btc.Text}", _btcSub.Text, coin?.Change ?? 0,
+            events.Count > 0 ? $"事件样本  {events.Count} 项" : "暂无事件报价",
+            events.Count > 0 ? events[0].Name : "等待可用扫描", 0, $"{valid.Count} 项有效"));
+    }
 
-        string riskStr = "健康守护";
-        if (paRoot.ValueKind == JsonValueKind.Object)
-        {
-            var rm = paRoot.GetObj("risk_metrics");
-            double? var95 = rm.GetDouble("var_95_1d_usd");
-            double dr = paRoot.GetObj("exposure").GetNum("diversification_ratio", 1.0);
-            _kRiskGuard.Text = var95.HasValue && var95.Value > 0 ? $"VaR ${var95.Value:N0} · DR {dr:F2}×" : $"DR {dr:F2}× · 低敞口";
-            riskStr = _kRiskGuard.Text;
-        }
-        else _kRiskGuard.Text = "风控在线";
-
-        string macroLabel = "RISK-ON 均衡";
-        if (altRoot.ValueKind == JsonValueKind.Object)
-        {
-            var a = altRoot;
-            double? y2s10s = a.GetDouble("yield_curve_2s10s_bps");
-            string ofiSent = a.GetStrOr("shadow_perp_overnight_sentiment", "NEUTRAL");
-            macroLabel = y2s10s is < 0 ? $"曲线倒挂 · {ofiSent}" : $"正常曲线 · {ofiSent}";
-        }
-        _kMacroRegime.Text = macroLabel;
-
-        // 计算三市场宏观共振分（美股 + 加密方向一致性 + 预测高 Edge 活跃度）
-        bool sameDir = (spyChg >= 0 && btcChg >= 0) || (spyChg < 0 && btcChg < 0);
-        double score = Math.Clamp(58 + (sameDir ? 18 : -10) + Math.Min(16, edgeCnt * 4) + Math.Min(8, Math.Abs(avgApr) * 0.4), 18, 98);
-        _kResonance.Text = $"{score:0} / 100";
-        string regimeTag = sameDir ? (spyChg >= 0 ? "RISK-ON RESONANCE" : "RISK-OFF SYNC") : "CROSS-MARKET DIVERGENCE";
-
-        _resonanceCanvas.UpdateTelemetry(new ResonanceTelemetry(
-            score,
-            regimeTag,
-            spyPx > 0 ? $"SPY ${spyPx:N2} ({spyChg:+0.00;-0.00;0.00}%)" : $"美股净值 ${usEq:N0}",
-            $"QQQ {qqqChg:+0.00;-0.00;0.00}% · 净值 ${usEq:N0}",
-            spyChg,
-            btcPx > 0 ? $"BTC ${btcPx:N0} ({btcChg:+0.00;-0.00;0.00}%)" : $"Alpha-X ${crEq:N0}",
-            $"均费率 {avgApr:+0.0;-0.0;0.0}% · 净值 ${crEq:N0}",
-            btcChg,
-            $"可出手 {edgeCnt} 场 · Edge {topEdge:+0.0;-0.0;0.0}%",
-            topPredTitle.Length > 22 ? topPredTitle[..22] + "…" : topPredTitle,
-            topEdge,
-            riskStr));
-
-        _crossSignalBars.SetItems(bars.Take(8));
-        _txtTapeMeta.Text = $"全市场实时异动流 · {tape.Count} 条 · 更新 {nowStr}";
-        _gridTape.SetRows(tape, r => [r.Time, r.Domain, r.Symbol, r.Signal, r.Metric, r.Detail], r => (0, r.Dir));
+    public void Dispose()
+    {
+        _version++;
+        _host.ChannelChanged -= SourceChanged;
     }
 }

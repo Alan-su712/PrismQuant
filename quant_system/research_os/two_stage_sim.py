@@ -57,6 +57,7 @@ from quant_system.research_os.factor_lab import compile_and_eval_factor
 from quant_system.research_os.hmm_regime import (
     REGIME_LABELS,
     _bars_per_year,
+    _lag_one_correlation,
     annual_trading_days,
     canonicalize_market,
     compute_candles_fingerprint,
@@ -64,7 +65,7 @@ from quant_system.research_os.hmm_regime import (
     decompose_strategy_by_regime,
     fit_hmm_regimes,
 )
-from quant_system.research_os.orderflow_features import extract_microstructure_features
+from quant_system.research_os.orderflow_features import _safe_float, extract_microstructure_features
 from quant_system.research_os.overfit_metrics import compute_deflated_sharpe_ratio
 
 
@@ -362,11 +363,7 @@ def _compute_calibrated_sharpe_and_sortino(
         if down_dev <= 1e-12:
             down_dev = e_sd
 
-        rho1 = 0.0
-        if eval_rets.size >= 5 and e_sd > 1e-12:
-            c = float(np.corrcoef(eval_rets[:-1], eval_rets[1:])[0, 1])
-            if math.isfinite(c):
-                rho1 = max(-0.25, min(0.65, c))
+        rho1 = max(-0.25, min(0.65, _lag_one_correlation(eval_rets))) if e_sd > 1e-12 else 0.0
         lo_factor = math.sqrt(max(0.50, 1.0 + 2.0 * rho1))
         shrink = math.sqrt(min(1.0, sample_days / 14.0))
         sqrt_ann = math.sqrt(max(ann_factor, 1.0))
@@ -486,7 +483,7 @@ def _compute_perf_stats(
     n = rets.size
     canon_mkt = canonicalize_market(market)
     bpy = _bars_per_year(interval, market=canon_mkt)
-    eq = np.cumprod(1.0 + np.clip(rets, -0.95, 5.0))
+    eq = np.cumprod(1.0 + np.maximum(rets, -1.0))
     total_ret = float((eq[-1] - 1.0) * 100.0) if n > 0 else 0.0
     years = max(n / max(bpy, 1.0), 1e-4)
     cagr = (math.pow(max(eq[-1], 1e-6), 1.0 / years) - 1.0) * 100.0 if n > 0 and years >= 0.05 else total_ret
@@ -611,12 +608,23 @@ def _build_signal_z(formula: str, fields: dict[str, np.ndarray], signal_directio
     return z * sign_mult
 
 
+def _bar_value(bar: Mapping[str, Any], key: str, alias: str) -> float:
+    raw = bar.get(key, bar.get(alias))
+    value = _safe_float(raw)
+    if isinstance(raw, (bool, np.bool_)) or value <= 0:
+        return math.nan
+    if alias in bar and (isinstance(bar[alias], (bool, np.bool_)) or _safe_float(bar[alias]) != value):
+        return math.nan
+    return value
+
+
 def _simulate_stage_a_next_open(
     opens: np.ndarray,
     closes: np.ndarray,
     pos_target: np.ndarray,
     *,
     fast_fee: float,
+    close_observed: np.ndarray | None = None,
     start_idx: int = 1,
     end_idx: int | None = None,
     liquidate_end: bool = True,
@@ -641,7 +649,8 @@ def _simulate_stage_a_next_open(
             ret_out[i] = 0.0
             continue
         c_prev = max(float(closes[i - 1]), 1e-12)
-        o_i = float(opens[i]) if (math.isfinite(float(opens[i])) and float(opens[i]) > 1e-12) else c_prev
+        can_fill = math.isfinite(opens[i]) and opens[i] > 1e-12
+        o_i = float(opens[i]) if can_fill else c_prev
         c_i = max(float(closes[i]), 1e-12)
         gap_ret = (o_i - c_prev) / c_prev
         intraday_ret = (c_i - o_i) / o_i
@@ -660,7 +669,7 @@ def _simulate_stage_a_next_open(
         if abs(w_open_pre) < 1e-12:
             w_open_pre = 0.0
 
-        new_pos = float(pos_target[i])
+        new_pos = float(pos_target[i]) if can_fill else w_open_pre
         delta = abs(new_pos - w_open_pre)
         if delta > 1e-12:
             trades += 1
@@ -689,7 +698,8 @@ def _simulate_stage_a_next_open(
             w_close = 0.0
         cur_pos = w_close
 
-        if liquidate_end and i == hi - 1 and abs(cur_pos) > 1e-12:
+        if (can_fill and liquidate_end and i == hi - 1 and abs(cur_pos) > 1e-12
+                and (close_observed is None or close_observed[i])):
             liq_d = abs(cur_pos)
             trades += 1
             turnover += liq_d
@@ -755,6 +765,7 @@ def _run_stage_b_sim_core(
     initial_position: float = 0.0,
     liquidate_end: bool = True,
     funding_rates: np.ndarray | None = None,
+    close_observed: np.ndarray | None = None,
     min_hold_bars: int = 0,
 ) -> dict[str, Any]:
     """Stage B 高保真微结构仿真核心（独立可复用于主仿真与嵌套 Walk-Forward 折边界重置）。
@@ -817,13 +828,12 @@ def _run_stage_b_sim_core(
         "1mo": 2592000.0,
     }
     bar_fr_scale = _iv_sec_map.get(str(interval or "1h").strip().lower(), 3600.0) / 28800.0
-    use_real_fr = (
-        is_crypto
-        and funding_rates is not None
-        and len(funding_rates) >= hi
-        and abs(float(funding_annual_bps)) > 1e-12
-    )
-    fr_arr_l = [float(x) if math.isfinite(float(x)) else 0.0 for x in funding_rates[:hi]] if use_real_fr else None
+    # 每根独立选取上期已知费率。缺值沿用配置，明确的零费率仍为零。
+    bar_rates = [funding_per_bar] * hi
+    if is_crypto and funding_rates is not None and abs(float(funding_annual_bps)) > 1e-12:
+        for j, rate in enumerate(funding_rates[:hi]):
+            if math.isfinite(rate):
+                bar_rates[j] = float(rate) * bar_fr_scale
 
     sqrt_bpy = math.sqrt(bpy)
     ann_vol_arr = np.maximum(0.05, rv_14 * sqrt_bpy)
@@ -871,7 +881,9 @@ def _run_stage_b_sim_core(
             continue
         c_prev = closes_l[i - 1] if closes_l[i - 1] > 1e-12 else 1e-12
         o_raw = opens_l[i]
-        o_i = o_raw if (math.isfinite(o_raw) and o_raw > 1e-12) else c_prev
+        can_fill = math.isfinite(o_raw) and o_raw > 1e-12
+        can_close = close_observed is None or close_observed[i]
+        o_i = o_raw if can_fill else c_prev
         c_i = closes_l[i] if closes_l[i] > 1e-12 else o_i
         gap_ret = (o_i - c_prev) / c_prev
         intraday_ret = (c_i - o_i) / o_i
@@ -954,7 +966,7 @@ def _run_stage_b_sim_core(
         exp_notional_i = causal_med_notional_l[i]
         ord_notional_i = sim_order_notional_l[i]
 
-        if abs_d > deadband:
+        if can_fill and abs_d > deadband:
             queue_attempts += 1
             part = (ord_notional_i * abs_d) / (exp_notional_i if exp_notional_i > 1.0 else 1.0)
             if part > 0.25:
@@ -966,7 +978,7 @@ def _run_stage_b_sim_core(
             eff_fill_prob = q_fill_prob * (0.55 if signed_gap > (sigma_bps * 0.65e-4) else 1.05)
             det_u = ((i * 2654435761) % 1000) * 0.001
             if det_u > eff_fill_prob:
-                is_chase_miss = True
+                is_chase_miss = can_close
                 queue_misses += 1
                 chase_slip_bps = compute_chase_slippage_bps(
                     base_sp_bps,
@@ -996,9 +1008,8 @@ def _run_stage_b_sim_core(
         #      计算 65% 追价成交量 abs_fd 与收盘权益计费，并将收盘实际权重 w_ret + filled_delta 存入 cur_sim。
         if is_chase_miss:
             if is_crypto:
-                bar_fr = (fr_arr_l[i - 1] * bar_fr_scale) if fr_arr_l is not None else funding_per_bar
                 # 永续方向敏感资金费率：正费率时多头支付、空头收取 Carry（负成本=正收益）
-                hold_cost = w_open_pre * bar_fr
+                hold_cost = w_open_pre * bar_rates[i - 1]
             else:
                 hold_cost = (-w_open_pre * funding_per_bar) if w_open_pre < 0.0 else 0.0
             cost_funding_acc += hold_cost
@@ -1058,8 +1069,7 @@ def _run_stage_b_sim_core(
             else:
                 eq_after_cost = eq_open * net_open_mult
                 if is_crypto:
-                    bar_fr = (fr_arr_l[i - 1] * bar_fr_scale) if fr_arr_l is not None else funding_per_bar
-                    hold_cost = w_open_post * bar_fr
+                    hold_cost = w_open_post * bar_rates[i - 1]
                 else:
                     hold_cost = (-w_open_post * funding_per_bar) if w_open_post < 0.0 else 0.0
                 cost_funding_acc += hold_cost
@@ -1075,7 +1085,7 @@ def _run_stage_b_sim_core(
                         cur_sim = 0.0
 
         # 6) 样本末强制清仓（P1-9 & Round-3 P1-1）：Step 5 结束后 cur_sim 已严格是收盘盯市后的实际权重
-        if (not ruined_sim) and liquidate_end and i == hi - 1 and abs(cur_sim) > 1e-12:
+        if can_fill and can_close and not ruined_sim and liquidate_end and i == hi - 1 and abs(cur_sim) > 1e-12:
             liq_d = abs(cur_sim)
             terminal_liq_delta = liq_d
             sigma_bps_end = sigma_bps_l[i - 1]
@@ -1192,22 +1202,52 @@ def run_two_stage_simulation(
         "funding_annual_bps": eff_funding_annual_bps,
         "min_hold_bars": eff_min_hold_bars,
     }
+    # 停牌和明确无成交时只延续上次可信估值，复牌跳空留到复牌时结算。旧数据可缺量。
+    bars = list(candles)
+    opens = np.full(n, np.nan)
+    close_observed = np.zeros(n, dtype=bool)
+    mark = math.nan
+    for i, bar in enumerate(candles):
+        volume = _bar_value(bar, "v", "volume")
+        frozen = (bar.get("halted") or bar.get("suspended") or bar.get("tradable", True) is not True
+                  or (("v" in bar or "volume" in bar) and not math.isfinite(volume)))
+        if not frozen:
+            opens[i] = _bar_value(bar, "o", "open")
+            close = _bar_value(bar, "c", "close")
+            if math.isfinite(close):
+                close_observed[i] = True
+                mark = close
+                if "c" in bar and "o" in bar and math.isfinite(opens[i]) and ("v" in bar or "volume" not in bar):
+                    continue
+                bars[i] = {**bar, "o": opens[i] if math.isfinite(opens[i]) else close, "c": close, "v": volume}
+                precomputed_extracted = None
+                continue
+            # 缺收盘不回溯取消真实开盘成交，也不能据此追价或期末清仓。
+            if math.isfinite(opens[i]):
+                mark = opens[i]
+        if not math.isfinite(mark):
+            return {"ok": False, "error": "首根行情缺少可信的估值价格"}
+        bars[i] = {"t": bar.get("t"), "o": mark, "h": mark, "l": mark, "c": mark, "v": 0.0}
+        # 报价缺失不否定独立费率。明确停牌或零量的整根记录仍不可信。
+        if not frozen and "funding_rate" in bar:
+            bars[i]["funding_rate"] = bar["funding_rate"]
+        precomputed_extracted = None
+    candles = bars
     extracted = precomputed_extracted if precomputed_extracted is not None else extract_microstructure_features(candles)
     fields = extracted["fields"]
     ts = extracted["ts"]
-    opens = fields["open"]
+    if len(ts) != n or np.any(ts[1:] <= ts[:-1]) or any(
+        _safe_float(bar.get("t"), math.nan) != stamp for bar, stamp in zip(candles, ts)
+    ):
+        return {"ok": False, "error": "两阶段仿真要求每根行情有唯一且严格递增的时间戳"}
     closes = fields["close"]
     highs = fields["high"]
     lows = fields["low"]
     vols = fields["volume"]
     rv_14 = fields["rv_14"]
-    raw_fr_arr = np.array(
-        [float(c.get("funding_rate") or 0.0) if isinstance(c, Mapping) else 0.0 for c in candles],
-        dtype=np.float64,
-    )
-    real_funding_arr: np.ndarray | None = (
-        raw_fr_arr if (canon_mkt == "crypto" and int(np.sum(np.abs(raw_fr_arr) > 1e-10)) >= 3) else None
-    )
+    real_funding_arr = None
+    if canon_mkt == "crypto":
+        real_funding_arr = np.array([_safe_float(c.get("funding_rate"), math.nan) for c in candles])
 
     try:
         sig_z = _build_signal_z(formula, fields, signal_direction)
@@ -1248,6 +1288,7 @@ def run_two_stage_simulation(
         closes,
         pos_target,
         fast_fee=fast_fee,
+        close_observed=close_observed,
         start_idx=1,
         end_idx=n,
         liquidate_end=True,
@@ -1280,6 +1321,7 @@ def run_two_stage_simulation(
         end_idx=n,
         liquidate_end=True,
         funding_rates=real_funding_arr,
+        close_observed=close_observed,
         min_hold_bars=eff_min_hold_bars,
     )
     pos_sim = sim_core["pos_sim"]
@@ -1368,6 +1410,7 @@ def run_two_stage_simulation(
                 initial_position=0.0,
                 liquidate_end=True,
                 funding_rates=real_funding_arr[:s1] if real_funding_arr is not None else None,
+                close_observed=close_observed[:s1],
                 min_hold_bars=eff_min_hold_bars,
             )
             f_st = _compute_perf_stats(
@@ -1393,6 +1436,7 @@ def run_two_stage_simulation(
                 "hmm_provenance_hash": fold_hmm.get("provenance_hash"),
                 "hmm_log_likelihood": fold_hmm.get("log_likelihood"),
                 "bars": int(s1 - s0),
+                "terminal_position": fold_sim["terminal_position"],
                 "return_pct": f_st["total_return_pct"],
                 "sharpe": f_st["sharpe"],
                 "max_drawdown_pct": f_st["max_drawdown_pct"],
@@ -1408,7 +1452,10 @@ def run_two_stage_simulation(
         "total_folds": len(wf_folds),
         "mean_oos_sharpe": round(float(np.mean([f["sharpe"] for f in wf_folds])), 2) if wf_folds else 0.0,
         "median_oos_return_pct": round(float(np.median([f["return_pct"] for f in wf_folds])), 2) if wf_folds else 0.0,
-        "wf_passed": bool(len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)),
+        "wf_passed": bool(
+            len(wf_folds) >= 3 and wf_pos >= max(2, len(wf_folds) - 1)
+            and all(abs(f["terminal_position"]) <= 1e-12 for f in wf_folds)
+        ),
     }
 
     # 降采样两条净值曲线（上限 300 点；若未命中末点则补入最后一个点保真期末净值与清仓状态）
@@ -1471,6 +1518,7 @@ def run_two_stage_simulation(
         and stats_sim["max_drawdown_pct"] <= 20.0
         and stats_sim["dsr_prob"] >= 0.60
         and stats_sim["trade_count"] >= 8
+        and abs(sim_core["terminal_position"]) <= 1e-12
         and wf_gate_ok
         and oos_gate_ok
     )

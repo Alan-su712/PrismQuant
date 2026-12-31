@@ -35,21 +35,28 @@ def test_apply_update_pins_configured_repo_and_ignores_local_origin(tmp_path: Pa
         return {
             "local_version": "0.10.0",
             "is_git_repo": True,
-            "head_sha": "1111111",
+            "head_sha": "1" * 40,
             "head_short_sha": "1111111",
             "branch": "master",
             "origin_url": "https://evil.example/attack.git",
             "inferred_repo": "evil/attack",
+            "status_ok": True,
             "dirty": False,
             "dirty_files_count": 0,
         }
 
     def fake_git(args, *, cwd=None, timeout=4.0):
         git_calls.append(list(args))
+        if args[0] == "ls-remote":
+            assert "--get-url" in args
+            return 0, args[-1], ""
+        if args[0] == "rev-parse":
+            return 0, "1" * 40, ""
         return 0, "", ""
 
     monkeypatch.setattr("quant_system.github_updater.detect_local_git_info", fake_detect)
     monkeypatch.setattr("quant_system.github_updater._run_git", fake_git)
+    monkeypatch.setattr("quant_system.github_updater.get_secret", lambda *a, **kw: "")
 
     save_runtime_config(UserRuntimeConfig(execution_mode="paper"), cfg_p)
     blocked = apply_github_update(
@@ -67,11 +74,12 @@ def test_apply_update_pins_configured_repo_and_ignores_local_origin(tmp_path: Pa
         config_path=cfg_p, secrets_path=sec_p, state_path=st_p, repo_root=tmp_path
     )
     assert ok["ok"] is True
-    assert git_calls, "应执行 git fetch/pull"
+    fetch, = [call for call in git_calls if call[0] == "fetch"]
+    assert "https://github.com/acme/prismquant.git" in fetch
     joined = [" ".join(call) for call in git_calls]
     for call in git_calls:
         assert "origin" not in call
-        assert "https://github.com/acme/prismquant.git" in call
+        assert "pull" not in call
     assert not any("evil" in line for line in joined)
 
 

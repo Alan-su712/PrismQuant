@@ -334,6 +334,8 @@ class _DummyVault:
 
 
 class _DummyMarketClient:
+    venue_id = "schwab"
+
     def __init__(self, quotes: dict[str, Quote]) -> None:
         self._quotes = quotes
 
@@ -683,7 +685,10 @@ def test_2_f06_prediction_ledger_reentry_and_void_5050(tmp_path: Path) -> None:
     assert r2["ok"] is False
 
     # VOID / 50-50 官方解析与结算释放槽位（不计入胜负 Brier 偏差）
-    pc = PolymarketClient(transport=lambda *_a: json.dumps({"closed": True, "outcomePrices": ["0.5", "0.5"]}))
+    pc = PolymarketClient(transport=lambda *_a: json.dumps({
+        "id": "M2", "closed": True, "umaResolutionStatus": "resolved",
+        "outcomes": ["Yes", "No"], "outcomePrices": ["0.5", "0.5"],
+    }))
     res_void = pc.fetch_market_resolution("M2")
     assert res_void is not None and res_void["closed"] is True
     assert res_void["resolved"] is True and res_void["is_void"] is True
@@ -1462,11 +1467,23 @@ def test_3b_p0_5_blind_validation_preserves_params_and_fails_closed(
     ext_panel = _make_synthetic_panel(n_syms=5, n_bars=200, interval_sec=3600, seed=99)
     monkeypatch.setattr(acd_mod, "load_rich_bars_many", lambda *a, **k: ext_panel)
 
+    blind_calls = []
+
     def _blind_boom(*a: Any, **k: Any) -> dict[str, Any]:
+        blind_calls.append(1)
         raise RuntimeError("blind pool crash")
 
     monkeypatch.setattr(acd_mod, "run_cross_market_blind_validation", _blind_boom)
+    # 仅改变盲池时，旧快照应先失效，不应重抽原输入。
+    revoked = disp.run_cycle_sync(market="crypto", interval="1h", force_sync=False, use_llm=False)
+    assert revoked["idle"] and revoked["requires_revalidation"] and not revoked["evolution"]["promoted"]
+    assert revoked["evolution"]["cumulative_trials"] == rep["evolution"]["cumulative_trials"]
+    assert not blind_calls
+    # 新的独立合成面板才能实际进入盲测异常分支。
+    panel_real_like = _make_synthetic_panel(n_syms=4, n_bars=400, interval_sec=3600, seed=56)
+    anchor = panel_real_like["SYM0"]
     rep_err = disp.run_cycle_sync(market="crypto", interval="1h", force_sync=False, use_llm=False)
+    assert blind_calls == [1]
     assert rep_err["evolution"]["cross_market_blind"]["status"] == "error"
     assert rep_err["evolution"]["promoted"] is False
 
@@ -1539,7 +1556,8 @@ def test_http_step_routes_reject_external_overrides(tmp_path: Path) -> None:
 
 # ============================================================================
 
-def test_1a_p0_1_live_broker_unresolved_and_okx_cid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("automatic_history", ["okx"], indirect=True)
+def test_1a_p0_1_live_broker_unresolved_and_okx_cid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, automatic_history) -> None:
     """[1A-P0-1] 现货 client_order_id 查单恢复、step_size 截断匹配、无证据仍 fail-closed、OKX 纯字母数字 <=32 cid。"""
     now = datetime(2026, 12, 21, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -1548,6 +1566,10 @@ def test_1a_p0_1_live_broker_unresolved_and_okx_cid(tmp_path: Path, monkeypatch:
     stored_bn: dict[str, dict[str, Any]] = {}
 
     def _bn_spot_tx(method: str, url: str, headers: dict, body: bytes | None, timeout: float):
+        if "/api/v3/exchangeInfo" in url:
+            return json.dumps({"symbols": [{"symbol": "BTCUSDT", "filters": [
+                {"filterType": "LOT_SIZE", "stepSize": "0.001"},
+            ]}]})
         if "/api/v3/account" in url:
             qty_str = "0.012" if stored_bn else "0"
             return json.dumps({
@@ -1595,6 +1617,18 @@ def test_1a_p0_1_live_broker_unresolved_and_okx_cid(tmp_path: Path, monkeypatch:
     b_bn_restart.sync()
     assert b_bn_restart.has_unresolved_intents() is False
     assert b_bn_restart.is_blocked() is False
+
+    # 缺失步长时实际委托量仍为 0.012345，不能根据不符的 0.012 回执推测已结算。
+    stored_bn.clear()
+    monkeypatch.setattr(bn_cli, "get_symbol_filters", lambda _: {})
+    ledger_unknown = tmp_path / "live_bn_unknown_step.json"
+    unknown = LiveBroker(bn_cli, ledger_path=ledger_unknown, clock=lambda: now)
+    with pytest.raises(BrokerError, match="timeout"):
+        unknown.submit_limit("BTCUSDT", "BUY", 0.012345, 50_000.0, client_intent_id="unknownstep")
+    restarted = LiveBroker(bn_cli, ledger_path=ledger_unknown, clock=lambda: now + timedelta(seconds=30))
+    with pytest.raises(BrokerError):
+        restarted.sync()
+    assert restarted.has_unresolved_intents()
 
     # (a-1b) 完全无查单接口的纯黑盒客户端仍必须 Fail-Closed 阻断，严禁凭空抹除 UNKNOWN 意图
     ledger_blind = tmp_path / "live_blind.json"
@@ -1685,14 +1719,14 @@ def test_1a_p0_1_live_broker_unresolved_and_okx_cid(tmp_path: Path, monkeypatch:
         return json.dumps({"code": "0", "data": []})
 
     okx = OKXSpotClient(api_key="k", api_secret="s", passphrase="p", transport=_fake_okx_transport)
-    monkeypatch.setattr("quant_system.engine.runner.get_vault_for_secrets_path", lambda _p: _DummyVault(enrolled=False, sealed=False))
+    monkeypatch.setattr("quant_system.engine.runner.get_vault_for_secrets_path", lambda _p: _DummyVault(enrolled=True, sealed=False))
     okx_broker = LiveBroker(okx, ledger_path=tmp_path / "okx_live_ledger.json", clock=lambda: now)
     okx_broker.sync()
     runner = TradingRunner(
         mode="live",
         broker=okx_broker,
-        market_client=_DummyMarketClient({}),
-        settings=Settings(mode="live", universe=("BTCUSDT",)),
+        market_client=okx,
+        settings=Settings(mode="live", universe=("BTCUSDT",), strategy_mode="core_index", capital_usd=100.0),
         journal=Journal(tmp_path / "logs"),
         status_path=tmp_path / "status.json",
         kill_switch_path=tmp_path / "KILL_SWITCH",
@@ -1786,7 +1820,7 @@ def test_1a_p0_2_paper_broker_locked_concurrency_and_low_price_precision(tmp_pat
 
 
 def test_1a_p0_3_velocity_breaker_preserves_hard_stop_and_exit_reject_blocks_entry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, automatic_history
 ) -> None:
     """[1A-P0-3] 9 笔硬止损 SELL 豁免流速熔断与金库封存；退场 SELL 被拒必须阻断同周期新开仓 BUY。"""
     now = datetime(2026, 12, 21, 15, 30, 0, tzinfo=timezone.utc)
@@ -1845,7 +1879,8 @@ def test_1a_p0_3_velocity_breaker_preserves_hard_stop_and_exit_reject_blocks_ent
         mode="live",
         broker=broker_a,
         market_client=_DummyMarketClient(quotes),
-        settings=Settings(mode="live", universe=tuple(syms), intraday_stop_loss_pct=0.05),
+        settings=Settings(mode="live", universe=tuple(syms), intraday_stop_loss_pct=0.05,
+                          strategy_mode="core_index", capital_usd=100.0),
         journal=Journal(tmp_path / "logs_a"),
         status_path=tmp_path / "status_a.json",
         kill_switch_path=ks_path,
@@ -2136,9 +2171,11 @@ def test_1b_p0_b2_okx_gate_kucoin_contract_unit_confusion(tmp_path: Path) -> Non
 
     class _MockOKXBTCFallback:
         _meta_cache = {"BTCUSDT": {"ct_val": 0.01}}
+        filled = 0.0
 
         def get_entry_order_status(self, symbol: str, *, order_id: str | None = None, client_order_id: str | None = None):
-            return {"found": True, "status": "FILLED", "terminal": True, "filled_quantity": 0.0, "order_id": "OBTC"}
+            return {"found": True, "status": "FILLED", "terminal": True, "filled_quantity": self.filled,
+                    "order_id": "OBTC", "symbol": symbol, "client_order_id": "AXBTC1", "side": "BUY", "quantity": 1.0}
 
         def list_open_orders(self, symbol: str | None = None):
             return []
@@ -2156,8 +2193,18 @@ def test_1b_p0_b2_okx_gate_kucoin_contract_unit_confusion(tmp_path: Path) -> Non
         "client_order_id": "AXBTC1", "confirmed_filled_qty": 0.0,
         "baseline_position_known": True, "baseline_position_long": 0.0, "baseline_position_short": 0.0,
     }
+    btc = _MockOKXBTCFallback()
+    # 只有仓位变化而查单显示零成交，不能拿整笔持仓代替本单成交量。
+    assert not _reconcile_crypto_pending_intent(
+        btc, fsm, "BTCUSDT", intent_btc,
+        rt_cfg=load_runtime_config(tmp_path / "nonexistent_cfg.json"),
+        live_executions=[], live_errors=[], step_events=[],
+    )
+    assert reduced_btc == []
+    assert "BTCUSDT" in fsm.state["pending_live_intents"]
+    btc.filled = 1.0
     _reconcile_crypto_pending_intent(
-        _MockOKXBTCFallback(), fsm, "BTCUSDT", intent_btc,
+        btc, fsm, "BTCUSDT", intent_btc,
         rt_cfg=load_runtime_config(tmp_path / "nonexistent_cfg.json"),
         live_executions=[], live_errors=[], step_events=[],
     )
@@ -2169,7 +2216,8 @@ def test_1b_p0_b2_okx_gate_kucoin_contract_unit_confusion(tmp_path: Path) -> Non
         _meta_cache = {"DOGEUSDT": {"ct_val": 1000.0}}
 
         def get_entry_order_status(self, symbol: str, *, order_id: str | None = None, client_order_id: str | None = None):
-            return {"found": True, "status": "CANCELED", "terminal": True, "filled_quantity": 0.0, "order_id": "ODOGE"}
+            return {"found": True, "status": "CANCELED", "terminal": True, "filled_quantity": 10_000.0,
+                    "order_id": "ODOGE", "symbol": symbol, "client_order_id": "AXDOGE1", "side": "BUY", "quantity": 20_000.0}
 
         def list_open_orders(self, symbol: str | None = None):
             return []
@@ -2278,10 +2326,11 @@ def test_1b_p0_b3_sync_dynamic_stop_order_broken() -> None:
         def place_stop_market_order(self, **kwargs: Any) -> dict[str, Any]:
             self._seq += 1
             placed_stops.append(float(kwargs["stop_price"]))
-            return {"orderId": f"SL-{self._seq}"}
+            return {"orderId": f"SL-{self._seq}", "status": "NEW"}
 
-        def cancel_order(self, sym: str, oid: str) -> None:
+        def cancel_order(self, sym: str, oid: str) -> dict[str, str]:
             canceled_stops.append(oid)
+            return {"orderId": oid, "status": "CANCELED"}
 
     stop_mgr = PrivateExecutionSyncManager("binance")
     fake_ex = _FakeLiveStopEx()
@@ -2649,13 +2698,18 @@ def test_4_p1_9_options_chain_blocks_path_traversal(tmp_path: Path, monkeypatch:
 
 
 def test_4_p1_12_collect_unified_positions_preserves_alpha_doc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """[4-P1-12] _collect_unified_positions 必须复用 _load_core_docs 的 _alpha_doc 而非置空覆盖。"""
+    """未手填路径时，从当前交易所的模拟账户文件恢复持仓，拒绝借用旧全局文件。"""
     rt = tmp_path / "rt_p1_12"
     rt.mkdir(parents=True, exist_ok=True)
     _assert_isolated_path(rt)
-    (rt / "alpha_x_state.json").write_text(
+    monkeypatch.setattr("quant_system.paths.CRYPTO_ROOT_DIR", rt)
+    (rt / "binance").mkdir()
+    (rt / "config.json").write_text(json.dumps({"venue": "binance"}), encoding="utf-8")
+    (rt / "binance" / "alpha_x_state.json").write_text(
         json.dumps(
             {
+                "venue": "binance",
+                "execution_mode": "paper",
                 "equity_usd": 12_345.0,
                 "positions": {
                     "BTCUSDT": {
@@ -2679,6 +2733,7 @@ def test_4_p1_12_collect_unified_positions_preserves_alpha_doc(tmp_path: Path, m
 
     class _SrvDefaultAlphaNone:
         alpha_state_path = None
+        runtime_config_path = rt / "config.json"
         status_path = rt / "status.json"
         paper_ledger_path = rt / "paper_ledger.json"
         risk_radar_path = rt / "risk_radar.json"
@@ -2691,6 +2746,8 @@ def test_4_p1_12_collect_unified_positions_preserves_alpha_doc(tmp_path: Path, m
     assert len(crypto_positions) == 1
     assert crypto_positions[0]["symbol"] == "BTCUSDT"
     assert meta["crypto_nav_usd"] == pytest.approx(12_345.0)
+    (rt / "config.json").write_text(json.dumps({"venue": "bybit"}), encoding="utf-8")
+    assert not _collect_unified_positions(_SrvDefaultAlphaNone())[0]
 
 
 def test_5_p0_1_2_backend_desktop_contract_aligned(
@@ -2753,12 +2810,22 @@ def test_5_p0_1_2_backend_desktop_contract_aligned(
 
         c_av, b_av = _http_json(port, "POST", "/api/security/audit-verify", {}, headers=hdrs)
         assert c_av == 200 and b_av["audit_chain"]["verify"]["valid"] is False
-        risk_cs = (REPO_ROOT / "desktop-win" / "PrismQuantDesktop" / "Views" / "RiskVaultView.cs").read_text(encoding="utf-8")
+        desktop = REPO_ROOT / "desktop-win" / "PrismQuantDesktop"
+        risk_cs = (desktop / "Views" / "RiskVaultView.cs").read_text(encoding="utf-8")
+        vault_cs = (desktop / "Controls" / "VaultPane.cs").read_text(encoding="utf-8")
+        assert "VaultPane.Audit(result)" in risk_cs
+        assert 'result.Data.GetObj("audit_chain").GetObj("verify")' in vault_cs
+        assert '!MarketChannel.Confirmed(check, "valid")' in vault_cs
+        risk_cs += vault_cs
         assert 'res.Data.GetBool(true, "valid", "ok")' not in risk_cs
         assert "audit_chain" in risk_cs and "verify" in risk_cs and "valid" in risk_cs
 
         # 3) SettingsView.cs 对齐 schwab_client_id / schwab_client_secret / session_id / master_password + totp_code
-        settings_cs = (REPO_ROOT / "desktop-win" / "PrismQuantDesktop" / "Views" / "SettingsView.cs").read_text(encoding="utf-8")
+        settings_cs = (desktop / "Views" / "SettingsView.cs").read_text(encoding="utf-8")
+        assert "new VaultPane(_host)" in settings_cs
+        for part in ("Fields", "Writes", "Navigation"):
+            settings_cs += (desktop / "Views" / "Settings" / f"SettingsView.{part}.cs").read_text(encoding="utf-8")
+        settings_cs += vault_cs
         assert "new { passphrase = pw, password = pw }" not in settings_cs
         assert "master_password" in settings_cs and "totp_code" in settings_cs
         assert "schwab_client_id" in settings_cs and "schwab_client_secret" in settings_cs
@@ -2782,14 +2849,24 @@ def test_5_p0_1_2_backend_desktop_contract_aligned(
         otp_next = compute_totp(totp_sec, timestamp=base_ts + 30.0)
         monkeypatch.setattr("quant_system.security.sovereign_vault.time.time", lambda: base_ts + 30.0)
         monkeypatch.setattr("quant_system.security.totp_qr.time.time", lambda: base_ts + 30.0)
+        factors = {"auth_method": "password", "master_password": "VaultStrongPassword!99", "totp_code": otp_next}
         c_unseal_ok, b_unseal_ok = _http_json(
             port,
             "POST",
             "/api/security/unseal",
-            {"auth_method": "password", "master_password": "VaultStrongPassword!99", "totp_code": otp_next},
+            factors,
             headers=hdrs,
         )
         assert c_unseal_ok == 200 and b_unseal_ok["ok"] is True
+
+        # 解封金库不能代替恢复急停。换策略还需在测试服务上显式解除急停。
+        denied, denial = _http_json(port, "POST", "/api/settings",
+                                    {"config": {"strategy_mode": "etf_dual_momentum"}}, headers=hdrs)
+        assert denied == 403 and denial["code"] == "KILL_SWITCH_ACTIVE"
+        monkeypatch.setattr("quant_system.security.sovereign_vault.time.time", lambda: base_ts + 60.0)
+        resume = {**factors, "totp_code": compute_totp(totp_sec, timestamp=base_ts + 60.0)}
+        resumed, result = _http_json(port, "POST", "/api/resume", resume, headers=hdrs)
+        assert resumed == 200 and result["ok"] is True
 
         c_set, b_set = _http_json(
             port,

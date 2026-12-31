@@ -6,6 +6,8 @@ namespace PrismQuantDesktop.Services;
 public sealed class HomeLayoutConfig
 {
     public string Preset { get; set; } = "all_in_one"; // all_in_one | intraday_radar | clean_equity
+    public string StockSource { get; set; } = "auto";
+    public string CryptoSource { get; set; } = "auto";
     public bool ShowStrategies { get; set; } = true;
     public bool ShowEquity { get; set; } = true;
     public bool ShowRiskCard { get; set; } = true;

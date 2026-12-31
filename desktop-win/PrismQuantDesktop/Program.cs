@@ -19,7 +19,7 @@ internal static class Program
     {
         // 单实例守卫必须在启动 Avalonia Dispatcher 之前完成：
         // 若已有实例运行（含托盘后台常驻），立即发信号唤醒主窗并静默退出，绝不触发 Dispatcher shut down 崩溃。
-        using var singleMutex = new Mutex(true, SingleInstanceMutexName, out bool createdNew);
+        using var singleMutex = new Mutex(true, args is ["--preview-guide"] ? null : SingleInstanceMutexName, out bool createdNew);
         if (!createdNew)
         {
             try
@@ -41,6 +41,7 @@ internal static class Program
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<App>()
             .UsePlatformDetect()
+            .With(Services.FontManagerService.Options)
             .ConfigureFonts(fm =>
             {
                 // 外置 MiSans（不嵌入 DLL，仅磁盘单份 + 按字重懒加载）；缺失时 FontFamily 链自动回落微软雅黑 UI

@@ -309,7 +309,8 @@ def test_binance_stream_hedge_mode_does_not_overwrite_legs() -> None:
         rest_call=lambda m, p: {"listenKey": "lk-1"},
         connect_fn=lambda h, p, t: _FakeSocket([]),
     )
-    now_ms = int(time.time() * 1000)
+    # 先开仓，一秒后平掉空仓。两条回报都必须已发生。
+    now_ms = int(time.time() * 1000) - 1000
     msg_open = {
         "e": "ACCOUNT_UPDATE",
         "E": now_ms,
@@ -343,7 +344,7 @@ def test_binance_stream_handshake_leftover_fragmented_frames_and_listen_key_expi
     rest_calls: list[tuple[str, str]] = []
     got_events: list[Any] = []
     got_second = threading.Event()
-    now_ms = int(time.time() * 1000)
+    now_ms = int(time.time() * 1000) - 2000
 
     first_payload = json.dumps(
         {
@@ -501,7 +502,7 @@ def test_live_reconcile_seeds_private_ws_merges_incrementally_and_handles_degrad
                 quantity=1.5,
                 entry_price=50000.0,
                 unrealized_pnl=0.0,
-                event_ts_ms=int(time.time() * 1000),
+                event_ts_ms=1_099_000,  # 与两次对账使用同一时钟，落在第 1000 和 1100 秒之间。
             )
         ]
     )

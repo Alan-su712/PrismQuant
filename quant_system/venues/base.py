@@ -15,12 +15,13 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal, DecimalException, localcontext, ROUND_CEILING, ROUND_FLOOR
 from typing import Any, Callable, Protocol, Sequence, runtime_checkable
 
 from quant_system.broker.base import BrokerError, OpenOrder, Position, Quote
 from quant_system.data.bars import Bar
 from quant_system.engine.journal import sanitize_text
-from quant_system.io_utils import ensure_utc
+from quant_system.io_utils import ensure_utc, quantize_floor_step
 
 MAX_HTTP_RESPONSE_BYTES = 8_388_608
 _DEFAULT_HARDENED_SSL_CTX: ssl.SSLContext | None = None
@@ -41,6 +42,13 @@ TransportFn = Callable[[str, str, dict[str, str], bytes | None, float], Any]
 
 _CRYPTO_SEP_RE = re.compile(r"^([A-Z0-9]{2,12})[-/_](USDT|USDC|USD|BTC|ETH)$")
 _CRYPTO_CONCAT_RE = re.compile(r"^([A-Z0-9]{2,12})(USDT|USDC)$")
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpotPosition(Position):
+    """总量参与敞口核算，现货卖单另受场内可用数量限制。"""
+
+    available_quantity: float
 
 
 @dataclass(frozen=True)
@@ -123,6 +131,189 @@ def to_float(value: Any, default: float = 0.0) -> float:
     except (TypeError, ValueError):
         return default
     return num if math.isfinite(num) else default
+
+
+def spot_available(balance: Any, held: Any = 0) -> float:
+    """先按原始十进制余额扣冻结量，再转回既有接口；不能因向上舍入多买或多卖。"""
+    try:
+        total, frozen = Decimal(str(balance)), Decimal(str(held))
+        if not total.is_finite() or not frozen.is_finite() or not 0 <= frozen <= total:
+            raise ValueError
+        with localcontext() as ctx:
+            ctx.rounding = ROUND_FLOOR
+            free = total - frozen
+        amount = float(free)
+        if not math.isfinite(amount):
+            raise ValueError
+        return math.nextafter(amount, 0.0) if Decimal(str(amount)) > free else amount
+    except (DecimalException, ValueError, OverflowError) as exc:
+        raise BrokerError("blocked", "现货可用金额或数量无效") from exc
+
+
+def verified_spot_open_orders(
+    rows: Any, quantity_key: str, *, id_key: str = "orderId", symbol_key: str = "symbol",
+) -> list[dict[str, Any]]:
+    """仅明确的空列表表示没有挂单，损坏的行不能静默丢弃。"""
+    if not isinstance(rows, list):
+        raise BrokerError("blocked", "现货挂单列表无效")
+    for row in rows:
+        if (not isinstance(row, dict) or type(row.get(id_key)) not in (int, str) or not str(row[id_key]).strip()
+                or not isinstance(row.get(symbol_key), str) or not row[symbol_key].strip()
+                or str(row.get("side")).strip().upper() not in {"BUY", "SELL"}
+                or to_float(row.get(quantity_key)) <= 0):
+            raise BrokerError("blocked", "现货挂单身份、方向或数量无效")
+        # 必须在通用标的归一化之前核对，防止合约代码变为同名现货。
+        if (row[symbol_key].strip().upper().endswith(("-SWAP", "USDTM"))
+                or any(str(row[key]).strip().upper() != "SPOT" for key in ("instType", "category") if key in row)):
+            raise BrokerError("blocked", "现货挂单产品类型不符")
+    return rows
+
+
+def confirmed_fill(value: Any, status: Any = "") -> float:
+    """缺失、负数或非有限值不能证明零成交，交由上层保留未决状态。"""
+    filled = to_float(value, -1.0)
+    if filled < 0:
+        # 已核实身份的成交、改单信息仍须传递给账本，不得在异常处理中丢掉成交性质。
+        if str(status).upper() in {"PARTIALLY_FILLED", "PARTIALLYFILLED", "PARTIAL_FILL", "REPLACED", "FILLED"}:
+            return -1.0
+        raise BrokerError("other", "查单未返回有效累计成交量")
+    return filled
+
+
+def _matches_spot_limit(row: dict, price: float | None) -> bool:
+    """只核对场馆明确返回的原始限价与类型，不拿成交均价代替委托价。"""
+    prices = {to_float(row[k]) for k in ("price", "px") if k in row}
+    return (all(str(row[k]).strip().upper() == "LIMIT" for k in ("type", "orderType", "ordType") if k in row)
+            and (not prices or (len(prices) == 1 and min(prices) > 0 and (price is None or price in prices))))
+
+
+def verify_order_terms(row: dict, expected: dict | None, quantity_key: str, client_key: str) -> None:
+    """回执包含方向、原始委托量或客户单号时，必须与本地已知值一致。"""
+    if not expected:
+        return
+    if client_key != "cOID" and expected.get("limit_price") and not _matches_spot_limit(row, expected["limit_price"]):
+        raise BrokerError("other", "现货查单类型或原始限价与实发委托不符")
+    if "side" in row and str(row["side"]).strip().upper() != expected["side"]:
+        raise BrokerError("other", "回执方向与原订单不符")
+    if quantity_key in row and to_float(row[quantity_key], -1) != expected["quantity"]:
+        raise BrokerError("other", "回执委托量与实发数量不符")
+    cid = expected.get("client_intent_id")
+    if cid and client_key in row:
+        if client_key == "text":
+            raw = "".join(ch for ch in cid if ch.isalnum() or ch in {"-", "_", "."})
+            cid = raw[:28] if raw.startswith("t-") else f"t-{raw[:26]}"
+        elif client_key == "clientOid":
+            cid = cid[:40]
+        elif client_key == "cOID":
+            cid = cid[:48]
+        if row[client_key] != cid:
+            raise BrokerError("other", "回执客户单号与原订单不符")
+
+
+def spot_limit_terms(
+    client: Any, symbol: str, side: str, qty: float, price: float, report: Any = None,
+) -> tuple[str, str]:
+    """风控和发送共用同一规整规则。数量和买价向下，卖价向上，不放宽原始限价。"""
+    venue = getattr(client, "venue_id", "")
+    filters = client.get_symbol_filters(to_venue_symbol(symbol, venue)) if venue == "binance" else {}
+    fine = venue in {"binance", "bybit", "okx"}
+    qty_digits = 8 if fine and qty < 0.001 else 6
+    price_digits = 8 if fine and price < 0.01 else 6
+    amount, size = quantize_floor_step(qty, filters.get("step_size"), fallback_decimals=qty_digits)
+    if amount <= 0 or amount > qty or amount < to_float(filters.get("min_qty")) or round(amount, 8) != amount:
+        raise BrokerError("rejected", "现货委托数量规整后无效或不足最小数量 minQty")
+    tick = filters.get("tick_size")
+    if side.upper() == "SELL" and math.isfinite(price) and price > 0:
+        step = Decimal(str(tick)) if to_float(tick) > 0 else Decimal(1).scaleb(-price_digits)
+        units = (Decimal(str(price)) / step).to_integral_value(rounding=ROUND_CEILING)
+        price_text = format((units * step).normalize(), "f")
+    else:
+        _, price_text = quantize_floor_step(price, tick, fallback_decimals=price_digits)
+    limit = to_float(price_text)
+    if limit <= 0 or (limit < price if side.upper() == "SELL" else limit > price):
+        raise BrokerError("rejected", "现货限价经精度规整后无效或越界")
+    if report is not None:
+        report(amount, sent_price=limit)
+    return size, price_text
+
+
+def valid_exchange_order_id(value: Any) -> bool:
+    """整数委托号必须为正，保留带字母或分隔符的原生编号。"""
+    if type(value) is int:
+        return value > 0
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if text.isdecimal():
+        return text.isascii() and bool(text.strip("0"))
+    return (bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", text))
+            and not re.fullmatch(r"[0-9]+\.[0-9]+", text)
+            and text.lower() not in {"none", "null", "true", "false", "nan", "inf"})
+
+
+def verified_spot_submission(
+    row: Any, symbol: str, side: str, quantity: float, client_id: str | None, *,
+    quantity_key: str, client_key: str, fill_key: str, report: Any, price: float,
+    symbol_key: str = "symbol", id_key: str = "orderId", status_key: str = "status",
+    rejected: bool = False,
+) -> str:
+    """下单回执可以只有编号，显式返回的身份不得冲突。丢编号前也须保存已报告的成交。"""
+    if not isinstance(row, dict):
+        raise BrokerError("other", "下单未返回唯一回执，须查单确认")
+    status = str(row.get(status_key) or "").strip().upper()
+    if status in {"PARTIALLYFILLED_CANCELED", "PARTIALLYFILLEDCANCELED", "PARTIAL_FILL"}:
+        status = "PARTIALLY_FILLED"
+    elif status in {"FULL_FILL", "CLOSED", "FINISHED"}:
+        status = "FILLED"
+    elif fill_key == "dealSize" and row.get("isActive") is False and row.get("cancelExist") is False:
+        status = "FILLED"
+    filled = to_float(row.get(fill_key), -1.0) if fill_key in row else 0.0
+    if (str(row.get(symbol_key, symbol)).strip().upper() != symbol
+            or str(row.get("side", side)).strip().upper() != side.upper()
+            or not _matches_spot_limit(row, price)
+            or to_float(row.get(quantity_key, quantity), -1.0) != quantity
+            or (client_id and row.get(client_key, client_id) != client_id)
+            or (status == "REJECTED" and row.get(id_key) is not None)
+            or (filled < 0 and row.get(fill_key) is not None)
+            or filled > quantity or (status == "FILLED" and fill_key in row and filled != quantity)
+            or (rejected and (row.get(id_key) or filled != 0 or "FILL" in status))):
+        if report:
+            report(quantity, "CONFLICT")
+        raise BrokerError("other", "下单回执与实发委托冲突，须核对")
+    if rejected:
+        raise BrokerError("rejected", "交易所已明确拒绝该委托")
+    if report:
+        report(quantity, status, quantity if status == "FILLED" else filled)
+    oid = row.get(id_key)
+    if not valid_exchange_order_id(oid):
+        raise BrokerError("other", "下单回执缺少有效订单编号，须查单确认")
+    return str(oid).strip()
+
+
+def verified_spot_order(
+    row: Any, native_symbol: str, order_id: str | None = None, *,
+    id_key: str = "orderId", symbol_key: str = "symbol", client_ref: tuple[str, str] | None = None,
+) -> dict[str, Any]:
+    """仅接受唯一且身份相符的现货回报。原生交易对须直接核对，避免合约代码被归一成现货。"""
+    if isinstance(row, list) and len(row) == 1:
+        row = row[0]
+    if not isinstance(row, dict):
+        raise BrokerError("other", "查单未返回唯一订单")
+    oid, symbol = row.get(id_key), row.get(symbol_key)
+    if (not valid_exchange_order_id(oid) or not isinstance(symbol, str)
+            or not symbol.strip() or symbol.strip().upper() != native_symbol):
+        raise BrokerError("other", "查单缺失订单编号或交易对不符")
+    if client_ref is None:
+        if str(oid).strip() != order_id:
+            raise BrokerError("other", "查单返回的订单编号与请求不符")
+    elif row.get(client_ref[0]) != client_ref[1]:
+        raise BrokerError("other", "查单返回的客户订单编号与请求不符")
+    elif not _matches_spot_limit(row, None):
+        raise BrokerError("other", "客户号对应订单不是有效限价委托")
+    elif "px" in row and "price" not in row:
+        # 客户号补查统一传回原始限价，不能把已核实的别名当成缺报的零值。
+        return {**row, "price": row["px"]}
+    return row
 
 
 def ms_to_utc(raw: Any, fallback: datetime | None = None) -> datetime:
@@ -390,6 +581,16 @@ def _proxy_route_for(target_url: str):
 
 def _resolve_live_proxies(target_url: str = "") -> dict[str, str]:
     """实时读取最新代理配置（2 秒轻量缓存 + 本机死代理 80ms 剔除 + 代理拓扑切换自动清连接池）。"""
+    from quant_system.net.market_proxy import external_proxy
+
+    try:
+        pin = external_proxy(target_url)
+    except ConnectionError:
+        # 绑定已失效，不能继续使用旧代理池或缓存的直连池。
+        close_all_http_pools()
+        raise
+    if pin:
+        return {"http": pin, "https": pin}
     if target_url and _is_local_host(target_url):
         return {}
     route = _proxy_route_for(target_url)
@@ -468,22 +669,18 @@ def open_url_live(
     eff_ssl = ssl_context
     if eff_ssl is None and scheme_l == "https":
         eff_ssl = _get_default_hardened_ssl_context()
-    effective_proxies = proxies if proxies is not None else _resolve_live_proxies(target_url)
-    handlers: list[Any] = [urllib.request.ProxyHandler(effective_proxies)]
-    if eff_ssl is not None:
-        handlers.append(urllib.request.HTTPSHandler(context=eff_ssl))
-    opener = urllib.request.build_opener(*handlers)
-    try:
-        return opener.open(req, timeout=timeout)
-    except (urllib.error.URLError, TimeoutError, OSError) as err:
-        # 仅当代理隧道不可达/断开且为只读请求时，自动降级直连兜底
-        method = (req.get_method() if isinstance(req, urllib.request.Request) else "GET").upper()
-        if effective_proxies and method in _IDEMPOTENT_HTTP_METHODS and _is_proxy_transport_failure(err):
-            direct_handlers: list[Any] = [urllib.request.ProxyHandler({})]
-            if eff_ssl is not None:
-                direct_handlers.append(urllib.request.HTTPSHandler(context=eff_ssl))
-            return urllib.request.build_opener(*direct_handlers).open(req, timeout=timeout)
-        raise
+    from quant_system.net.market_proxy import external_proxy
+
+    # 本地回环也不得跟随跳转进入外网。外部请求必须通过已绑定的专用通道。
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    request = urllib.request.Request(req) if isinstance(req, str) else req
+    if pin := external_proxy(target_url):
+        request.set_proxy(urllib.parse.urlparse(pin).netloc, "http")
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect(),
+                                      urllib.request.HTTPSHandler(context=eff_ssl)).open(request, timeout=timeout)
 
 
 _DEFAULT_OPEN_URL_LIVE = open_url_live
@@ -574,6 +771,7 @@ def make_json_transport(
     ssl_context: ssl.SSLContext | None = None,
     max_bytes: int = MAX_HTTP_RESPONSE_BYTES,
     retries: int = 2,
+    required_tunnel: int | None = None,
 ) -> TransportFn:
     """构建低延迟安全 JSON 传输器（优先进程级 httpx Keep-Alive 长连接池、动态代理感知、仅只读重试防下单重放、本机直连保护）。"""
 
@@ -610,7 +808,8 @@ def make_json_transport(
         except (httpx.ConnectError, httpx.ProxyError, httpx.ConnectTimeout, httpx.RemoteProtocolError, httpx.ReadTimeout) as err:
             # 发生连接/代理/读超时立即淘汰损坏池，防止半开僵死 Keep-Alive 连接污染后续重试
             _evict_httpx_pool(proxy_url, ssl_context)
-            if proxy_url and is_idempotent and _is_proxy_transport_failure(err):
+            from quant_system.net.market_proxy import external_proxy
+            if required_tunnel is None and proxy_url and is_idempotent and not external_proxy(url) and _is_proxy_transport_failure(err):
                 # 同步失效代理缓存，避免后续请求继续撞死代理
                 global _PROXY_CACHE_TS
                 with _PROXY_CACHE_LOCK:
@@ -665,8 +864,22 @@ def make_json_transport(
         for attempt in range(max_attempts):
             try:
                 proxies = _resolve_live_proxies(url)
+                if required_tunnel is not None:
+                    from quant_system.net.market_proxy import read_pin, tunnel_port, tunnel_ready
+
+                    if (not required_tunnel or proxies.get("https") != f"http://127.0.0.1:{required_tunnel}"
+                            or tunnel_port(read_pin()) != required_tunnel or not tunnel_ready(required_tunnel)):
+                        raise BrokerError("blocked", "委托隧道已变化或不可用")
+                    if not is_idempotent:
+                        from quant_system.venues.crypto_protocol import recheck_spot_submission
+
+                        recheck_spot_submission()
                 if use_httpx:
-                    return _open_httpx(verb, url, req_headers, body, timeout, proxies, is_idempotent)
+                    result = _open_httpx(verb, url, req_headers, body, timeout, proxies, is_idempotent)
+                    from quant_system.net.market_proxy import external_proxy
+                    if is_idempotent and (pin := external_proxy(url)) and pin != proxies.get("https"):
+                        raise BrokerError("network", "行情代理已切换")
+                    return result
                 req = urllib.request.Request(url, data=body, headers=req_headers, method=verb)
                 return _open_urllib(req, timeout, proxies)
             except BrokerError as err:

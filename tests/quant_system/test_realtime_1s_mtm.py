@@ -18,6 +18,90 @@ from quant_system.prism_core.realtime.mtm_service import (
 from quant_system.runtime_config import UserRuntimeConfig, save_runtime_config
 
 
+def test_schwab_watchlist_preserves_quote_time_and_change(monkeypatch, tmp_path):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from quant_system.broker.base import Quote
+    from quant_system.dashboard import routes_trading_settings as routes
+    from quant_system.prism_core.realtime import mtm_service
+
+    stamp = datetime(2024, 1, 2, 9, 30, tzinfo=timezone.utc)
+    quote = Quote("QQQ", 675.30, 675.33, 675.37, stamp, prev_close=680.82, change_pct=-0.80, net_change=-5.45)
+    feed = TradFiRealtimeFeed("schwab", ("QQQ",))
+    feed._schwab_client = SimpleNamespace(quotes=lambda symbols, **kw: {"QQQ": quote})
+    monkeypatch.setattr(mtm_service, "_fetch_yahoo_chart_price", lambda *a, **kw: None)
+    monkeypatch.setattr(mtm_service, "get_tradfi_realtime_feed", lambda *a, **kw: feed)
+    monkeypatch.setattr(routes, "_read_json_cached", lambda *_: {})
+    monkeypatch.setattr(routes, "load_runtime_config", lambda *_: UserRuntimeConfig(venue="schwab"))
+    srv = SimpleNamespace(runtime_config_path=tmp_path, status_path=tmp_path, paper_ledger_path=tmp_path)
+    responses = []
+    handler = SimpleNamespace(_send_json=lambda data, status: responses.append((data, status)))
+    _, feed._ticks = feed._fetch_once(["QQQ"])
+    assert routes.handle_trading_get(handler, srv, "/api/realtime/mtm", {"domain": ["tradfi"]})
+    data, status = responses[0]
+    assert status == 200
+    top = data["quotes"]["QQQ"]
+    assert top["ts_ms"] == int(stamp.timestamp() * 1000)
+    assert top["source"] == "schwab_live"
+    assert top["price"] == 675.37
+    assert top["prev_close"] == 680.82
+    assert top["change_pct"] == -0.80
+
+
+def test_schwab_watchlist_uses_latest_trade_without_affecting_execution(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from quant_system import calendar
+    from quant_system.broker.schwab_client import SchwabClient
+    from quant_system.prism_core.realtime import mtm_service
+
+    now = datetime(2024, 1, 2, 9, 30, tzinfo=timezone.utc)
+    stamp = int(now.timestamp() * 1000)
+    raw = {"symbol": "QQQ", "realtime": True,
+           "quote": {"bidPrice": 679.72, "askPrice": 679.74, "closePrice": 680.82,
+                     "quoteTime": stamp - 1000, "tradeTime": stamp - 4000, "lastPrice": 679.73},
+           "extended": {"bidPrice": 675.30, "askPrice": 675.33, "quoteTime": stamp - 2000,
+                        "tradeTime": stamp, "lastPrice": 675.37}}
+    monkeypatch.setattr(calendar, "us_session_phase", lambda _: "overnight")
+    monkeypatch.setattr(mtm_service, "_fetch_yahoo_chart_price", lambda *a, **kw: None)
+    client = SchwabClient(clock=lambda: now)
+    monkeypatch.setattr(client, "_call_client", lambda *a, **kw: SimpleNamespace(json=lambda: {"QQQ": raw}))
+    feed = TradFiRealtimeFeed("schwab", ("QQQ",))
+    feed._schwab_client = client
+    _, quotes = feed._fetch_once(["QQQ"])
+    assert quotes["QQQ"]["price"] == 675.37
+    assert quotes["QQQ"]["change_pct"] == -0.8
+    assert quotes["QQQ"]["quote_time_ms"] == stamp
+    for strict in (False, True):
+        q = client.quotes(["QQQ"], require_realtime=strict)["QQQ"]
+        assert q.last == 679.73
+        assert int(q.timestamp.timestamp() * 1000) == stamp - 1000
+    raw["extended"]["symbol"] = "SPY"
+    assert feed._fetch_once(["QQQ"])[1]["QQQ"]["price"] == 679.73
+    del raw["quote"]["lastPrice"]
+    raw["quote"]["mark"] = 679.74
+    assert not feed._fetch_once(["QQQ"])[1]
+
+
+def test_public_fallback_uses_matching_bar_time(monkeypatch):
+    from io import BytesIO
+
+    from quant_system.prism_core.realtime import mtm_service
+    from quant_system.venues import base
+
+    series = {"meta": {"regularMarketPrice": 102, "regularMarketTime": 1704153600, "previousClose": 100},
+              "timestamp": [1704153660, 1704153720], "indicators": {"quote": [{"close": [101, None]}]}}
+    monkeypatch.setattr(base, "open_url_live", lambda *a, **kw: BytesIO(json.dumps(
+        {"chart": {"result": [series]}}).encode()))
+    tick = mtm_service._fetch_yahoo_chart_price("QQQ")
+    assert tick["price"] == 101 and tick["change_pct"] == 1
+    assert tick["quote_time_ms"] == 1704153660000
+    del series["timestamp"]
+    assert mtm_service._fetch_yahoo_chart_price("QQQ")["quote_time_ms"] == 0
+
+
 def test_overlay_crypto_realtime_mtm_long_and_short_exact_math() -> None:
     """验证加密逐仓多空持仓、账户净值、收益率与矩阵标记价随实时 WS tick 精确重算。"""
     ax_state = {

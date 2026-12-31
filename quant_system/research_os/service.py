@@ -51,6 +51,7 @@ from quant_system.research_os.factor_lab import (
 )
 from quant_system.research_os.footprint_engine import run_footprint_analysis_service
 from quant_system.research_os.hmm_regime import (
+    CAUSAL_HMM_VERSION,
     REGIME_META,
     canonicalize_market,
     decompose_strategy_by_regime,
@@ -121,6 +122,25 @@ def _warehouse_fingerprint(warehouse_path: Path) -> tuple[str, int, int]:
     except OSError:
         pass
     return resolved_str, 0, 0
+
+
+def _warehouse_generation(stamp: tuple[str, int, int]) -> tuple[int, int, int] | None:
+    """主文件被替换、写前日志未合并或状态不可验证时，不得沿用旧研究结果。"""
+    path, mtime, size = stamp
+    if mtime <= 0 or size <= 0:
+        return None
+    try:
+        os.stat(path + ".wal")
+    except FileNotFoundError:
+        try:
+            info = os.stat(path)
+        except OSError:
+            return None
+        if (info.st_mtime_ns, info.st_size) == (mtime, size):
+            return info.st_dev, info.st_ino, info.st_ctime_ns
+    except OSError:
+        return None
+    return None
 
 
 def _track_cache_dir(cache_dir: Path) -> None:
@@ -260,6 +280,11 @@ def _run_cached_research_op(
     """统一 L1 内存 + L2 磁盘持久化（含仓库路径与 DuckDB 文件指纹校验）+ 循环重竞争单飞锁封装。"""
     wh_fp = _warehouse_fingerprint(warehouse_path)
     resolved_wh, mtime_ns, size = wh_fp
+    if kind in {"fac", "reg", "sim"}:
+        generation = _warehouse_generation(wh_fp)
+        if generation is None:
+            return compute_fn()
+        cache_key = (CAUSAL_HMM_VERSION, generation, *cache_key)
     mem_key = (kind, resolved_wh, (mtime_ns, size), cache_key)
     disk_path = _disk_cache_path(kind, cache_key, warehouse_path)
     inflight_key = f"{kind}:{resolved_wh}:{mtime_ns}:{size}:{repr(cache_key)}"
@@ -332,19 +357,13 @@ def _run_cached_research_op(
             own_ev.set()
 
 
-def _candles_fingerprint(candles: Sequence[Mapping[str, Any]]) -> str:
-    n = len(candles)
-    h = hashlib.sha1()
-    h.update(int(n).to_bytes(8, "little"))
-    mid_row = candles[n // 2] if n >= 3 else candles[0]
-    for row in (candles[0], mid_row, candles[-1]):
-        for k in ("t", "o", "h", "l", "c", "v"):
-            try:
-                val = float(row.get(k) or 0.0)  # type: ignore[union-attr]
-            except (TypeError, ValueError):
-                val = 0.0
-            h.update(np.float64(val).tobytes())
-    return h.hexdigest()
+def _candles_fingerprint(candles: Sequence[Mapping[str, Any]]) -> str | None:
+    """完整纳入每根行情及衍生字段，无法无损序列化时不复用。"""
+    try:
+        raw = json.dumps(candles, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    except (ValueError, TypeError, OverflowError, RecursionError):
+        return None
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 def _parse_date_bound(raw: str | int | float | None, *, is_end: bool = False) -> int | None:
@@ -384,15 +403,30 @@ def _hmm_cache_key(
     market: str = "crypto",
     train_end: int | None = None,
     causal_only: bool = False,
-) -> tuple[Any, ...]:
+    n_iter: int = 24,
+    smooth_min_run: int = 3,
+) -> tuple[Any, ...] | None:
+    evidence = _candles_fingerprint(candles)
+    if evidence is None:
+        return None
     return (
+        CAUSAL_HMM_VERSION,
         str(interval),
         canonicalize_market(market),
         len(candles),
         train_end,
         bool(causal_only),
-        _candles_fingerprint(candles),
+        n_iter,
+        smooth_min_run,
+        evidence,
     )
+
+
+def _copy_hmm_result(result: dict[str, Any]) -> dict[str, Any]:
+    """逐根概率与区间只含标量，按行复制；其余嵌套结果仍深拷贝。"""
+    rest = result.copy()
+    rows = {k: [row.copy() for row in rest.pop(k)] for k in ("posteriors", "segments") if k in rest}
+    return {**copy.deepcopy(rest), **rows}
 
 
 def _fit_hmm_cached_with_status(
@@ -402,7 +436,7 @@ def _fit_hmm_cached_with_status(
     market: str = "crypto",
     **kwargs: Any,
 ) -> tuple[dict[str, Any], bool]:
-    """带 TTL 缓存与命中状态标记的 HMM 拟合包装（K 线首中尾/长度/市场/因果切分变化即失效）。"""
+    """按完整行情、市场、训练切点和拟合参数缓存，返回值与缓存隔离。"""
     if len(candles) < 28:
         return {"ok": False}, False
     canon_mkt = canonicalize_market(market)
@@ -410,22 +444,22 @@ def _fit_hmm_cached_with_status(
         candles,
         interval,
         market=canon_mkt,
-        train_end=kwargs.get("train_end"),
-        causal_only=bool(kwargs.get("causal_only", False)),
+        **kwargs,
     )
     now = time.monotonic()
-    with _HMM_CACHE_LOCK:
-        hit = _HMM_CACHE.get(key)
+    if key is not None:
+        with _HMM_CACHE_LOCK:
+            hit = _HMM_CACHE.get(key)
         if hit is not None and (now - hit[0]) <= _HMM_CACHE_TTL_S:
-            return hit[1], True
+            return _copy_hmm_result(hit[1]), True
     res = fit_hmm_regimes(candles, interval=interval, market=canon_mkt, **kwargs)
-    if res.get("ok"):
+    if key is not None and res.get("ok"):
         with _HMM_CACHE_LOCK:
             _HMM_CACHE[key] = (now, res)
             if len(_HMM_CACHE) > _HMM_CACHE_MAX:
                 for stale in list(_HMM_CACHE)[: len(_HMM_CACHE) - _HMM_CACHE_MAX]:
                     _HMM_CACHE.pop(stale, None)
-    return res, False
+    return _copy_hmm_result(res), False
 
 
 def _fit_hmm_cached(
@@ -440,15 +474,18 @@ def _fit_hmm_cached(
 
 def _extract_features_cached(candles: Sequence[Mapping[str, Any]]) -> tuple[dict[str, Any], bool]:
     """微结构特征张量进程内缓存（同一段 K 线切换因子公式或阈值时零重算）。"""
-    key = (len(candles), _candles_fingerprint(candles))
+    evidence = _candles_fingerprint(candles)
+    if evidence is None:
+        return extract_microstructure_features(candles), False
+    key = (len(candles), evidence)
     now = time.monotonic()
     with _FEATURES_CACHE_LOCK:
         hit = _FEATURES_CACHE.get(key)
         if hit is not None and (now - hit[0]) <= _FEATURES_CACHE_TTL_S:
-            return hit[1], True
+            return copy.deepcopy(hit[1]), True
     extracted = extract_microstructure_features(candles)
     with _FEATURES_CACHE_LOCK:
-        _FEATURES_CACHE[key] = (now, extracted)
+        _FEATURES_CACHE[key] = (now, copy.deepcopy(extracted))
         if len(_FEATURES_CACHE) > _FEATURES_CACHE_MAX:
             for stale in list(_FEATURES_CACHE)[: len(_FEATURES_CACHE) - _FEATURES_CACHE_MAX]:
                 _FEATURES_CACHE.pop(stale, None)
@@ -590,17 +627,19 @@ def resolve_research_candles(
 
     lim = max(120, min(20000 if custom_filtered else 10000, int(limit)))
 
-    # 1) 优先命中进程内 DuckDB 切片缓存（按规范化路径 + mtime_ns + size 失效，零脏读）
-    resolved_wh_s, db_mtime, db_size = _warehouse_fingerprint(warehouse_path)
-    slice_key = (resolved_wh_s, db_mtime, db_size, str(market).lower(), str(symbol).upper(), str(interval).lower(), lim, s_ts, e_ts)
-    if db_mtime > 0:
+    # 先核对仓库及未合并日志，再考虑切片复用。
+    wh_fp = _warehouse_fingerprint(warehouse_path)
+    db_mtime = wh_fp[1]
+    generation = _warehouse_generation(wh_fp)
+    slice_key = (*wh_fp, generation, str(market).lower(), str(symbol).upper(), str(interval).lower(), lim, s_ts, e_ts)
+    if generation is not None:
         now_m = time.monotonic()
         with _CANDLE_SLICE_CACHE_LOCK:
             hit_c = _CANDLE_SLICE_CACHE.get(slice_key)
             if hit_c is not None and (now_m - hit_c[0]) <= _CANDLE_SLICE_CACHE_TTL_S:
-                meta_copy = dict(hit_c[2])
+                meta_copy = copy.deepcopy(hit_c[2])
                 meta_copy["candle_cache_hit"] = True
-                return hit_c[1], meta_copy
+                return copy.deepcopy(hit_c[1]), meta_copy
 
     avail_range = get_symbol_date_range(market, symbol, interval, db_path=warehouse_path) if db_mtime > 0 else None
 
@@ -632,9 +671,9 @@ def resolve_research_candles(
             wh_bars,
             avail_range,
         )
-        if db_mtime > 0:
+        if generation is not None:
             with _CANDLE_SLICE_CACHE_LOCK:
-                _CANDLE_SLICE_CACHE[slice_key] = (time.monotonic(), wh_bars, dict(meta))
+                _CANDLE_SLICE_CACHE[slice_key] = (time.monotonic(), copy.deepcopy(wh_bars), copy.deepcopy(meta))
                 if len(_CANDLE_SLICE_CACHE) > _CANDLE_SLICE_CACHE_MAX:
                     for stale in list(_CANDLE_SLICE_CACHE)[: len(_CANDLE_SLICE_CACHE) - _CANDLE_SLICE_CACHE_MAX]:
                         _CANDLE_SLICE_CACHE.pop(stale, None)
@@ -736,6 +775,7 @@ def resolve_universe_panel(
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
     panel_override: Mapping[str, Sequence[dict[str, Any]]] | None = None,
     allow_synthetic_fallback: bool = True,
+    as_of_ts: int | None = None,
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
     """加载多标的富数据面板（供截面 + 动量双引擎和纯数学 CTA 策略使用）。"""
     raw_mkt = str(market or "crypto").strip().lower()
@@ -763,7 +803,8 @@ def resolve_universe_panel(
         }
 
     # 1) 优先从 DuckDB 富数据仓读取全标的池
-    batch = load_rich_bars_many(mkt, sym_list, interval, limit=limit, db_path=warehouse_path)
+    batch = load_rich_bars_many(mkt, sym_list, interval, limit=limit, db_path=warehouse_path,
+                                **({"as_of_ts": as_of_ts} if as_of_ts is not None else {}))
     panel: dict[str, list[dict[str, Any]]] = {}
     for sym in sym_list:
         bars = batch.get(sym) or []
@@ -891,21 +932,20 @@ def run_cross_sectional_service(
     disk_path: Path | None = None
     flight_key: str | None = None
     my_event: threading.Event | None = None
-    wh_fp: tuple[str, int, int] | None = None
-
-    if panel_override is None:
-        wh_fp = _warehouse_fingerprint(warehouse_path)
+    wh_fp = _warehouse_fingerprint(warehouse_path) if panel_override is None else None
+    if wh_fp is not None and (generation := _warehouse_generation(wh_fp)) is not None:
         resolved_wh, mtime_ns, size = wh_fp
-        sym_key = tuple(sorted(str(s).upper() for s in symbols)) if symbols else None
+        sym_key = tuple(str(s).upper() for s in symbols) if symbols else None
         base_key = (
+            CAUSAL_HMM_VERSION, generation,
             str(market).lower(),
             sym_key,
             str(interval).lower(),
             int(limit),
             str(factor_id),
             int(forward_horizon),
-            round(float(oos_ratio), 4),
-            round(float(fee_bps_one_way), 4),
+            float(oos_ratio),
+            float(fee_bps_one_way),
             resolved_wh,
         )
         cache_key = (*base_key, (mtime_ns, size))
@@ -1017,37 +1057,46 @@ def run_pure_math_cta_service(
     cta_disk: Path | None = None
     flight_key: str | None = None
     my_event: threading.Event | None = None
-    wh_fp: tuple[str, int, int] | None = None
+    wh_fp = _warehouse_fingerprint(warehouse_path) if panel_override is None else None
+    eff_mkt = "tradfi" if str(market).lower().startswith("tradfi") else "crypto"
+    pit_wins = None
+    if eff_mkt == "crypto":
+        try:
+            pit_wins = build_pit_active_windows(
+                load_pit_contract_snapshots(), include_delisted_registry=True
+            )
+        except Exception:
+            wh_fp = None
 
-    if panel_override is None:
-        wh_fp = _warehouse_fingerprint(warehouse_path)
+    if wh_fp is not None and (generation := _warehouse_generation(wh_fp)) is not None:
         resolved_wh, mtime_ns, size = wh_fp
-        sym_key = tuple(sorted(str(s).upper() for s in symbols)) if symbols else None
+        sym_key = tuple(str(s).upper() for s in symbols) if symbols else None
         dsr_key = int(n_trials_dsr) if n_trials_dsr is not None else None
         base_cta_key = (
+            CAUSAL_HMM_VERSION, generation, tuple(sorted((pit_wins or {}).items())),
             str(market).lower(),
             sym_key,
             str(interval).lower(),
             int(limit),
             int(top_k),
             bool(allow_short),
-            round(float(w_csmom), 4),
-            round(float(w_tsmom), 4),
-            round(float(w_orderflow), 4),
-            round(float(w_oi_fr), 4),
-            round(float(w_carry), 4),
+            float(w_csmom),
+            float(w_tsmom),
+            float(w_orderflow),
+            float(w_oi_fr),
+            float(w_carry),
             bool(enable_orthogonal_carry),
-            round(float(corr_cluster_threshold), 4),
+            float(corr_cluster_threshold),
             int(rebalance_bars),
-            round(float(no_trade_band), 4),
+            float(no_trade_band),
             bool(mtf_trend_filter),
-            round(float(target_vol_ann), 4),
-            round(float(high_vol_scale), 4),
-            round(float(taker_fee_bps), 4),
-            round(float(slippage_bps), 4),
-            round(float(funding_annual_bps), 4),
-            round(float(max_dd_halt_pct), 4),
-            round(float(oos_ratio), 4),
+            float(target_vol_ann),
+            float(high_vol_scale),
+            float(taker_fee_bps),
+            float(slippage_bps),
+            float(funding_annual_bps),
+            float(max_dd_halt_pct),
+            float(oos_ratio),
             dsr_key,
             str(rebalance_mode),
             str(trend_response_mode),
@@ -1101,15 +1150,6 @@ def run_pure_math_cta_service(
             warehouse_path=warehouse_path,
             panel_override=panel_override,
         )
-        eff_mkt = "tradfi" if str(market).lower().startswith("tradfi") else "crypto"
-        pit_wins = None
-        if eff_mkt == "crypto":
-            try:
-                pit_wins = build_pit_active_windows(
-                    load_pit_contract_snapshots(), include_delisted_registry=True
-                )
-            except Exception:
-                pit_wins = None
         res = run_pure_math_cta_pipeline(
             panel,
             market=eff_mkt,
@@ -1347,35 +1387,46 @@ def run_footprint_service(
     num_bars: int = 16,
     force_fetch: bool = False,
     warehouse_path: Path = DEFAULT_WAREHOUSE_PATH,
+    venue: str | None = None,
+    product_type: str | None = None,
+    runtime_config_path: Path | None = None,
 ) -> dict[str, Any]:
+    from quant_system.research_os.footprint_engine import current_footprint, footprint_scope
+
+    symbol = str(symbol).strip().upper()
+    scope = footprint_scope(symbol, venue, product_type, runtime_config_path)
+    if scope is None:
+        return {"ok": False, "error": "足迹渠道或产品与标的不符"}
+
     def _compute() -> dict[str, Any]:
-        return run_footprint_analysis_service(
+        result = run_footprint_analysis_service(
             symbol=symbol,
             limit=limit,
             num_bars=num_bars,
             force_fetch=force_fetch,
             db_path=warehouse_path,
+            preferred_venue=scope[0],
+            product_type=scope[1],
         )
+        if result.get("ok") and not current_footprint(result, symbol, scope):
+            return {"ok": False, "error": "足迹来源或时间无法核实"}
+        return result
 
-    ck = (str(symbol).upper(), int(limit), int(num_bars))
-    if force_fetch:
-        res = _compute()
-        if isinstance(res, dict) and res.get("ok"):
-            post_fp = _warehouse_fingerprint(warehouse_path)
-            mem_key = ("fp", post_fp[0], (post_fp[1], post_fp[2]), ck)
-            disk_path = _disk_cache_path("fp", ck, warehouse_path)
-            with _GENERIC_RESULT_CACHE_LOCK:
-                _evict_oldest_if_full(_GENERIC_RESULT_CACHE, _GENERIC_RESULT_CACHE_MAX)
-                _GENERIC_RESULT_CACHE[mem_key] = (time.monotonic(), copy.deepcopy(res))
-            _write_disk_cache(disk_path, res, wh_fingerprint=post_fp)
-        return res
-    return _run_cached_research_op(
-        "fp",
-        ck,
-        warehouse_path,
-        _compute,
-        refresh_fingerprint_after_compute=True,
-    )
+    ck = (symbol, int(limit), int(num_bars), *scope)
+    if not force_fetch:
+        cached = _run_cached_research_op("fp", ck, warehouse_path, _compute, refresh_fingerprint_after_compute=True)
+        if not cached.get("ok") or current_footprint(cached, symbol, scope):
+            return cached
+    res = _compute()
+    if res.get("ok") and current_footprint(res, symbol, scope):
+        post_fp = _warehouse_fingerprint(warehouse_path)
+        mem_key = ("fp", post_fp[0], (post_fp[1], post_fp[2]), ck)
+        disk_path = _disk_cache_path("fp", ck, warehouse_path)
+        with _GENERIC_RESULT_CACHE_LOCK:
+            _evict_oldest_if_full(_GENERIC_RESULT_CACHE, _GENERIC_RESULT_CACHE_MAX)
+            _GENERIC_RESULT_CACHE[mem_key] = (time.monotonic(), copy.deepcopy(res))
+        _write_disk_cache(disk_path, res, wh_fingerprint=post_fp)
+    return res
 
 
 def run_factor_correlation_service(
@@ -1437,7 +1488,7 @@ def run_regime_analysis_service(
         hmm_kwargs: dict[str, Any] = {"causal_only": True}
         if n_c > 24:
             hmm_kwargs["train_end"] = max(24, min(n_c - 1, int(n_c * 0.80)))
-        hmm = copy.deepcopy(_fit_hmm_cached(candles, interval=interval, market=market, **hmm_kwargs))
+        hmm = _fit_hmm_cached(candles, interval=interval, market=market, **hmm_kwargs)
         if not hmm.get("ok"):
             hmm["data_meta"] = data_meta
             return hmm
@@ -1460,13 +1511,17 @@ def run_regime_analysis_service(
                 strategy_breakdown = sim_res["stage_b_simulation"]["regime_breakdown"]
 
         stride = max(1, int(math.ceil(len(candles) / 600)))
+        indices = list(range(0, len(candles), stride))
+        if indices and indices[-1] != len(candles) - 1:
+            indices.append(len(candles) - 1)
         chart_candles = [
             {"t": int(c["t"]), "o": c["o"], "h": c["h"], "l": c["l"], "c": c["c"], "v": c.get("v", 0)}
-            for c in candles[::stride]
+            for c in (candles[i] for i in indices)
         ]
         hmm["data_meta"] = data_meta
         hmm["candles"] = chart_candles
         hmm["chart_stride"] = stride
+        hmm["chart_indices"] = indices
         hmm["buy_hold_breakdown"] = bh_breakdown
         hmm["strategy_breakdown"] = strategy_breakdown
         return hmm
@@ -1594,19 +1649,19 @@ def run_two_stage_simulation_service(
         int(limit),
         s_ts,
         e_ts,
-        round(float(entry_z), 4),
-        round(float(exit_z), 4),
+        float(entry_z),
+        float(exit_z),
         bool(allow_short),
         int(signal_direction),
         taker_fee_bps,
         maker_fee_bps,
         base_spread_bps,
         impact_coeff,
-        round(float(queue_fill_prob), 4),
+        float(queue_fill_prob),
         funding_annual_bps,
-        round(float(target_vol_ann), 4),
-        round(float(high_vol_scale), 4),
-        round(float(max_dd_halt_pct), 3),
+        float(target_vol_ann),
+        float(high_vol_scale),
+        float(max_dd_halt_pct),
         int(n_trials_audit),
         int(min_hold_bars),
     )

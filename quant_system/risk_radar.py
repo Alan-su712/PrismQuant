@@ -20,13 +20,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from quant_system.config import Settings
 from quant_system.options.schwab_chain import parse_schwab_chain, summarize_surface
 from quant_system.paths import RISK_RADAR_PATH
 from quant_system.runtime_config import CRYPTO_VENUE_IDS
 
 FORBIDDEN_SECRET_KEYS = ("accountNumber", "hashValue", "access_token", "refresh_token", "api_secret", "apiSecret")
 BENCHMARK_SYMBOLS = ("SPY", "QQQ")
-_CRYPTO_VENUES = CRYPTO_VENUE_IDS
+_CRYPTO_VENUES = CRYPTO_VENUE_IDS & {"binance", "okx", "bybit", "bitget", "gateio", "kucoin"}
 _CRYPTO_STABLE_COINS = {"USDT", "USDC", "FDUSD", "BUSD", "TUSD", "USDP", "DAI", "USD"}
 _DEFAULT_SAVE_SENTINEL = Path("__DEFAULT_RADAR_PATH__")
 
@@ -42,16 +43,90 @@ def radar_path_for_venue(venue: str | None = None, base_path: Path | None = None
     return RISK_RADAR_PATH.parent / f"risk_radar_{safe_vid}.json"
 
 
-def _f(val, default: float = 0.0) -> float:
+def radar_source_matches(data: Any, venue: str, track: str, *, request: bool = False) -> bool:
+    """请求可省略身份沿用当前渠道，快照必须自带渠道和产品域。"""
+    if not isinstance(data, dict):
+        return False
+    spot = venue in _CRYPTO_VENUES
+    if not spot and venue not in {"schwab", "ibkr"}:
+        return False
+    if track != ("crypto_spot" if spot else "us_equity"):
+        return False
+    if not request and ("venue" not in data or "market_track" not in data):
+        return False
+    expected = {
+        "venue": venue, "broker": venue, "venue_id": venue, "market_track": track,
+        "market": "crypto" if spot else "tradfi", "product_type": "spot" if spot else "equity",
+    }
+    return all(str(data[k]).strip().lower() == v for k, v in expected.items() if k in data)
+
+
+def _metric(val, *, positive: bool = False) -> float | None:
+    if isinstance(val, bool):
+        return None
     try:
         x = float(val)
-        return x if math.isfinite(x) else default
-    except (TypeError, ValueError):
-        return default
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return x if math.isfinite(x) and (not positive or x > 0) else None
+
+
+def _rounded(value: float | None, digits: int = 2) -> float | None:
+    return round(value, digits) if value is not None and math.isfinite(value) else None
+
+
+def _equity_values(qty: float, raw_avg, raw_mv, reported_pnl=None) -> dict:
+    """成本和市值互不补价，券商单独提供的盈亏金额仍可保留。"""
+    avg = _metric(raw_avg, positive=True) if qty > 0 else None
+    mv = _metric(raw_mv, positive=True)
+    cost = _metric(qty * avg, positive=True) if avg is not None else None
+    pnl = _metric(reported_pnl)
+    if pnl is None and mv is not None and cost is not None:
+        pnl = mv - cost
+    return {
+        "avg_price": _rounded(avg, 4),
+        "last_price": _rounded(mv / qty, 4) if mv is not None and qty > 0 else None,
+        "market_value_usd": _rounded(mv),
+        "cost_basis_usd": _rounded(cost),
+        "open_pnl_usd": _rounded(pnl),
+        "open_pnl_pct": _rounded(pnl / cost * 100) if cost is not None and pnl is not None else None,
+    }
+
+
+def _portfolio_values(positions: list[dict], *, liquidation=None, cash=None) -> dict:
+    """缺项只阻断依赖该项的汇总，不把部分仓位冒充完整账户。"""
+    def total(field):
+        values = [p[field] for p in positions]
+        return None if None in values else _rounded(sum(values))
+
+    mv, cost, pnl = (total(k) for k in ("market_value_usd", "cost_basis_usd", "open_pnl_usd"))
+    liq = _rounded(cash + mv) if cash is not None and mv is not None else _rounded(liquidation)
+    positions.sort(key=lambda p: (p["market_value_usd"] is None, -(p["market_value_usd"] or 0), p["symbol"]))
+    for p in positions:
+        value = p["market_value_usd"]
+        p["weight_pct"] = _rounded(value / liq * 100) if value is not None and liq is not None and liq > 0 else None
+    weights = [p["weight_pct"] for p in positions]
+    n_eff = top1 = top3 = None
+    if None not in weights:
+        hhi = sum((w / 100) ** 2 for w in weights)
+        n_eff = _rounded(1 / hhi) if hhi > 0 else 0.0
+        top1 = weights[0] if weights else 0.0
+        top3 = _rounded(sum(weights[:3]))
+    return {
+        "liquidation_value_usd": liq,
+        "total_market_value_usd": mv,
+        "total_cost_basis_usd": cost,
+        "total_open_pnl_usd": pnl,
+        "total_open_pnl_pct": _rounded(pnl / cost * 100) if cost and pnl is not None else None,
+        "n_positions": len(positions),
+        "effective_holdings_n": n_eff,
+        "top1_weight_pct": top1,
+        "top3_weight_pct": top3,
+    }
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
-    text = json.dumps(payload, ensure_ascii=False, indent=2)
+    text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
     for forbidden in FORBIDDEN_SECRET_KEYS:
         if forbidden in text:
             raise RuntimeError(f"安全阻断：风控雷达输出包含禁止字段 {forbidden}")
@@ -76,85 +151,56 @@ def sanitize_account_payload(payload: dict) -> tuple[dict, list[dict]]:
     if not isinstance(sec, dict):
         raise ValueError("嘉信账户返回结构无效（缺少 securitiesAccount）")
 
-    bal = sec.get("currentBalances") or sec.get("initialBalances") or {}
-    liq = _f(bal.get("liquidationValue", bal.get("equity")), 0.0)
-    cash = _f(bal.get("cashBalance", bal.get("cashAvailableForTrading")), 0.0)
-    margin_bal = _f(bal.get("marginBalance"), 0.0)
-    avail_margin = _f(bal.get("availableFunds"), 0.0)
-    bp_margin = _f(bal.get("buyingPower"), 0.0)
-    dt_bp = _f(bal.get("dayTradingBuyingPower"), 0.0)
-    round_trips = int(sec.get("roundTrips") or 0)
-    is_dt = bool(sec.get("isDayTrader"))
-    acct_type = str(sec.get("type") or "UNKNOWN").upper()
-    is_borrowing = (cash < -1.0) or (abs(margin_bal) > 1.0)
+    bal = sec.get("currentBalances") or {}
+    liq = _metric(bal.get("liquidationValue", bal.get("equity")))
+    cash = _metric(bal.get("cashBalance"))
+    margin_bal = _metric(bal.get("marginBalance"))
+    is_borrowing = (cash is not None and cash < -1.0) or (margin_bal is not None and abs(margin_bal) > 1.0)
 
     positions: list[dict] = []
+    seen: set[str] = set()
     for row in sec.get("positions") or []:
         if not isinstance(row, dict):
-            continue
+            raise ValueError("无法核实嘉信持仓")
         inst = row.get("instrument") or {}
         sym = str(inst.get("symbol") or row.get("symbol") or "").strip().upper()
-        if not sym:
-            continue
+        if not sym or sym in seen or str(row.get("symbol", sym)).strip().upper() != sym:
+            raise ValueError("嘉信持仓标的缺失、重复或冲突")
+        seen.add(sym)
         asset_type = str(inst.get("assetType") or "EQUITY").upper()
-        qty = _f(row.get("longQuantity", row.get("quantity")), 0.0)
-        short_qty = _f(row.get("shortQuantity"), 0.0)
-        if qty <= 1e-6 and short_qty <= 1e-6:
+        qty = _metric(row.get("longQuantity", row.get("quantity", 0)))
+        short_qty = _metric(row.get("shortQuantity", 0))
+        if (qty is None or short_qty is None or min(qty, short_qty) < 0
+                or ("quantity" in row and _metric(row["quantity"]) != qty)):
+            raise ValueError("无法核实嘉信持仓数量")
+        if not qty and not short_qty:
+            if not any(k in row for k in ("longQuantity", "quantity", "shortQuantity")) or _metric(row.get("marketValue", 0)) != 0:
+                raise ValueError("嘉信持仓数量缺失或与市值不符")
             continue
-        avg_px = _f(row.get("averagePrice"), 0.0)
-        mv = _f(row.get("marketValue"), 0.0)
-        cost_basis = qty * avg_px if (qty > 0 and avg_px > 0) else 0.0
-        raw_pnl = row.get("longOpenProfitLoss")
-        pnl_usd = _f(raw_pnl, mv - cost_basis) if raw_pnl is not None else (mv - cost_basis)
-        pnl_pct = (pnl_usd / cost_basis) if cost_basis > 0 else 0.0
-        weight = (mv / liq) if liq > 0 else 0.0
-        unit_price = (mv / qty) if qty > 0 else avg_px
+        # 期权合约乘数与空头成本不能按现股数量推算。
+        shares = qty if asset_type in {"EQUITY", "COLLECTIVE_INVESTMENT"} and short_qty == 0 else 0
         positions.append({
             "symbol": sym,
             "asset_type": asset_type,
-            "quantity": round(qty, 4),
-            "short_quantity": round(short_qty, 4),
-            "avg_price": round(avg_px, 4),
-            "last_price": round(unit_price, 4),
-            "market_value_usd": round(mv, 2),
-            "cost_basis_usd": round(cost_basis, 2),
-            "open_pnl_usd": round(pnl_usd, 2),
-            "open_pnl_pct": round(pnl_pct * 100.0, 2),
-            "weight_pct": round(weight * 100.0, 2),
-            "eligible_covered_call": bool(asset_type in {"EQUITY", "COLLECTIVE_INVESTMENT"} and qty >= 100.0),
+            "quantity": qty,
+            "short_quantity": short_qty,
+            **_equity_values(shares, row.get("averagePrice"), row.get("marketValue"),
+                             row.get("longOpenProfitLoss") if short_qty == 0 else None),
+            "eligible_covered_call": shares >= 100.0,
         })
 
-    positions.sort(key=lambda p: (-p["market_value_usd"], p["symbol"]))
-    weights = [p["weight_pct"] / 100.0 for p in positions if p["weight_pct"] > 0]
-    hhi = sum(w * w for w in weights)
-    n_eff = (1.0 / hhi) if hhi > 1e-9 else 0.0
-    top1 = positions[0]["weight_pct"] if positions else 0.0
-    top3 = round(sum(p["weight_pct"] for p in positions[:3]), 2)
-    total_mv = round(sum(p["market_value_usd"] for p in positions), 2)
-    total_cost = round(sum(p["cost_basis_usd"] for p in positions), 2)
-    total_pnl = round(sum(p["open_pnl_usd"] for p in positions), 2)
-    total_pnl_pct = round((total_pnl / total_cost) * 100.0, 2) if total_cost > 0 else 0.0
-
     account = {
-        "account_type": acct_type,
-        "liquidation_value_usd": round(liq, 2),
-        "total_market_value_usd": total_mv,
-        "total_cost_basis_usd": total_cost,
-        "total_open_pnl_usd": total_pnl,
-        "total_open_pnl_pct": total_pnl_pct,
-        "cash_balance_usd": round(cash, 2),
-        "margin_balance_usd": round(margin_bal, 2),
+        "account_type": str(sec.get("type") or "UNKNOWN").upper(),
+        **_portfolio_values(positions, liquidation=liq),
+        "cash_balance_usd": _rounded(cash),
+        "margin_balance_usd": _rounded(margin_bal),
         "is_borrowing_margin": is_borrowing,
-        "available_funds_margin_usd": round(avail_margin, 2),
-        "buying_power_margin_usd": round(bp_margin, 2),
-        "day_trading_buying_power_usd": round(dt_bp, 2),
-        "round_trips": round_trips,
-        "is_day_trader": is_dt,
+        "available_funds_margin_usd": _rounded(_metric(bal.get("availableFunds"))),
+        "buying_power_margin_usd": _rounded(_metric(bal.get("buyingPower"))),
+        "day_trading_buying_power_usd": _rounded(_metric(bal.get("dayTradingBuyingPower"))),
+        "round_trips": int(sec.get("roundTrips") or 0),
+        "is_day_trader": bool(sec.get("isDayTrader")),
         "pdt_restricted": False,
-        "n_positions": len(positions),
-        "effective_holdings_n": round(n_eff, 2),
-        "top1_weight_pct": round(top1, 2),
-        "top3_weight_pct": top3,
     }
     return account, positions
 
@@ -176,6 +222,8 @@ def compute_deconcentration_scenarios(account: dict, positions: list[dict]) -> l
         return []
     scenarios: list[dict] = []
     for p in positions:
+        if p["weight_pct"] is None or p["market_value_usd"] is None:
+            continue
         if p["weight_pct"] <= 30.0 or p["quantity"] <= 0 or p["market_value_usd"] <= 0:
             continue
         unit_px = p["market_value_usd"] / p["quantity"]
@@ -202,21 +250,39 @@ def compute_deconcentration_scenarios(account: dict, positions: list[dict]) -> l
     return scenarios
 
 
+def _display(value, spec=",.2f", prefix="", suffix="") -> str:
+    return prefix + format(value, spec) + suffix if value is not None else "未知"
+
+
+def _valuation_alerts(account: dict) -> list[dict]:
+    if account["total_market_value_usd"] is not None and account["liquidation_value_usd"] is not None:
+        return []
+    return [{
+        "level": "yellow",
+        "code": "INCOMPLETE_VALUATION",
+        "title": "账户估值不完整",
+        "detail": "部分持仓市值或账户净值无法核实，依赖这些数据的占比与汇总暂不可用。",
+    }]
+
+
 def evaluate_risk_alerts(account: dict, positions: list[dict], benchmarks: dict[str, dict]) -> list[dict]:
     """生成分层中文风控警报列表（red / yellow / info）。"""
-    alerts: list[dict] = []
+    alerts = _valuation_alerts(account)
 
     # 1. 单票集中度警报
     for p in positions:
         w = p["weight_pct"]
+        if w is None:
+            continue
         if w >= 50.0:
             alerts.append({
                 "level": "red",
                 "code": "SINGLE_STOCK_EXTREME",
                 "title": f"单票极端集中：{p['symbol']} 占比 {w:.1f}%",
                 "detail": (
-                    f"{p['symbol']} 市值 ${p['market_value_usd']:,.2f}（浮盈亏 {p['open_pnl_usd']:+,.2f} / {p['open_pnl_pct']:+.1f}%），"
-                    f"单票超过总权益 50%，整个账户有效分散度仅 {account['effective_holdings_n']:.1f} 只股票。"
+                    f"{p['symbol']} 市值 ${p['market_value_usd']:,.2f}（浮盈亏 {_display(p['open_pnl_usd'], '+,.2f')} / "
+                    f"{_display(p['open_pnl_pct'], '+.1f', suffix='%')}），"
+                    f"单票达到总权益 50%，账户有效分散度 {_display(account['effective_holdings_n'], '.1f')}。"
                 ),
             })
         elif w >= 25.0:
@@ -234,17 +300,18 @@ def evaluate_risk_alerts(account: dict, positions: list[dict], benchmarks: dict[
             "code": "MARGIN_DEBT_ACTIVE",
             "title": "检测到已动用融资借款",
             "detail": (
-                f"当前现金余额 ${account['cash_balance_usd']:,.2f}、融资余额 ${account['margin_balance_usd']:,.2f}，"
-                "嘉信融资利率约年化 11%–13%，请立刻核查并优先归还融资。"
+                f"当前现金余额 {_display(account['cash_balance_usd'], prefix='$')}、"
+                f"融资余额 {_display(account['margin_balance_usd'], prefix='$')}，请核实借贷情况。"
             ),
         })
-    elif account["cash_balance_usd"] < 100.0 and account["available_funds_margin_usd"] >= 100.0:
+    elif (account["cash_balance_usd"] is not None and account["cash_balance_usd"] < 100.0
+          and account["available_funds_margin_usd"] is not None and account["available_funds_margin_usd"] >= 100.0):
         alerts.append({
             "level": "yellow",
             "code": "MARGIN_TRAP_WARNING",
             "title": f"零自有现金（${account['cash_balance_usd']:.2f}）：${account['available_funds_margin_usd']:,.0f} 可用额为融资借贷",
             "detail": (
-                f"嘉信显示的可用资金 ${account['available_funds_margin_usd']:,.2f}（购买力 ${account['buying_power_margin_usd']:,.2f}）"
+                f"嘉信显示的可用资金 ${account['available_funds_margin_usd']:,.2f}（购买力 {_display(account['buying_power_margin_usd'], prefix='$')}）"
                 "几乎全部是年化 ~11%–13% 的保证金借款，绝不可当作自有现金开新仓或买期权。"
             ),
         })
@@ -343,13 +410,53 @@ def _fetch_schwab_chain_live(symbol: str, strike_count: int = 24) -> dict | None
     return None
 
 
+def _check_source(item, venue: str, track: str) -> None:
+    product = "spot" if track == "crypto_spot" else "equity"
+    if (getattr(item, "venue_id", venue) != venue or getattr(item, "venue", venue) != venue
+            or getattr(item, "market_track", track) != track or getattr(item, "product_type", product) != product):
+        raise ValueError("雷达数据渠道或产品不匹配")
+
+
+def _position_rows(positions, venue: str, track: str):
+    if not isinstance(positions, dict):
+        raise ValueError("持仓快照不可核实")
+    for symbol, pos in positions.items():
+        _check_source(pos, venue, track)
+        qty = _metric(getattr(pos, "quantity", None))
+        if not symbol or getattr(pos, "symbol", None) != symbol or qty is None or qty < 0:
+            raise ValueError("持仓标的或数量不可核实")
+        if qty > 0:
+            yield symbol, pos, qty
+
+
+def _spot_price(quote, symbol: str, venue: str, now: datetime) -> float | None:
+    """只接受同渠道、同标的、在适配器报价有效期内的参考价。"""
+    if (getattr(quote, "symbol", None) != symbol or getattr(quote, "source", venue) != venue
+            or getattr(quote, "feed_source", venue) != venue):
+        return None
+    try:
+        _check_source(quote, venue, "crypto_spot")
+    except ValueError:
+        return None
+    ts = getattr(quote, "timestamp", None)
+    if not isinstance(ts, datetime) or ts.utcoffset() is None or now.utcoffset() is None:
+        return None
+    if not 0 <= (now.astimezone(timezone.utc) - ts.astimezone(timezone.utc)).total_seconds() <= Settings.max_quote_age_s:
+        return None
+    bid = _metric(getattr(quote, "bid", None), positive=True)
+    ask = _metric(getattr(quote, "ask", None), positive=True)
+    if bid is None or ask is None or bid > ask:
+        return None
+    return _metric(getattr(quote, "last", None), positive=True)
+
+
 def _build_crypto_spot_radar(
     venue_id: str,
     *,
     runtime_config_path: Path | None = None,
     secrets_path: Path | None = None,
     venue_client: Any = None,
-    now: datetime,
+    now: datetime | None,
 ) -> dict:
     """100% 只读构建 Binance / Bybit / OKX 加密现货实盘持仓风控雷达（零下单、零杠杆）。"""
     from quant_system.runtime_config import VENUE_PRESETS, load_runtime_config
@@ -357,6 +464,7 @@ def _build_crypto_spot_radar(
 
     rt_cfg = load_runtime_config(runtime_config_path)
     client = venue_client or create_venue_client(venue_id, cfg=rt_cfg, secrets_path=secrets_path)
+    _check_source(client, venue_id, "crypto_spot")
     v_meta = VENUE_PRESETS.get(venue_id, {})
     v_label = str(v_meta.get("label") or venue_id.upper())
 
@@ -366,26 +474,24 @@ def _build_crypto_spot_radar(
         )
 
     _acct_id, cash_usdt, raw_positions = client.account_snapshot()
-    cash_total = max(0.0, float(cash_usdt or 0.0))
+    cash_total = _metric(cash_usdt)
 
     # 区分真实可交易现货币种、其它稳定币现金与币安 Simple Earn 活期映射凭证 (LD*)
-    tradeable_raw: dict[str, Any] = {}
+    tradeable_raw: dict[str, float] = {}
     earn_dust_notes: list[str] = []
     stable_extras: list[str] = []
-    for sym_key, pos in (raw_positions or {}).items():
-        qty = float(getattr(pos, "quantity", 0.0) or 0.0)
-        if qty <= 1e-10:
-            continue
+    for sym_key, _, qty in _position_rows(raw_positions, venue_id, "crypto_spot"):
         base_coin = sym_key[:-4] if sym_key.endswith("USDT") and len(sym_key) > 4 else sym_key
         if base_coin in _CRYPTO_STABLE_COINS:
-            cash_total += qty
+            if cash_total is not None:
+                cash_total += qty
             if qty >= 0.01:
                 stable_extras.append(f"{base_coin} ${qty:,.2f}")
             continue
         if venue_id == "binance" and base_coin.startswith("LD") and len(base_coin) >= 4:
             earn_dust_notes.append(f"{base_coin} ({qty:.8g})")
             continue
-        tradeable_raw[sym_key] = pos
+        tradeable_raw[sym_key] = qty
 
     quotes_map: dict[str, Any] = {}
     if tradeable_raw:
@@ -396,81 +502,58 @@ def _build_crypto_spot_radar(
 
     positions: list[dict] = []
     dust_assets: list[str] = []
-    for sym, pos in tradeable_raw.items():
-        qty = float(getattr(pos, "quantity", 0.0) or 0.0)
-        q = quotes_map.get(sym)
-        last_px = 0.0
-        if q is not None:
-            last_px = _f(getattr(q, "last", 0.0) or getattr(q, "mid", 0.0), 0.0)
-        if last_px <= 0.0:
-            last_px = _f(getattr(pos, "avg_price", 0.0), 0.0)
-        mv = qty * last_px if last_px > 0.0 else _f(getattr(pos, "market_value", 0.0), 0.0)
-        if mv < 0.01:
+    now = now or datetime.now(timezone.utc)
+    for sym, qty in tradeable_raw.items():
+        last_px = _spot_price(quotes_map.get(sym), sym, venue_id, now)
+        mv = _metric(qty * last_px, positive=True) if last_px is not None else None
+        if mv is not None and mv < 0.01:
             dust_assets.append(f"{sym.replace('USDT', '')} ({qty:.6g})")
             continue
         positions.append({
             "symbol": sym,
             "asset_type": "CRYPTO_SPOT",
-            "quantity": round(qty, 6),
+            "quantity": qty,
             "short_quantity": 0.0,
-            "avg_price": round(last_px, 6),
-            "last_price": round(last_px, 6),
-            "market_value_usd": round(mv, 2),
-            "cost_basis_usd": round(mv, 2),
-            "open_pnl_usd": 0.0,
-            "open_pnl_pct": 0.0,
-            "weight_pct": 0.0,
+            "avg_price": None,
+            "last_price": last_px,
+            "market_value_usd": _rounded(mv),
+            "cost_basis_usd": None,
+            "open_pnl_usd": None,
+            "open_pnl_pct": None,
             "eligible_covered_call": False,
             "surface": {
-                "symbol": sym, "spot": round(last_px, 4), "iv_30d": None, "iv_90d": None,
+                "symbol": sym, "spot": last_px, "iv_30d": None, "iv_90d": None,
                 "term_ratio_30_90": None, "skew_25d": None, "put_call_vol_ratio": None,
                 "n_contracts": 0, "regime": "CRYPTO_SPOT",
             },
         })
 
-    total_mv = round(sum(p["market_value_usd"] for p in positions), 2)
-    liq = round(cash_total + total_mv, 2)
-    for p in positions:
-        p["weight_pct"] = round((p["market_value_usd"] / liq) * 100.0, 2) if liq > 0 else 0.0
-    positions.sort(key=lambda p: (-p["market_value_usd"], p["symbol"]))
-
-    weights = [p["weight_pct"] / 100.0 for p in positions if p["weight_pct"] > 0]
-    hhi = sum(w * w for w in weights)
-    n_eff = (1.0 / hhi) if hhi > 1e-9 else 0.0
-    top1 = positions[0]["weight_pct"] if positions else 0.0
-    top3 = round(sum(p["weight_pct"] for p in positions[:3]), 2)
-
-    open_orders_cnt = 0
     try:
-        open_orders_cnt = len(client.open_orders() or [])
+        open_orders_cnt = len(client.open_orders())
     except Exception:  # noqa: BLE001
-        open_orders_cnt = 0
+        open_orders_cnt = None
 
     account = {
         "account_type": f"{venue_id.upper()}_SPOT",
-        "liquidation_value_usd": liq,
-        "total_market_value_usd": total_mv,
-        "total_cost_basis_usd": total_mv,
-        "total_open_pnl_usd": 0.0,
-        "total_open_pnl_pct": 0.0,
-        "cash_balance_usd": round(cash_total, 2),
+        **_portfolio_values(positions, cash=cash_total),
+        "total_cost_basis_usd": None,
+        "total_open_pnl_usd": None,
+        "total_open_pnl_pct": None,
+        "cash_balance_usd": _rounded(cash_total),
         "margin_balance_usd": 0.0,
         "is_borrowing_margin": False,
         "available_funds_margin_usd": 0.0,
-        "buying_power_margin_usd": round(cash_total, 2),
-        "day_trading_buying_power_usd": round(cash_total, 2),
+        "buying_power_margin_usd": _rounded(cash_total),
+        "day_trading_buying_power_usd": _rounded(cash_total),
         "round_trips": 0,
         "is_day_trader": False,
         "pdt_restricted": False,
         "open_orders_count": open_orders_cnt,
-        "n_positions": len(positions),
-        "effective_holdings_n": round(n_eff, 2),
-        "top1_weight_pct": round(top1, 2),
-        "top3_weight_pct": top3,
     }
-
-    alerts: list[dict] = []
-    if liq < 0.01 and not positions:
+    liq = account["liquidation_value_usd"]
+    n_eff = account["effective_holdings_n"]
+    alerts = _valuation_alerts(account)
+    if liq is not None and liq < 0.01 and not positions:
         extra_note = ""
         if earn_dust_notes or dust_assets:
             items = ", ".join((earn_dust_notes + dust_assets)[:4])
@@ -487,6 +570,8 @@ def _build_crypto_spot_radar(
     else:
         for p in positions:
             w = p["weight_pct"]
+            if w is None:
+                continue
             if w >= 50.0:
                 alerts.append({
                     "level": "red",
@@ -501,7 +586,7 @@ def _build_crypto_spot_radar(
                     "title": f"单币高集中：{p['symbol']} 占比 {w:.1f}%",
                     "detail": f"{p['symbol']} 现货估值 ${p['market_value_usd']:,.2f}，超过 30% 单资产风控参考线。",
                 })
-        if cash_total < 10.0 and positions:
+        if cash_total is not None and cash_total < 10.0 and positions:
             alerts.append({
                 "level": "yellow",
                 "code": "LOW_STABLECOIN_BUFFER",
@@ -514,31 +599,41 @@ def _build_crypto_spot_radar(
         "code": "SPOT_CASH_ONLY_LOCK",
         "title": f"{venue_id.upper()} 纯现货只读风控已就绪（零杠杆 · 7×24 全天候）",
         "detail": (
-            f"底层已硬锁纯现货无杠杆（严禁永续/期货/借币）；当前未成交挂单 {open_orders_cnt} 笔。"
+            f"当前未成交挂单 {_display(open_orders_cnt, 'd', suffix=' 笔')}。"
+            "现货参考价可能使用盘口中点，时间可能为本地接收时间，仅供估值。"
             + (f" 含稳定币明细：{', '.join(stable_extras)}。" if stable_extras else "")
         ),
     })
 
     # 加密综合交易所统一通过 PrismCore 协议只读探测永续合约实盘保证金与强平风险
     futures_summary: dict[str, Any] | None = None
-    if venue_id in _CRYPTO_VENUES:
+    if venue_client is None and venue_id in _CRYPTO_VENUES:
         try:
             from quant_system.venues.perps.registry import get_omni_adapter
 
             adapter = get_omni_adapter(venue_id, secrets_path=secrets_path, timeout=8.0)
+            if adapter.profile.venue_id != venue_id:
+                raise ValueError("合约只读渠道不匹配")
             futures_summary = adapter.account_summary()
-            if futures_summary.get("status") == "ready":
+            if futures_summary.get("venue", venue_id) != venue_id:
+                raise ValueError("合约摘要来源不匹配")
+            if futures_summary.get("status") != "ready":
+                # 未配置时适配层带有占位零值，不能当作账户证据。
+                futures_summary = {"status": futures_summary.get("status", "unconfigured")}
+            else:
                 f_pos = futures_summary.get("positions") or []
-                f_bal = float(futures_summary.get("margin_balance_usd") or 0.0)
+                f_bal = _metric(futures_summary.get("margin_balance_usd"))
+                ratio = _metric(futures_summary.get("margin_ratio_pct"))
+                unrealized = _metric(futures_summary.get("unrealized_pnl_usd"))
                 ex_name = adapter.profile.display_name
-                if f_pos or f_bal > 0.01:
+                if f_pos or (f_bal is not None and f_bal > 0.01):
                     alerts.append({
-                        "level": "yellow" if float(futures_summary.get("margin_ratio_pct") or 0.0) >= 35.0 else "info",
+                        "level": "yellow" if ratio is None or ratio >= 35.0 else "info",
                         "code": f"{venue_id.upper()}_FUTURES_STATUS",
-                        "title": f"{ex_name} 永续合约账户已同步：净权益 ${f_bal:,.2f}（{len(f_pos)} 个活跃仓位）",
+                        "title": f"{ex_name} 永续合约账户已同步：净权益 {_display(f_bal, prefix='$')}（{len(f_pos)} 个活跃仓位）",
                         "detail": (
-                            f"维持保证金率 {futures_summary.get('margin_ratio_pct', 0):.2f}%，"
-                            f"未实现盈亏 ${float(futures_summary.get('unrealized_pnl_usd') or 0.0):+,.2f}。"
+                            f"维持保证金率 {_display(ratio, suffix='%')}，"
+                            f"未实现盈亏 {_display(unrealized, '+,.2f', prefix='$')}。"
                         ),
                     })
                     for fp in f_pos:
@@ -591,30 +686,18 @@ def _build_ibkr_radar(
 
     rt_cfg = load_runtime_config(runtime_config_path)
     client = venue_client or create_venue_client("ibkr", cfg=rt_cfg, secrets_path=secrets_path)
-    _acct_id, cash, raw_positions = client.account_snapshot()
-
+    _check_source(client, "ibkr", "us_equity")
+    snapshot = getattr(client, "radar_snapshot", client.account_snapshot)
+    _acct_id, raw_cash, raw_positions = snapshot()
+    cash = _metric(raw_cash)
     positions: list[dict] = []
-    for sym, pos in (raw_positions or {}).items():
-        qty = float(getattr(pos, "quantity", 0.0) or 0.0)
-        if qty <= 1e-6:
-            continue
-        avg_px = _f(getattr(pos, "avg_price", 0.0), 0.0)
-        mv = _f(getattr(pos, "market_value", qty * avg_px), qty * avg_px)
-        cost = qty * avg_px if avg_px > 0 else mv
-        pnl = mv - cost
-        pnl_pct = (pnl / cost * 100.0) if cost > 0 else 0.0
+    for sym, pos, qty in _position_rows(raw_positions, "ibkr", "us_equity"):
         positions.append({
             "symbol": sym,
             "asset_type": "EQUITY",
-            "quantity": round(qty, 4),
+            "quantity": qty,
             "short_quantity": 0.0,
-            "avg_price": round(avg_px, 4),
-            "last_price": round(mv / qty, 4) if qty > 0 else round(avg_px, 4),
-            "market_value_usd": round(mv, 2),
-            "cost_basis_usd": round(cost, 2),
-            "open_pnl_usd": round(pnl, 2),
-            "open_pnl_pct": round(pnl_pct, 2),
-            "weight_pct": 0.0,
+            **_equity_values(qty, getattr(pos, "avg_price", None), getattr(pos, "market_value", None)),
             "eligible_covered_call": bool(qty >= 100.0),
             "surface": {
                 "symbol": sym, "spot": None, "iv_30d": None, "iv_90d": None,
@@ -623,37 +706,18 @@ def _build_ibkr_radar(
             },
         })
 
-    total_mv = round(sum(p["market_value_usd"] for p in positions), 2)
-    liq = round(float(cash or 0.0) + total_mv, 2)
-    for p in positions:
-        p["weight_pct"] = round((p["market_value_usd"] / liq) * 100.0, 2) if liq > 0 else 0.0
-    positions.sort(key=lambda p: (-p["market_value_usd"], p["symbol"]))
-    weights = [p["weight_pct"] / 100.0 for p in positions if p["weight_pct"] > 0]
-    hhi = sum(w * w for w in weights)
-    n_eff = (1.0 / hhi) if hhi > 1e-9 else 0.0
-    total_cost = round(sum(p["cost_basis_usd"] for p in positions), 2)
-    total_pnl = round(sum(p["open_pnl_usd"] for p in positions), 2)
-
     account = {
         "account_type": "IBKR_CLIENT_PORTAL",
-        "liquidation_value_usd": liq,
-        "total_market_value_usd": total_mv,
-        "total_cost_basis_usd": total_cost,
-        "total_open_pnl_usd": total_pnl,
-        "total_open_pnl_pct": round((total_pnl / total_cost * 100.0), 2) if total_cost > 0 else 0.0,
-        "cash_balance_usd": round(float(cash or 0.0), 2),
-        "margin_balance_usd": 0.0,
-        "is_borrowing_margin": float(cash or 0.0) < -1.0,
-        "available_funds_margin_usd": 0.0,
-        "buying_power_margin_usd": round(max(0.0, float(cash or 0.0)), 2),
-        "day_trading_buying_power_usd": 0.0,
+        **_portfolio_values(positions, cash=cash),
+        "cash_balance_usd": _rounded(cash),
+        "margin_balance_usd": None,
+        "is_borrowing_margin": cash is not None and cash < -1.0,
+        "available_funds_margin_usd": None,
+        "buying_power_margin_usd": None,
+        "day_trading_buying_power_usd": None,
         "round_trips": 0,
         "is_day_trader": False,
         "pdt_restricted": False,
-        "n_positions": len(positions),
-        "effective_holdings_n": round(n_eff, 2),
-        "top1_weight_pct": round(positions[0]["weight_pct"], 2) if positions else 0.0,
-        "top3_weight_pct": round(sum(p["weight_pct"] for p in positions[:3]), 2),
     }
     alerts = evaluate_risk_alerts(account, positions, {})
     return {
@@ -674,6 +738,7 @@ def _build_ibkr_radar(
 def build_risk_radar_report(
     *,
     include_8k: bool = True,
+    account_only: bool = False,
     use_deepseek: bool = False,
     save_path: Path | None = _DEFAULT_SAVE_SENTINEL,
     account_fetcher: Callable[[], dict] | None = None,
@@ -687,33 +752,38 @@ def build_risk_radar_report(
 ) -> dict:
     """生成完整脱敏实盘持仓风控雷达报告并可选原子落盘（100% 只读，按渠道自动路由，绝不下单）。"""
     ref_now = now or datetime.now(timezone.utc)
-    if account_fetcher is not None:
-        eff_venue = str(venue or "schwab").strip().lower()
-    elif venue is not None:
-        eff_venue = str(venue).strip().lower() or "schwab"
+    if venue is not None:
+        eff_venue = str(venue).strip().lower()
+    elif account_fetcher is not None:
+        eff_venue = "schwab"
     else:
         from quant_system.runtime_config import load_runtime_config
 
-        eff_venue = str(load_runtime_config(runtime_config_path).venue or "schwab").strip().lower()
+        eff_venue = str(load_runtime_config(runtime_config_path).venue).strip().lower()
+
+    if eff_venue not in _CRYPTO_VENUES | {"schwab", "ibkr"}:
+        raise ValueError("当前渠道尚无可用的只读持仓雷达")
+    if (account_fetcher is not None and eff_venue != "schwab") or (venue_client is not None and eff_venue == "schwab"):
+        raise ValueError("账户来源与雷达渠道不匹配")
 
     if save_path == _DEFAULT_SAVE_SENTINEL:
         target_save: Path | None = radar_path_for_venue(eff_venue)
     else:
         target_save = save_path
 
-    if account_fetcher is None and eff_venue in _CRYPTO_VENUES:
+    if eff_venue in _CRYPTO_VENUES:
         report = _build_crypto_spot_radar(
             eff_venue,
             runtime_config_path=runtime_config_path,
             secrets_path=secrets_path,
             venue_client=venue_client,
-            now=ref_now,
+            now=now,
         )
         if target_save is not None:
             _atomic_write_json(target_save, report)
         return report
 
-    if account_fetcher is None and eff_venue == "ibkr":
+    if eff_venue == "ibkr":
         report = _build_ibkr_radar(
             runtime_config_path=runtime_config_path,
             secrets_path=secrets_path,
@@ -726,6 +796,13 @@ def build_risk_radar_report(
 
     raw_account = (account_fetcher or _fetch_schwab_account_live)()
     account, positions = sanitize_account_payload(raw_account)
+    if account_only:
+        # 首页只需资产和持仓，避免串行拉取每个标的的期权链，也不覆盖完整风控报告。
+        return {
+            "venue": "schwab", "market_track": "us_equity", "read_only": True,
+            "generated_utc": (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(timespec="seconds"),
+            "account": account, "positions": positions,
+        }
 
     get_chain = chain_fetcher or (lambda sym: _fetch_schwab_chain_live(sym, strike_count=24))
     surface_cache: dict[str, dict] = {}
@@ -817,19 +894,24 @@ def build_risk_radar_report(
 def format_risk_radar_summary(report: dict) -> str:
     """将风控雷达 JSON 格式化为清晰的中文终端诊断报告（无敏感账号信息）。"""
     acc = report.get("account") or {}
+    pnl, pct = acc.get("total_open_pnl_usd"), acc.get("total_open_pnl_pct")
+    pnl_text = _display(pnl, "+,.2f")
+    if pnl is not None and pct is not None:
+        pnl_text += f" ({pct:+.2f}%)"
     lines = [
         "=== PrismQuant 实盘持仓风控雷达（100% 只读，零下单，零账号落盘）===",
         f"更新 UTC：{report.get('generated_utc')} ｜ 账户类型：{acc.get('account_type')}",
         (
-            f"总权益：${acc.get('liquidation_value_usd', 0):,.2f} ｜ "
-            f"总浮动盈亏：{acc.get('total_open_pnl_usd', 0):+,.2f} ({acc.get('total_open_pnl_pct', 0):+.2f}%) ｜ "
-            f"自有现金：${acc.get('cash_balance_usd', 0):,.2f} ｜ "
-            f"融资余额：${acc.get('margin_balance_usd', 0):,.2f} ｜ "
-            f"可用融资额度(勿借)：${acc.get('available_funds_margin_usd', 0):,.2f}"
+            f"总权益：{_display(acc.get('liquidation_value_usd'), prefix='$')} ｜ "
+            f"总浮动盈亏：{pnl_text} ｜ "
+            f"自有现金：{_display(acc.get('cash_balance_usd'), prefix='$')} ｜ "
+            f"融资余额：{_display(acc.get('margin_balance_usd'), prefix='$')} ｜ "
+            f"可用融资额度(勿借)：{_display(acc.get('available_funds_margin_usd'), prefix='$')}"
         ),
         (
-            f"持仓数：{acc.get('n_positions', 0)} ｜ 有效分散度 N_eff：{acc.get('effective_holdings_n', 0):.2f} ｜ "
-            f"Top1/Top3：{acc.get('top1_weight_pct', 0):.1f}% / {acc.get('top3_weight_pct', 0):.1f}% ｜ "
+            f"持仓数：{acc.get('n_positions', 0)} ｜ 有效分散度 N_eff：{_display(acc.get('effective_holdings_n'))} ｜ "
+            f"Top1/Top3：{_display(acc.get('top1_weight_pct'), '.1f', suffix='%')} / "
+            f"{_display(acc.get('top3_weight_pct'), '.1f', suffix='%')} ｜ "
             f"5日往返：{acc.get('round_trips', 0)}"
         ),
         "",
@@ -856,9 +938,10 @@ def format_risk_radar_summary(report: dict) -> str:
         k8_txt = f"{k8.get('filing_date', '')} ({','.join(k8.get('items') or [])})" if k8.get("filing_date") else "-"
         nm = cn_name(p["symbol"])
         sym_lbl = f"{p['symbol']} {nm}" if nm else p["symbol"]
+        position_pnl = f"{p['open_pnl_usd']:+,.2f}" if p.get("open_pnl_usd") is not None else "未知"
         lines.append(
-            f"{sym_lbl:<14} {p['weight_pct']:>5.1f}% {p['quantity']:>7.2f} "
-            f"{p['market_value_usd']:>9,.2f} {p['open_pnl_usd']:>+10,.2f} "
+            f"{sym_lbl:<14} {_display(p['weight_pct'], '.1f', suffix='%'):>6} {p['quantity']:>7.8g} "
+            f"{_display(p['market_value_usd']):>9} {position_pnl:>10} "
             f"{iv30:>7} {tr:>6} {sk:>7} {k8_txt}"
         )
 

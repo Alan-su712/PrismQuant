@@ -7,7 +7,7 @@
   <script>try{var _t=localStorage.getItem('aiq-theme');var _m=(_t==='light'||_t==='dark')?_t:'dark';document.documentElement.setAttribute('data-theme',_m);var _u=localStorage.getItem('pq-ui-style');document.documentElement.setAttribute('data-ui-style',(_u==='classic'||_u==='material')?_u:'material');var _mc=document.querySelector('meta[name="color-scheme"]');if(_mc)_mc.setAttribute('content',_m);}catch(_){}</script>
   <meta name="aiq-csrf" content="__AIQ_CSRF_TOKEN__">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
-  <title>PrismQuant v0.41.0</title>
+  <title>PrismQuant v0.42.0</title>
   <link rel="preload" href="/static/styles.css" as="style">
   <link rel="preload" href="/static/i18n.js" as="script">
   <link rel="preload" href="/static/app_core.js" as="script">
@@ -511,18 +511,18 @@
 
       <section class="kpi-grid-4" id="cryptoKpiGrid" data-cr-section="derivatives">
         <div class="card kpi-card accent-brand">
-          <div class="kpi-top"><span data-i18n="kpi_fut_eq">Alpha-X 账户净值 (USDT)</span><span class="pill pill-info" id="futMarginModePill">ISOLATED 3x</span></div>
-          <div class="kpi-num" id="futEquityVal">$10,000.00</div>
-          <div class="kpi-foot" id="futAvailFoot">-</div>
+          <div class="kpi-top"><span data-i18n="kpi_fut_eq">Alpha-X 账户净值 (USDT)</span><span class="pill pill-info" id="futMarginModePill">—</span></div>
+          <div class="kpi-num" id="futEquityVal">—</div>
+          <div class="kpi-foot"><span id="futAvailFoot">-</span> <span id="futPaperStatus" class="warn-c" role="status"></span></div>
         </div>
         <div class="card kpi-card accent-gain">
-          <div class="kpi-top"><span data-i18n="kpi_fut_upnl">未实现盈亏 / 累计收益率</span><span class="pill pill-mute" id="futPosCountPill">0 pos</span></div>
-          <div class="kpi-num" id="futUpnlVal">$0.00</div>
+          <div class="kpi-top"><span data-i18n="kpi_fut_upnl">未实现盈亏 / 累计收益率</span><span class="pill pill-mute" id="futPosCountPill">—</span></div>
+          <div class="kpi-num" id="futUpnlVal">—</div>
           <div class="kpi-foot" id="futRealizedFoot">-</div>
         </div>
         <div class="card kpi-card accent-warn">
-          <div class="kpi-top"><span data-i18n="kpi_fut_fee">交易费率摩擦 / 胜率归因</span><span class="pill pill-gain" id="futLiqCountPill" data-i18n="pill_zero_liq">Maker 优先</span></div>
-          <div class="kpi-num" id="futFeeNetVal">$0.00</div>
+          <div class="kpi-top"><span data-i18n="kpi_fut_fee">交易费率摩擦 / 胜率归因</span><span class="pill pill-gain" id="futLiqCountPill">—</span></div>
+          <div class="kpi-num" id="futFeeNetVal">—</div>
           <div class="kpi-foot" id="futCapGateFoot">-</div>
         </div>
         <div class="card kpi-card accent-teal">
@@ -621,7 +621,7 @@
       <div class="card" data-cr-section="derivatives">
         <div class="card-head">
           <h3><span data-i18n="card_fut_pos_title">Alpha-X 双向持仓、1.2R 保本止损与 MFE/MAE 归因</span> <span class="card-head-sub" data-i18n="card_fut_pos_sub">四体制路由 · 服务端标记价止损 · 2.2R 阶梯追踪止盈</span></h3>
-          <span class="pill pill-mute" id="futFillsBadge">0 cycles</span>
+          <span class="pill pill-mute" id="futFillsBadge">—</span>
         </div>
         <div id="futPositionsBox" class="empty" data-i18n="empty_fut_pos">当前空仓，等待满足高盈亏比体制信号后自动按 Maker 限价入场。</div>
         <div id="alphaAttrBox" class="card-foot" style="display:none;"></div>
@@ -854,12 +854,26 @@
           </div>
         </div>
 
+        <details class="card" id="rosLab">
+          <summary id="rosLabTitle" data-i18n="lab_reports">实验室 · 三组研究对照</summary>
+          <div class="ros-top-strip">
+            <div class="ros-pill-nav" role="group" aria-labelledby="rosLabTitle">
+              <button type="button" class="ros-pill-btn" data-lab="us" aria-pressed="true" data-i18n="lab_us">美股</button>
+              <button type="button" class="ros-pill-btn" data-lab="crypto" aria-pressed="false" data-i18n="lab_crypto">加密市场</button>
+              <button type="button" class="ros-pill-btn" data-lab="prediction" aria-pressed="false" data-i18n="part_pred">预测市场</button>
+            </div>
+            <button type="button" class="ros-status-chip" id="rosLabReload" data-i18n="lab_reload">核对文件</button>
+          </div>
+          <p id="rosLabStatus" role="status"></p>
+          <div id="rosLabStudies"></div>
+        </details>
+
         <!-- AI 中央科研调度抽屉（默认完全收起零占位，点击顶部「AI 调度台」胶囊展开全部 7 步与模拟盘影跑） -->
-        <div class="card ros-ai-drawer is-hidden" id="rosAiDispatcherCard">
+        <div class="card ros-ai-drawer is-hidden is-unverified" id="rosAiDispatcherCard">
           <div class="ros-ai-compact-bar">
             <div class="ros-ai-compact-left">
               <span class="ros-ai-compact-title" data-i18n="ros_disp_title">LLM大模型中央科研调度台</span>
-              <span id="rosAiDispStatusPill" class="ros-ai-status-txt" data-i18n="ros_disp_idle">待命中 · 7×24 无人值守巡航</span>
+              <span id="rosAiDispStatusPill" class="ros-ai-status-txt">—</span>
             </div>
             <div class="ros-ai-hub-actions">
               <div class="pq-select ros-pq-sel-disp" id="pqRosDispMarket" data-value="tradfi"></div>
@@ -891,11 +905,12 @@
                 </span>
                 <span class="ros-m3-ctrl-text">
                   <span class="ros-m3-guard-title" data-i18n="ros_disp_live_guard">实盘人工审批锁 · LLM大模型永不触碰实盘下单键</span>
-                  <span id="rosEdfsMiniPill" class="ros-m3-edfs-sub">EDFS SLEEPING · L1 0/50 · N=0.0</span>
+                  <span id="rosEdfsMiniPill" class="ros-m3-edfs-sub">EDFS —</span>
                 </span>
               </div>
             </div>
             <div class="ros-ai-rail-wrap">
+              <div id="rosDispEvidence" role="status"></div>
               <div id="rosAiDispStages" class="ros-ai-rail"></div>
               <div id="rosAiDispStageDetail" class="ros-ai-stage-detail" style="display:none;"></div>
             </div>
@@ -1738,21 +1753,6 @@
 
               <div id="ttAccountStats" class="tt-account-stats"></div>
 
-              <div id="ttFastLiveRow" class="tt-fast-live-row" style="display:none;">
-                <div class="tt-fast-live-info">
-                  <div class="tt-fast-live-title"><span data-i18n="tt_fast_live_lbl">实盘快速下单 (1-Click)</span></div>
-                  <div class="tt-fast-live-desc" data-i18n="tt_fast_live_desc">跳过二次确认弹窗毫秒直发（单笔上限与 4 重风控硬锁仍全程生效）</div>
-                </div>
-                <label class="pq-switch"><input type="checkbox" id="ttFastLiveToggle" onchange="ttToggleFastLiveOrder(this.checked)"><span class="pq-slider"></span></label>
-              </div>
-              <div id="ttFastLiveConfirmBar" class="tt-fast-confirm-bar" style="display:none;">
-                <span class="tt-fast-confirm-txt" data-i18n="tt_fast_confirm_txt">确认开启本次会话实盘极速下单？（免弹窗直发，单笔上限与 4 重锁仍生效）</span>
-                <div class="tt-fast-confirm-btns">
-                  <button type="button" class="btn btn-sm btn-primary" data-i18n="tt_fast_confirm_enable" onclick="ttConfirmFastLiveEnable(true)">确认启用</button>
-                  <button type="button" class="btn btn-sm" data-i18n="tt_fast_confirm_cancel" onclick="ttConfirmFastLiveEnable(false)">取消</button>
-                </div>
-              </div>
-
               <div id="ttLiveSafetyNote" class="tt-live-note is-warn" style="display:none;"></div>
               <div id="ttOrderFeedback" class="tt-order-fb" style="display:none;"></div>
 
@@ -1909,7 +1909,7 @@
       </div>
       <div class="m3-footer-legal">
         <div class="m3-footer-copy">
-          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.41.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（Apache License 2.0 · 零遥测纯本地架构）</span>
+          <strong id="ftBrandCopy">© 2026 PrismQuant (Lumen OS v0.42.0)</strong> · <span data-i18n="ft_copyright_txt">开源多市场量化研究与执行终端（Apache License 2.0 · 零遥测纯本地架构）</span>
         </div>
         <p class="m3-footer-disclaimer" data-i18n="ft_legal_disclaimer">法律与风险声明：本软件仅供量化算法研究、历史数据回测与模拟盘演练使用，不构成任何证券投资建议、经纪招揽或财务承诺。金融证券、期权、加密货币衍生品及预测市场交易具有高波动与本金亏损风险；历史回测与样本外检验不代表未来收益，使用者须独立承担全部交易决策与合规责任。</p>
       </div>
@@ -3723,7 +3723,7 @@
 
               <div class="about-brand-line">
                 <span class="about-brand-name">PrismQuant</span>
-                <span class="about-ver-pill">v0.41.0</span>
+                <span class="about-ver-pill">v0.42.0</span>
               </div>
               <div class="about-lumen-pill">
                 <span class="about-lumen-dot"></span>

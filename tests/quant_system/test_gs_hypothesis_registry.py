@@ -269,23 +269,24 @@ def test_assess_readiness_and_falsification_audit_on_offline_duckdb(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """合成离线 DuckDB：OPRA 6/60 天标 DATA_BUILDING，预测轨标 DATA_BUILDING，达标截面假说真实走 GP 因果证伪。"""
+    """合成离线 DuckDB：六个缺报价时间的归档日标 DATA_BUILDING，预测轨标 DATA_BUILDING，达标截面假说真实走 GP 因果证伪。"""
     db_path = tmp_path / "gs_registry_test.duckdb"
     _seed_offline_warehouse(db_path, opra_days=6, crypto_bars=200, tradfi_bars=200)
 
     hyps = {h.hypothesis_id: h for h in load_hypothesis_registry()}
 
-    # 1) OPRA 6/60 天严格判定 DATA_BUILDING 且给出精确 10.0% 进度
+    # 两标的摘要含休市日且没有逐合约时间，只能算归档，不能充当八标的合格日。
     rd_opra = assess_hypothesis_data_readiness(
         hyps["H_GS04_TRADFI_OPRA_SKEW_DEFENSE"], warehouse_path=db_path
     )
     assert rd_opra["ready"] is False
     assert rd_opra["status"] == "DATA_BUILDING"
     assert rd_opra["opra_required"] is True
-    assert rd_opra["opra_days"] == 6
+    assert rd_opra["opra_stored_days"] == 6
+    assert rd_opra["opra_days"] == 0
     assert rd_opra["opra_target_days"] == 60
-    assert rd_opra["opra_progress_pct"] == 10.0
-    assert "6/60" in rd_opra["gap_reason"]
+    assert rd_opra["opra_progress_pct"] == 0.0
+    assert "0/60" in rd_opra["gap_reason"]
 
     # 2) 预测市场在线校准轨道严格判定 DATA_BUILDING
     rd_pred = assess_hypothesis_data_readiness(
@@ -398,9 +399,10 @@ def test_routes_hypotheses_get_post_and_simulate_tradfi_friction_defaults(
     assert h_get.status == 200
     assert h_get.payload is not None and h_get.payload["ok"] is True
     assert h_get.payload["total"] == 14
-    assert h_get.payload["opra_progress"]["opra_days"] == 6
+    assert h_get.payload["opra_progress"]["opra_stored_days"] == 6
+    assert h_get.payload["opra_progress"]["opra_days"] == 0
     assert h_get.payload["opra_progress"]["target_days"] == 60
-    assert h_get.payload["opra_progress"]["progress_pct"] == 10.0
+    assert h_get.payload["opra_progress"]["progress_pct"] == 0.0
     assert len(h_get.payload["hypotheses"]) == 14
     for item in h_get.payload["hypotheses"]:
         assert "hypothesis_id" in item

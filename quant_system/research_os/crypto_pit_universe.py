@@ -42,8 +42,10 @@ CRYPTO_DELISTED_ARCHIVE_REGISTRY: dict[str, dict[str, str]] = {
 
 
 def _http_get_bytes(url: str, timeout: float = 8.0) -> bytes:
+    from quant_system.venues.base import open_url_live
+
     req = urllib.request.Request(url, headers={"User-Agent": "PrismQuant-CryptoPIT/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_url_live(req, timeout=timeout) as resp:
         return resp.read(20 * 1024 * 1024)
 
 

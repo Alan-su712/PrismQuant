@@ -6,7 +6,6 @@ import contextlib
 import json
 import os
 import threading
-import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,6 +86,8 @@ def test_pure_math_cta_defensive_leg_full_cap_and_llm_offline_nonblocking(tmp_pa
     # execute_swing_intents 在 LLM 离线且 target={"SHY": 1.0} 时同样生成满仓防御买单，不被 32% 或 LLM 拦住
     dummy_runner = SimpleNamespace(
         settings=forced_llm_cfg,
+        mode="paper", dry_run_orders=False, market=SimpleNamespace(venue_id="schwab"),
+        broker=SimpleNamespace(rebalance_id="synthetic"),
         swing_state_path=tmp_path / "swing_state.json",
         journal=SimpleNamespace(record=lambda *a, **kw: None),
         _read_swing_state=lambda: {},
@@ -140,23 +141,31 @@ def test_runtime_config_cleans_broad_overrides_on_strategy_switch_preserving_val
 
 
 def test_compute_swing_targets_isolates_single_symbol_daily_bar_error() -> None:
+    from quant_system.calendar import is_trading_day
+
     now = datetime(2026, 6, 15, 14, 30, tzinfo=timezone.utc)
+    days = [now - timedelta(days=i) for i in range(259, 0, -1)]
+    sessions = [d for d in days if is_trading_day(d.date())][-140:]
+    assert len(sessions) == 140
     seen_bars: dict[str, list[Bar]] = {}
 
     class _FlakyMarket:
+        unavailable = True
+
         def daily_bars(self, sym: str, start: datetime, end: datetime) -> list[Bar]:
-            if sym == "BADSYM":
+            if sym == "BADSYM" and self.unavailable:
                 raise RuntimeError("upstream 502")
             return [
                 Bar(
                     symbol=sym,
-                    timestamp=now - timedelta(days=2),
+                    timestamp=day,
                     open=100.0,
                     high=101.0,
                     low=99.0,
                     close=100.5,
                     volume=10_000.0,
                 )
+                for day in sessions
             ]
 
     from quant_system.strategy import registry as reg_mod
@@ -177,18 +186,23 @@ def test_compute_swing_targets_isolates_single_symbol_daily_bar_error() -> None:
     orig_fn = orig_spec.target_fn
     try:
         reg_mod.STRATEGY_REGISTRY["pure_math_cta"] = SimpleNamespace(
-            history_days=120,
+            history_days=260,
             target_fn=_capture_target,
         )
+        # 缺一条先暂停。不污染其他标的，也不能把缺失值记成当天的目标。
+        assert compute_swing_targets(dummy_runner, now, "2026-06-15", {}) == {}
+        assert not seen_bars and not dummy_runner._target_cache
+        assert set(dummy_runner._daily_bars_cache) == {("NVDA", "2026-06-15"), ("MSFT", "2026-06-15")}
+        dummy_runner.market.unavailable = False
         weights = compute_swing_targets(dummy_runner, now, "2026-06-15", {})
     finally:
         reg_mod.STRATEGY_REGISTRY["pure_math_cta"] = orig_spec
         assert orig_fn is not None
 
     assert weights == {"NVDA": 0.5}
-    assert seen_bars["BADSYM"] == []
-    assert len(seen_bars["NVDA"]) == 1
-    assert len(seen_bars["MSFT"]) == 1
+    assert len(seen_bars["BADSYM"]) == 140
+    assert len(seen_bars["NVDA"]) == 140
+    assert len(seen_bars["MSFT"]) == 140
 
 
 def test_tradfi_pure_math_cta_shadow_recipe_requires_1d_and_prefers_live_allocation(
@@ -226,7 +240,8 @@ def test_tradfi_pure_math_cta_shadow_recipe_requires_1d_and_prefers_live_allocat
 
     # 1) 影子盘是 1h 配方 -> 严禁串给美股日线（保持默认 top_k=4, rebalance_bars=12）
     sp_file.write_text(
-        json.dumps({"recipe": {"market": "tradfi", "interval": "1h", "top_k": 9, "rebalance_bars": 2}}),
+        json.dumps({"active": True, "deployed_utc": t0.isoformat(),
+                    "recipe": {"market": "tradfi", "interval": "1h", "top_k": 9, "rebalance_bars": 2}}),
         encoding="utf-8",
     )
     w1 = _pure_math_cta_target(bars, [])
@@ -237,7 +252,8 @@ def test_tradfi_pure_math_cta_shadow_recipe_requires_1d_and_prefers_live_allocat
 
     # 2) 影子盘是 tradfi + 1d 配方 -> 正确继承
     sp_file.write_text(
-        json.dumps({"recipe": {"market": "tradfi", "interval": "1d", "top_k": 3, "rebalance_bars": 15}}),
+        json.dumps({"active": True, "deployed_utc": t0.isoformat(),
+                    "recipe": {"market": "tradfi", "interval": "1d", "top_k": 3, "rebalance_bars": 15}}),
         encoding="utf-8",
     )
     _pure_math_cta_target(bars, [])
@@ -362,7 +378,7 @@ def test_funding_slot_not_lost_on_empty_ws_rates_and_ws_uses_cta_params_and_curv
     fsm.save()
 
     t_30h = t_open + timedelta(hours=30)
-    now_ms = int(time.time() * 1000)
+    now_ms = int(t_30h.timestamp() * 1000)
 
     class _FakeWs:
         def all_snapshots(self):
@@ -494,7 +510,7 @@ def test_app_panels_js_uses_alpha_x_not_alpha_x_state() -> None:
     assert "_cryptoOmniCache.alpha_x && _cryptoOmniCache.alpha_x.positions" in text
 
 
-def test_trading_terminal_route_runtime_dir_and_market_capital_cap(tmp_path: Path) -> None:
+def test_trading_terminal_route_runtime_dir_and_market_capital_cap(tmp_path: Path, manual_history) -> None:
     from quant_system.dashboard.routes_trading_terminal import _service_for
     from quant_system.trading_terminal.service import TradingTerminalService
 
@@ -528,8 +544,11 @@ def test_trading_terminal_route_runtime_dir_and_market_capital_cap(tmp_path: Pat
 
     # 2) check_live_safety 按市场精准读取 live_tradfi_capital_cap_usd / futures_live_capital_cap_usd
     chk_tf = svc.check_live_safety(market="tradfi", notional_usd=300.0, live_confirmed=True, confirm_symbol="NVDA", symbol="NVDA")
-    assert chk_tf["max_order_usd"] == 420.0
-    assert chk_tf["can_trade_live"] is True
+    assert chk_tf["max_order_usd"] == 100.0
+    assert not chk_tf["can_trade_live"] and chk_tf["gate_code"] == "MAX_ORDER_CAP_EXCEEDED"
+    manual_history(svc)
+    assert svc.check_live_safety(market="tradfi", notional_usd=100.0, live_confirmed=True,
+                                 confirm_symbol="NVDA", symbol="NVDA")["can_trade_live"]
 
     chk_cr = svc.check_live_safety(market="crypto", notional_usd=200.0, live_confirmed=True, confirm_symbol="BTCUSDT", symbol="BTCUSDT")
     assert chk_cr["max_order_usd"] == 180.0

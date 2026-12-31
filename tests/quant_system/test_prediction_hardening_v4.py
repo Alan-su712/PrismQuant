@@ -58,15 +58,14 @@ def test_arb_rejects_expired_and_previously_settled_and_separates_pnl(tmp_path: 
     assert thin_res["ok"] is False
 
     # 3) 合法未来套利建仓 -> 到期结算 -> 再次同 arb_id 建仓必须永久拒绝
+    from tests.quant_system.arb_evidence import synthetic_legs, synthetic_verdicts
+
+    legs = synthetic_legs({"m1": .30, "m2": .30, "m3": .35}, future_end)
     ok_res = lg.place_paper_arb_basket(
         arb_id="cs_yes_valid_1",
         arb_type="COMPLETE_SET_YES",
         title="Valid Future 3-Leg",
-        legs=[
-            {"market_id": "m1", "side": "YES", "ask_price": 0.30, "end_date": future_end},
-            {"market_id": "m2", "side": "YES", "ask_price": 0.30, "end_date": future_end},
-            {"market_id": "m3", "side": "YES", "ask_price": 0.35, "end_date": future_end},
-        ],
+        legs=legs,
         bundle_units=50.0,
         guaranteed_payout_per_unit=1.0,
         end_date=future_end,
@@ -86,7 +85,7 @@ def test_arb_rejects_expired_and_previously_settled_and_separates_pnl(tmp_path: 
     # 传入官方核验兑付后正式结算，再重复同 arb_id 建仓永久拒绝
     settled = lg.settle_expired_arb_baskets(
         now=now + timedelta(days=6),
-        official_payouts={"cs_yes_valid_1": 50.0},
+        official_payouts={"cs_yes_valid_1": synthetic_verdicts(legs, now + timedelta(days=6))},
     )
     assert len(settled) == 1
     assert lg.state["arb_realized_pnl_usd"] > 0.0
@@ -184,6 +183,9 @@ def test_deribit_negative_skew_guard_and_cross_pillar_correlation_cap(tmp_path: 
             },
         ]
     }
+    from tests.quant_system.test_prediction_deribit_execution import add_synthetic_books
+
+    add_synthetic_books(scan, now)
     placed = execute_deribit_surface_paper_entries(
         scan,
         lg,
@@ -212,6 +214,8 @@ def test_deribit_negative_skew_guard_and_cross_pillar_correlation_cap(tmp_path: 
 
 
 def test_slow_lp_wider_defensive_quote_and_toxic_jump_cooldown(tmp_path: Path) -> None:
+    from tests.quant_system.test_slow_lp_evidence import lp_books
+
     # 1) 防毒退档后挂单更远离中位价，且依然享受官方二次方 LP 积分 (>0)
     q = compute_slow_lp_quote(market_bid=0.49, market_ask=0.51, rewards_max_spread_cents=4.0, inventory_shares=0.0)
     assert q["bid_active"] and q["ask_active"]
@@ -224,6 +228,7 @@ def test_slow_lp_wider_defensive_quote_and_toxic_jump_cooldown(tmp_path: Path) -
     mkts = [
         {
             "id": "slow-1",
+            "conditionId": "condition",
             "question": "Will Federal Reserve cut rates by 25bps in March?",
             "endDate": (t0 + timedelta(days=30)).isoformat(),
             "liquidityNum": 50000.0,
@@ -240,7 +245,7 @@ def test_slow_lp_wider_defensive_quote_and_toxic_jump_cooldown(tmp_path: Path) -
     ]
     r1 = step_slow_lp_paper_engine(
         raw_markets_override=mkts,
-        clob_books_override={"tok-yes-1": {"best_bid": 0.49, "best_ask": 0.51}},
+        clob_books_override=lp_books("tok-yes-1", t0, .49, .51),
         state_path=sp,
         now=t0,
     )
@@ -249,7 +254,7 @@ def test_slow_lp_wider_defensive_quote_and_toxic_jump_cooldown(tmp_path: Path) -
     # 下一轮中位价从 0.50 暴跳到 0.54 (+4c >= 2.5c) -> 触发冷静熔断
     r2 = step_slow_lp_paper_engine(
         raw_markets_override=mkts,
-        clob_books_override={"tok-yes-1": {"best_bid": 0.53, "best_ask": 0.55}},
+        clob_books_override=lp_books("tok-yes-1", t0 + timedelta(seconds=60), .53, .55),
         state_path=sp,
         now=t0 + timedelta(seconds=60),
     )
@@ -259,7 +264,7 @@ def test_slow_lp_wider_defensive_quote_and_toxic_jump_cooldown(tmp_path: Path) -
     # 冷静期过后盘口平稳 -> 自动恢复双边挂单
     r3 = step_slow_lp_paper_engine(
         raw_markets_override=mkts,
-        clob_books_override={"tok-yes-1": {"best_bid": 0.53, "best_ask": 0.55}},
+        clob_books_override=lp_books("tok-yes-1", t0 + timedelta(seconds=240), .53, .55),
         state_path=sp,
         now=t0 + timedelta(seconds=240),
     )

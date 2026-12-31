@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Sequence
 
 from quant_system.data.bars import Bar
@@ -202,6 +203,7 @@ def fetch_symbol_features(
     prem_cache: dict[str, dict[str, Any]] | None = None,
     tik_cache: dict[str, dict[str, Any]] | None = None,
     meta_cache: dict[str, dict[str, Any]] | None = None,
+    as_of: datetime | None = None,
 ) -> MultiTimeframeFeatures:
     """通过统一多所协议拉取单标的完整多周期特征。"""
     sym = symbol.upper()
@@ -216,6 +218,15 @@ def fetch_symbol_features(
     taker = adapter.taker_long_short_ratio(sym, period="15m", limit=4)
     l2 = adapter.orderbook_imbalance(sym, depth=20)
 
+    received = getattr(adapter, "observed_at", None) or datetime.now(timezone.utc)
+    cutoff = as_of or datetime.now(timezone.utc)
+    if received > cutoff or any(
+        row.get("observed_at_ms", 0) > cutoff.timestamp() * 1000 for row in (prem, tik, oi, taker)
+    ):
+        raise ValueError("即时行情在决策时点尚不可用")
+    b15 = [bar for bar in b15 if bar.timestamp + timedelta(minutes=15) <= cutoff]
+    b1h = [bar for bar in b1h if bar.timestamp + timedelta(hours=1) <= cutoff]
+    b4h = [bar for bar in b4h if bar.timestamp + timedelta(hours=4) <= cutoff]
     mark = float(prem.get("mark_price") or tik.get("last_price") or (b15[-1].close if b15 else 0.0))
     return extract_features_from_bars(
         symbol=sym,

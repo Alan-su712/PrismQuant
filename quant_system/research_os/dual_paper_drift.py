@@ -508,27 +508,20 @@ def _audit_crypto_domain(
     verified_trades = int(ax_audit.get("verified_trades") or 0)
     unverified_trades = int(ax_audit.get("unverified_trades") or 0)
 
-    # 统计窗口内 Maker 入场比例（严禁把原始 closed_trades 数组写入返回载荷）
-    cutoff = ref_now - timedelta(days=max(1, int(lookback_days)))
-    closed_all = [t for t in (crypto_state.get("closed_trades") or []) if isinstance(t, Mapping)]
-    maker_cnt = 0
-    win_cnt_for_maker = 0
-    for tr in closed_all:
-        dt_c = _parse_utc(tr.get("closed_utc", tr.get("closed_at")))
-        if dt_c is None or dt_c >= cutoff:
-            win_cnt_for_maker += 1
-            if str(tr.get("entry_fee_mode") or "MAKER").strip().upper() == "MAKER":
-                maker_cnt += 1
-    maker_entry_ratio: float | None = (
-        round(maker_cnt / win_cnt_for_maker, 4) if win_cnt_for_maker > 0 else None
-    )
+    # 成交占比与费用沿用同一个已校验的时间窗口。
+    maker_entry_ratio = ax_audit.get("maker_entry_ratio")
 
     equity_usd = round(_safe_float(crypto_state.get("equity_usd"), 0.0), 2)
     current_drawdown_pct = round(_safe_float(crypto_state.get("current_drawdown_pct"), 0.0), 2)
     max_drawdown_pct = round(_safe_float(crypto_state.get("max_drawdown_pct"), 0.0), 2)
     positions_map = crypto_state.get("positions") if isinstance(crypto_state.get("positions"), Mapping) else {}
     active_positions_count = len(positions_map)
-    paper_days = _estimate_crypto_paper_days(crypto_state, ref_now)
+    verified_days = ax_audit.get("verified_close_days")
+    paper_days = verified_days if verified_days is not None else _estimate_crypto_paper_days(crypto_state, ref_now)
+    evidence_ok = ax_audit.get("telemetry_complete") is True
+    source_ok = (crypto_state.get("execution_mode") == "paper"
+                 and crypto_state.get("strategy_mode") == strategy_mode
+                 and crypto_state.get("venue", eff_venue) == eff_venue)
 
     raw_fee_drift = ax_audit.get("fee_drift_pct")
     fee_drift_pct: float | None = (
@@ -558,7 +551,12 @@ def _audit_crypto_domain(
             or current_drawdown_pct >= 8.0
             or max_drawdown_pct >= 12.0
             or (not fee_verified)
+            or not evidence_ok or not source_ok
         )
+        if not evidence_ok:
+            drift_reasons.append("INSUFFICIENT_TELEMETRY")
+        if not source_ok:
+            drift_reasons.append("PAPER_SOURCE_MISMATCH")
         if not fee_verified:
             drift_reasons.append(f"FEE_UNVERIFIED_TRADES:{unverified_trades}")
         if current_drawdown_pct >= 15.0:
@@ -592,6 +590,10 @@ def _audit_crypto_domain(
         "verified_trades": verified_trades,
         "unverified_trades": unverified_trades,
         "fee_verified": fee_verified,
+        "telemetry_complete": evidence_ok,
+        "funding_verified": ax_audit.get("funding_verified") is True,
+        "actual_funding_usd": ax_audit.get("actual_funding_usd"),
+        "expected_funding_usd": ax_audit.get("expected_funding_usd"),
         "fee_drift_pct": fee_drift_pct,
         "actual_fee_usd": ax_audit.get("actual_fee_usd"),
         "expected_fee_usd": ax_audit.get("expected_fee_usd") if window_closed_trades > 0 else None,
@@ -602,7 +604,8 @@ def _audit_crypto_domain(
         "paper_days": int(paper_days),
         "live_gate_target_days": LIVE_GATE_TARGET_DAYS,
         "live_gate_progress_pct": round(min(100.0, float(paper_days) / float(LIVE_GATE_TARGET_DAYS) * 100.0), 2),
-        "live_gate_passed": bool(paper_days >= LIVE_GATE_TARGET_DAYS),
+        "live_gate_passed": bool(paper_days >= LIVE_GATE_TARGET_DAYS and status == "ALIGNED"
+                                 and source_ok and crypto_state.get("venue") == eff_venue),
         "updated_utc": str(crypto_state.get("updated_utc") or ""),
         "state_exists": bool(state_path.is_file()),
         "reasons": drift_reasons,
@@ -677,7 +680,7 @@ def compute_dual_domain_paper_drift(
             "crypto_paper_days": int(crypto_block["paper_days"]),
             "min_paper_days": int(min(tradfi_block["paper_days"], crypto_block["paper_days"])),
             "max_paper_days": int(max(tradfi_block["paper_days"], crypto_block["paper_days"])),
-            "progress_pct": float(tradfi_block["live_gate_progress_pct"]),
+            "progress_pct": min(tradfi_block["live_gate_progress_pct"], crypto_block["live_gate_progress_pct"]),
             "passed": bool(tradfi_block["live_gate_passed"] and crypto_block["live_gate_passed"]),
         },
     }

@@ -140,7 +140,7 @@ def test_start_creates_listen_key_and_ingests_events() -> None:
     assert stream.is_fresh(60.0) is True
     assert stream.last_event_ts_ms() > 0
     request = bytes(sock.sent)
-    assert b"GET /ws/lk-test-123 HTTP/1.1" in request
+    assert b"GET /private/ws/lk-test-123 HTTP/1.1" in request
     assert b"Sec-WebSocket-Key:" in request
 
     stream.stop(timeout=2.0)

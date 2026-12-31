@@ -29,27 +29,19 @@ public sealed class SkiaMetricBars : Control
     private static SKTypeface UiSemiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
     private static event Action? GlobalFontChanged;
 
-    public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath)
+    internal static void SetGlobalFont(SKTypeface? reg, SKTypeface? bold)
     {
-        try
-        {
-            SKTypeface? reg = (!string.IsNullOrEmpty(regularTtfPath) && System.IO.File.Exists(regularTtfPath))
-                ? SKTypeface.FromFile(regularTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            SKTypeface? bold = (!string.IsNullOrEmpty(boldTtfPath) && System.IO.File.Exists(boldTtfPath))
-                ? SKTypeface.FromFile(boldTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            if (reg != null) UiRegular = reg;
-            if (bold != null) UiSemiBold = bold;
-        }
-        catch { }
+        if (reg != null) UiRegular = reg;
+        if (bold != null) UiSemiBold = bold;
         GlobalFontChanged?.Invoke();
     }
 
     private List<MetricBarItem> _items = [];
+    internal int ItemCount => _items.Count;
     private bool _isLight;
 
     public bool Bidirectional { get; set; }
+    public double MinimumScale { get; init; }
     public string PrimaryLegend { get; set; } = "";
     public string SecondaryLegend { get; set; } = "";
     public string EmptyText { get; set; } = "暂无指标数据";
@@ -79,7 +71,7 @@ public sealed class SkiaMetricBars : Control
     {
         base.Render(context);
         if (Bounds.Width < 20 || Bounds.Height < 20) return;
-        context.Custom(new MetricBarsDrawOp(new Rect(0, 0, Bounds.Width, Bounds.Height), _items, Bidirectional, PrimaryLegend, SecondaryLegend, EmptyText, _isLight));
+        context.Custom(new MetricBarsDrawOp(new Rect(0, 0, Bounds.Width, Bounds.Height), _items, Bidirectional, PrimaryLegend, SecondaryLegend, EmptyText, _isLight, MinimumScale));
     }
 
     private sealed class MetricBarsDrawOp(
@@ -89,7 +81,7 @@ public sealed class SkiaMetricBars : Control
         string priLegend,
         string secLegend,
         string emptyText,
-        bool isLight) : ICustomDrawOperation
+        bool isLight, double minimumScale) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public void Dispose() { }
@@ -123,7 +115,7 @@ public sealed class SkiaMetricBars : Control
             {
                 lblP.Color = txtMuted;
                 lblP.TextAlign = SKTextAlign.Center;
-                c.DrawText(LocaleService.Tr(emptyText), w * 0.5f, h * 0.5f + 4f, lblP);
+                c.DrawText(Truncate(LocaleService.Tr(emptyText), lblP, w - 12f), w * 0.5f, h * 0.5f + 4f, lblP);
                 return;
             }
 
@@ -146,7 +138,7 @@ public sealed class SkiaMetricBars : Control
                 topY += 20f;
             }
 
-            double maxAbs = 1e-6;
+            double maxAbs = Math.Max(1e-6, minimumScale);
             float maxValTxtW = 0f;
             foreach (var it in items)
             {
@@ -157,13 +149,26 @@ public sealed class SkiaMetricBars : Control
             }
 
             float labelW = Math.Clamp(w * 0.24f, 62f, 96f);
-            float rightValW = Math.Clamp(maxValTxtW + 14f, 58f, Math.Min(142f, w * 0.36f));
+            float rightValW = Math.Clamp(maxValTxtW + 14f, 40f, Math.Clamp(w * .48f, 40f, 184f));
             float plotLeft = labelW + 10f;
             float plotRight = Math.Max(plotLeft + 36f, w - rightValW - 10f);
             float plotW = plotRight - plotLeft;
             float availH = Math.Max(20f, h - topY - 6f);
             int maxRows = Math.Min(items.Count, Math.Max(1, (int)(availH / 22f)));
             float rowH = availH / maxRows;
+            if (w - rightValW - plotLeft < 46f)
+            {
+                valP.TextAlign = SKTextAlign.Right;
+                float valueWidth = Math.Min(w * .58f, rightValW);
+                for (int i = 0; i < maxRows; i++)
+                {
+                    var item = items[i];
+                    float y = topY + (i + .5f) * rowH + 4f;
+                    c.DrawText(Truncate(LocaleService.Tr(item.Label), lblP, w - valueWidth - 10f), 4f, y, lblP);
+                    c.DrawText(Truncate(item.ValueText, valP, valueWidth - 6f), w - 4f, y, valP);
+                }
+                return;
+            }
 
             using var trackP = new SKPaint { Color = trackCol, Style = SKPaintStyle.Fill, IsAntialias = true };
             using var zeroP = new SKPaint { Color = axisCol, StrokeWidth = 1f, IsAntialias = false };
@@ -183,7 +188,7 @@ public sealed class SkiaMetricBars : Control
                     lblP.TextAlign = SKTextAlign.Right;
                     c.DrawText(Truncate(LocaleService.Tr(it.Label), lblP, labelW - 6f), labelW, cy + 4f, lblP);
 
-                    float frac = (float)Math.Clamp(Math.Abs(it.Value) / maxAbs, 0.02, 1.0);
+                    float frac = (float)Math.Clamp(Math.Abs(it.Value) / maxAbs, 0.0, 1.0);
                     float bw = frac * (plotW * 0.48f);
                     SKColor barCol = it.Accent.HasValue
                         ? new SKColor(it.Accent.Value.R, it.Accent.Value.G, it.Accent.Value.B, 0xDF)
@@ -197,7 +202,7 @@ public sealed class SkiaMetricBars : Control
 
                     valP.Color = it.Value >= 0 ? gainCol : lossCol;
                     valP.TextAlign = SKTextAlign.Right;
-                    c.DrawText(it.ValueText, w - 8f, cy + 4f, valP);
+                    c.DrawText(Truncate(LocaleService.Tr(it.ValueText), valP, rightValW - 8f), w - 8f, cy + 4f, valP);
                 }
             }
             else
@@ -217,8 +222,8 @@ public sealed class SkiaMetricBars : Control
                         float bh = Math.Clamp(rowH * 0.28f, 5f, 9f);
                         float y1 = cy - bh - 1.2f;
                         float y2 = cy + 1.2f;
-                        float w1 = (float)Math.Clamp(Math.Abs(it.Value) / maxAbs, 0.02, 1.0) * plotW;
-                        float w2 = (float)Math.Clamp(Math.Abs(it.SecondaryValue) / maxAbs, 0.02, 1.0) * plotW;
+                        float w1 = (float)Math.Clamp(Math.Abs(it.Value) / maxAbs, 0.0, 1.0) * plotW;
+                        float w2 = (float)Math.Clamp(Math.Abs(it.SecondaryValue) / maxAbs, 0.0, 1.0) * plotW;
 
                         c.DrawRoundRect(new SKRect(plotLeft, y1, plotRight, y1 + bh), 2.5f, 2.5f, trackP);
                         c.DrawRoundRect(new SKRect(plotLeft, y2, plotRight, y2 + bh), 2.5f, 2.5f, trackP);
@@ -233,7 +238,7 @@ public sealed class SkiaMetricBars : Control
                     {
                         float bh = Math.Clamp(rowH * 0.40f, 7f, 12f);
                         float by = cy - bh * 0.5f;
-                        float bw = (float)Math.Clamp(Math.Abs(it.Value) / maxAbs, 0.02, 1.0) * plotW;
+                        float bw = (float)Math.Clamp(Math.Abs(it.Value) / maxAbs, 0.0, 1.0) * plotW;
                         c.DrawRoundRect(new SKRect(plotLeft, by, plotRight, by + bh), 3f, 3f, trackP);
                         SKColor c1 = it.Accent.HasValue ? new SKColor(it.Accent.Value.R, it.Accent.Value.G, it.Accent.Value.B, 0xE0) : blueCol;
                         using var p1 = new SKPaint { Color = c1, Style = SKPaintStyle.Fill, IsAntialias = true };
@@ -242,16 +247,17 @@ public sealed class SkiaMetricBars : Control
 
                     valP.Color = txtPrimary;
                     valP.TextAlign = SKTextAlign.Right;
-                    c.DrawText(it.ValueText, w - 8f, cy + 4f, valP);
+                    c.DrawText(Truncate(LocaleService.Tr(it.ValueText), valP, rightValW - 8f), w - 8f, cy + 4f, valP);
                 }
             }
         }
 
         private static string Truncate(string text, SKPaint p, float maxW)
         {
+            if (maxW <= 0 || string.IsNullOrEmpty(text)) return "";
             if (p.MeasureText(text) <= maxW) return text;
             string s = text;
-            while (s.Length > 1 && p.MeasureText(s + "…") > maxW) s = s[..^1];
+            while (s.Length > 0 && p.MeasureText(s + "…") > maxW) s = s[..^1];
             return s + "…";
         }
     }

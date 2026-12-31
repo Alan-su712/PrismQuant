@@ -68,9 +68,13 @@ pquant --help
 pytest tests -q
 ```
 
-### 全量含慢测试验证（数据层与封存校验）
+### 历史数据与封存校验
+`-m slow` 只选择带慢测试标记的用例。当前公开测试集没有这类用例，零项收集不能作为全量历史扫描通过的证据。下面的守卫测试使用隔离样本，不读取封存数据。
+
 ```bash
-pytest tests -m slow -q
+pytest -q tests/quant_system/test_historical_date_guard.py tests/quant_system/test_anti_overfitting.py
+pytest -q tests/quant_system/test_edfs_triggers_and_breakers.py::test_holdout_air_gap_blocks_2025_data_and_rolling_tail
+pytest -q tests/quant_system/test_edfs_security_regressions.py::test_p0_3_air_gap_blocks_2025_panel_before_evaluator_and_future_rolling_ref tests/quant_system/test_edfs_security_regressions.py::test_p1_8_pit_guard_cache_invalidates_on_csv_parquet_and_glob_changes
 ```
 
 ### 必过门禁重点说明
@@ -80,8 +84,8 @@ pytest tests -m slow -q
      - `I18N['zh-CN']` 与 `I18N.en` 键完全对齐，且 `I18N.en` **禁止残留任何汉字**；
      - 简繁转换与三语引导文案无遗漏。
    - **修改 `quant_system/dashboard/index.html` 或 `quant_system/cli_i18n.py` 后必须单独运行此测试确认通过**。
-2. **数据层与防前视守卫测试**:
-   - `tests/research/test_seal.py`、`tests/research/test_data_layer_v1.py`、`tests/research/test_data_layer_v2.py`、`tests/quant_system/test_anti_overfitting.py`。
+2. **数据层与防前视守卫测试**按上面的命令执行。研究结论还需提交事先冻结的对照方案、分时段结果和多重检验记录。
+3. **桌面端隐私回归**在微软视窗系统使用 `dotnet run --project tests/desktop/PrivacyCheck.csproj -c Release`，确认旧动画不能覆盖隐私遮罩、不同市场的账户缓存相互隔离。
 
 ---
 

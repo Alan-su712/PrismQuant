@@ -1,6 +1,7 @@
 /* PrismQuant 高 DPI 零外链专业多市场 K 线图引擎（美股 TradFi + 加密衍生品双终端） */
 (function () {
   'use strict';
+  const $ = id => document.getElementById(id);
 
   /* ==================== 1. 因果技术指标纯计算引擎 ==================== */
   function calcSMA(values, period) {
@@ -448,12 +449,20 @@
     const market = opts.market || 'tradfi';
     const venue = opts.venue || (market === 'crypto' ? 'binance' : 'schwab');
     const isCrypto = market === 'crypto';
-    const supRes = isCrypto ? ['1', '5', '15', '60', '240', '1D', '1W', '1M'] : ['1', '5', '15', '60', '1D', '1W', '1M'];
+    const terminal = opts.product_type != null;
+    const supRes = terminal ? ['1', '5', '15', '30', '60', '240', '1D'] :
+      (isCrypto ? ['1', '5', '15', '60', '240', '1D', '1W', '1M'] : ['1', '5', '15', '60', '1D', '1W', '1M']);
     const ivToRes = isCrypto
       ? { '1m': '1', '5m': '5', '15m': '15', '30m': '15', '1h': '60', '4h': '240', '1d': '1D', '1w': '1W', '1mo': '1M' }
       : { '1m': '1', '5m': '5', '15m': '15', '30m': '15', '1h': '60', '4h': '60', '1d': '1D', '1w': '1W', '1mo': '1M' };
     const resToIv = { '1': '1m', '5': '5m', '15': '15m', '60': '1h', '240': '4h', '1D': '1d', 'D': '1d', '1W': '1w', 'W': '1w', '1M': '1mo', 'M': '1mo' };
     const resStepSec = { '1': 60, '5': 300, '15': 900, '60': 3600, '240': 14400, '1D': 86400, 'D': 86400, '1W': 604800, 'W': 604800, '1M': 2592000, 'M': 2592000 };
+    if (terminal) {
+      ivToRes['30m'] = '30';
+      ivToRes['4h'] = '240';
+      resToIv['30'] = '30m';
+      resStepSec['30'] = 1800;
+    }
     const subs = new Map();
     const lastBarsByKey = new Map();
     const _scaleForPrice = (px) => {
@@ -521,8 +530,21 @@
           const iv = resToIv[resStr] || opts.interval || '15m';
           const sym = String(symbolInfo.ticker || symbolInfo.name).toUpperCase();
           const q = new URLSearchParams({ market, symbol: sym, interval: iv, venue, limit: '260' });
-          const res = await fetch('/api/market/klines?' + q.toString(), { cache: 'no-store' });
-          const data = await res.json();
+          // 仅交易终端传入产品类型，普通图表继续使用原有行情接口。
+          if (terminal) q.set('product_type', opts.product_type);
+          const path = terminal ? '/api/terminal/klines?' : '/api/market/klines?';
+          const res = await fetch(path + q.toString(), { cache: 'no-store' });
+          const result = await res.json();
+          const data = terminal ? result.klines : result;
+          if (terminal && (!result.ok || result.venue !== venue || result.product_type !== opts.product_type ||
+              !data?.ok || data.venue !== venue || data.product_type !== opts.product_type ||
+              data.feed_source !== result.feed_source ||
+              data.feed_source !== venue + (isCrypto ? '_' + opts.product_type + '_klines' : '_broker_live') ||
+              data.symbol !== sym || data.market !== market || data.interval !== iv ||
+              (opts.isCurrent && !opts.isCurrent()))) {
+            onHistory([], { noData: true });
+            return;
+          }
           const bars = (Array.isArray(data.candles) ? data.candles : [])
             .map((c) => ({ time: Math.floor(Number(c.t)) * 1000, open: Number(c.o), high: Number(c.h), low: Number(c.l), close: Number(c.c), volume: Number(c.v) || 0 }))
             .filter((b) => b.time > 0 && Number.isFinite(b.close))
@@ -1798,11 +1820,11 @@
     const st = _STATE[scope];
     if (!st) return null;
     if (!st.chart) {
-      const canvas = document.getElementById(scope === 'tradfi' ? 'tradfiKlineCanvas' : 'cryptoKlineCanvas');
-      const hud = document.getElementById(scope === 'tradfi' ? 'tradfiKlineHud' : 'cryptoKlineHud');
+      const canvas = $(scope === 'tradfi' ? 'tradfiKlineCanvas' : 'cryptoKlineCanvas');
+      const hud = $(scope === 'tradfi' ? 'tradfiKlineHud' : 'cryptoKlineHud');
       if (canvas) {
         st.chart = new PrismKlineChart(canvas, hud, scope);
-        st.chart.jumpBtn = document.getElementById(scope === 'tradfi' ? 'tradfiKlineJumpBtn' : 'cryptoKlineJumpBtn');
+        st.chart.jumpBtn = $(scope === 'tradfi' ? 'tradfiKlineJumpBtn' : 'cryptoKlineJumpBtn');
       }
     }
     return st.chart;
@@ -1810,7 +1832,7 @@
 
   function _renderSymbolPills(scope) {
     const st = _STATE[scope];
-    const box = document.getElementById(scope === 'tradfi' ? 'tradfiKlineSymPills' : 'cryptoKlineSymPills');
+    const box = $(scope === 'tradfi' ? 'tradfiKlineSymPills' : 'cryptoKlineSymPills');
     if (!st || !box) return;
     const merged = [];
     const seen = new Set();
@@ -1835,7 +1857,7 @@
   function _syncToolbarState(scope) {
     const st = _STATE[scope];
     if (!st) return;
-    const card = document.getElementById(scope === 'tradfi' ? 'tradfiKlineCard' : 'cryptoKlineCard');
+    const card = $(scope === 'tradfi' ? 'tradfiKlineCard' : 'cryptoKlineCard');
     if (!card) return;
     card.querySelectorAll('.kline-iv-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-iv') === st.interval);
@@ -1856,16 +1878,39 @@
 
   function _humanizeKlineError(raw) {
     const s = String(raw || '');
-    if (!s) return '当前标的暂无可用行情，请稍后重试。';
-    if (s.includes('451') || s.includes('403')) return '交易所区域路由受限，已尝试公共镜像源，请点击重新加载。';
+    if (!s) return loc('请稍后重试。', 'Try again later.');
+    if (s.includes('451') || s.includes('403')) return loc('交易所限制了当前地区的访问。', 'The exchange has restricted access from this region. Try reloading.');
     if (s.includes('SSL') || s.includes('EOF') || s.includes('ConnectError') || s.includes('URLError') || s.includes('timed out')) {
-      return '当前网络代理连接短暂抖动，请点击重新加载或切换标的重试。';
+      return loc('当前网络代理连接短暂抖动，请点击重新加载或切换标的重试。', 'The proxy connection was interrupted. Reload or select another symbol.');
     }
-    return s.length > 96 ? s.slice(0, 96) + '…' : s;
+    const text = localizeBackendText(s);
+    if (_curLang === 'en' && /[\u3400-\u9fff]/.test(text)) return 'The data source did not return a quote. Try again later.';
+    return text.length > 96 ? text.slice(0, 96) + '…' : text;
   }
 
+  window.refreshKlineI18n = function () {
+    for (const scope of ['crypto', 'tradfi']) {
+      const meta = $(scope + 'KlineMeta');
+      if (!meta) continue;
+      meta.title = loc('配置 K 线数据源', 'Configure chart data source');
+      if (meta.classList.contains('is-live')) continue;
+      const state = _STATE[scope];
+      const error = state.lastError;
+      meta.classList.toggle('is-warn', !!error);
+      meta.textContent = !error ? t('kline_loading') : error.local
+        ? loc('连接异常', 'Connection error') : loc('暂无行情', 'No data');
+      if (error?.overlay) {
+        const title = error.local ? loc('本地行情接口暂不可达', 'Local market data service unavailable')
+          : loc(`${state.symbol} 行情暂时不可用`, `${state.symbol} market data unavailable`);
+        _setOverlayState(scope, 'error', title, _humanizeKlineError(error.message));
+      } else if (!error && state.loading && $(scope + 'KlineState')?.querySelector('.kline-spinner')) {
+        _setOverlayState(scope, 'loading');
+      }
+    }
+  };
+
   function _setOverlayState(scope, mode, title, desc) {
-    const el = document.getElementById(scope === 'tradfi' ? 'tradfiKlineState' : 'cryptoKlineState');
+    const el = $(scope === 'tradfi' ? 'tradfiKlineState' : 'cryptoKlineState');
     if (!el) return;
     if (!mode || mode === 'hidden') {
       el.style.display = 'none';
@@ -1877,25 +1922,25 @@
       el.innerHTML =
         `<div class="kline-state-box">` +
         `<div class="kline-spinner-wrap"><div class="kline-spinner"></div><div class="kline-spinner-core"></div></div>` +
-        `<div class="kline-state-title">${title || '正在同步实时 K 线与指标…'}</div>` +
-        `<div class="kline-state-desc">TradingView Lightweight v5 · PrismQuant Local Feed</div>` +
+        `<div class="kline-state-title">${escapeHtml(title || loc('正在同步实时 K 线与指标…', 'Syncing candles and indicators…'))}</div>` +
+        `<div class="kline-state-desc">TradingView Lightweight v5</div>` +
         `</div>`;
       return;
     }
     el.innerHTML =
       `<div class="kline-state-box">` +
-      `<div class="kline-state-title">${title || '行情加载失败'}</div>` +
-      `<div class="kline-state-desc">${desc || ''}</div>` +
-      `<button type="button" class="kline-retry-btn" onclick="refreshKlineChart('${scope}')">重新加载</button>` +
+      `<div class="kline-state-title">${escapeHtml(title || loc('行情加载失败', 'Could not load market data'))}</div>` +
+      `<div class="kline-state-desc">${escapeHtml(desc || '')}</div>` +
+      `<button type="button" class="kline-retry-btn" onclick="refreshKlineChart('${scope}')">${loc('重新加载', 'Reload')}</button>` +
       `</div>`;
   }
 
   function _updateHeaderSummary(scope, candles, overlays) {
     const pfx = scope === 'tradfi' ? 'tradfi' : 'crypto';
-    const priceEl = document.getElementById(pfx + 'KlinePrice');
-    const chgEl = document.getElementById(pfx + 'KlineChg');
-    const statsEl = document.getElementById(pfx + 'KlineStats');
-    const posEl = document.getElementById(pfx + 'KlinePosBar');
+    const priceEl = $(pfx + 'KlinePrice');
+    const chgEl = $(pfx + 'KlineChg');
+    const statsEl = $(pfx + 'KlineStats');
+    const posEl = $(pfx + 'KlinePosBar');
     if (!Array.isArray(candles) || candles.length === 0) {
       if (priceEl) { priceEl.textContent = '--'; priceEl.className = 'kline-price-now'; }
       if (chgEl) { chgEl.textContent = '--'; chgEl.className = 'kline-chg-badge'; }
@@ -1960,24 +2005,27 @@
     const chart = _ensureChart(scope);
     if (!chart) return;
     const reqSeq = ++st.reqSeq;
+    st.lastError = null;
     st.loading = true;
     st.loadingKey = reqKey;
 
     const pfx = scope === 'tradfi' ? 'tradfi' : 'crypto';
-    const metaEl = document.getElementById(pfx + 'KlineMeta');
-    const titleSymEl = document.getElementById(pfx + 'KlineActiveSym');
-    const titleIvEl = document.getElementById(pfx + 'KlineActiveIv');
-    const cardEl = document.getElementById(pfx + 'KlineCard');
+    const metaEl = $(pfx + 'KlineMeta');
+    const titleSymEl = $(pfx + 'KlineActiveSym');
+    const titleIvEl = $(pfx + 'KlineActiveIv');
+    const cardEl = $(pfx + 'KlineCard');
     const refreshBtn = cardEl ? cardEl.querySelector('.kline-icon-btn') : null;
     if (titleSymEl) titleSymEl.textContent = reqSym;
     if (titleIvEl) titleIvEl.textContent = fmtIntervalChip(reqIv);
     if (refreshBtn) refreshBtn.classList.add('is-spinning');
     if (metaEl) {
-      metaEl.textContent = (typeof t === 'function' ? t('kline_loading') : '同步中');
+      metaEl.removeAttribute('data-i18n');
+      metaEl.title = loc('配置 K 线数据源', 'Configure chart data source');
+      metaEl.textContent = t('kline_loading');
       metaEl.className = 'kline-src-pill';
     }
     if (!chart.candles || chart.candles.length === 0 || String(chart.symbol || '').toUpperCase() !== reqSym) {
-      _setOverlayState(scope, 'loading', `正在同步 ${reqSym} (${fmtIntervalChip(reqIv)}) 行情…`, '');
+      _setOverlayState(scope, 'loading', loc(`正在同步 ${reqSym} (${fmtIntervalChip(reqIv)}) 行情…`, `Loading ${reqSym} (${fmtIntervalChip(reqIv)})…`), '');
     }
     _syncToolbarState(scope);
 
@@ -2030,21 +2078,13 @@
       } else {
         chart.setData({ candles: [], overlays: { position: null, markers: [] }, symbol: reqSym, interval: reqIv });
         _updateHeaderSummary(scope, [], null);
-        _setOverlayState(scope, 'error', `${reqSym} 行情暂时不可用`, _humanizeKlineError(data && data.error));
-        if (metaEl) {
-          metaEl.textContent = '连接重试';
-          metaEl.className = 'kline-src-pill is-warn';
-        }
+        st.lastError = { message: data?.error, overlay: true };
+        window.refreshKlineI18n();
       }
     } catch (err) {
       if (reqSeq !== st.reqSeq) return;
-      if (!chart.candles || chart.candles.length === 0) {
-        _setOverlayState(scope, 'error', '本地行情接口暂不可达', _humanizeKlineError(err && err.message));
-      }
-      if (metaEl) {
-        metaEl.textContent = '连接异常';
-        metaEl.className = 'kline-src-pill is-warn';
-      }
+      st.lastError = { message: err?.message, local: true, overlay: !chart.candles?.length };
+      window.refreshKlineI18n();
     } finally {
       if (reqSeq === st.reqSeq) {
         st.loading = false;
@@ -2069,7 +2109,7 @@
       switchTradfiView('overview', false);
     }
     if (scrollIntoView) {
-      const card = document.getElementById('tradfiKlineCard');
+      const card = $('tradfiKlineCard');
       if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     loadKlineData('tradfi', false);
@@ -2082,14 +2122,14 @@
       switchCryptoSubTab('derivatives', false);
     }
     if (scrollIntoView) {
-      const card = document.getElementById('cryptoKlineCard');
+      const card = $('cryptoKlineCard');
       if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     loadKlineData('crypto', false);
   };
 
   window.submitKlineSymbol = function submitKlineSymbol(scope) {
-    const input = document.getElementById(scope === 'tradfi' ? 'tradfiKlineInput' : 'cryptoKlineInput');
+    const input = $(scope === 'tradfi' ? 'tradfiKlineInput' : 'cryptoKlineInput');
     if (!input) return;
     let raw = String(input.value || '').trim().toUpperCase().replace(/[^A-Z0-9._-]/g, '');
     if (!raw) return;
@@ -2146,7 +2186,7 @@
   };
 
   window.toggleKlineFullscreen = function toggleKlineFullscreen(scope) {
-    const card = document.getElementById(scope === 'tradfi' ? 'tradfiKlineCard' : 'cryptoKlineCard');
+    const card = $(scope === 'tradfi' ? 'tradfiKlineCard' : 'cryptoKlineCard');
     if (!card) return;
     const isFs = card.classList.toggle('kline-fullscreen-active');
     document.body.classList.toggle('kline-fs-lock', isFs);
@@ -2187,11 +2227,11 @@
       _renderSymbolPills('crypto');
     }
     // 仅当对应分区可见且尚未加载过（或首持仓切换了默认标的）时自动加载
-    const usTop = document.getElementById('partitionUsTop');
+    const usTop = $('partitionUsTop');
     if (usTop && usTop.style.display !== 'none' && !_STATE.tradfi.loadedOnce) {
       loadKlineData('tradfi', false);
     }
-    const cryView = document.getElementById('partitionCryptoView');
+    const cryView = $('partitionCryptoView');
     if (cryView && cryView.style.display !== 'none' && (!_STATE.crypto.loadedOnce || cryptoSymbolSwitched)) {
       loadKlineData('crypto', false);
     }
@@ -2199,7 +2239,7 @@
 
   function _flashLivePrice(scope, dir) {
     if (!dir) return;
-    const el = document.getElementById(scope === 'tradfi' ? 'tradfiKlinePrice' : 'cryptoKlinePrice');
+    const el = $(scope === 'tradfi' ? 'tradfiKlinePrice' : 'cryptoKlinePrice');
     if (!el) return;
     const cls = dir > 0 ? 'kline-tick-up' : 'kline-tick-down';
     el.classList.remove('kline-tick-up', 'kline-tick-down');
@@ -2251,7 +2291,7 @@
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       ['tradfiKlineCard', 'cryptoKlineCard'].forEach((id) => {
-        const el = document.getElementById(id);
+        const el = $(id);
         if (el && el.classList.contains('kline-fullscreen-active')) {
           el.classList.remove('kline-fullscreen-active');
           document.body.classList.remove('kline-fs-lock');
@@ -2301,11 +2341,11 @@
     // 1s tick 实时驱动现价与跨周期切柱，每 15 秒静默对齐一次完整成交量与最新持仓止损线
     window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      const usTop = document.getElementById('partitionUsTop');
+      const usTop = $('partitionUsTop');
       if (usTop && usTop.style.display !== 'none' && _STATE.tradfi.loadedOnce && Date.now() - _STATE.tradfi.lastFetchAt > 14000) {
         loadKlineData('tradfi', false);
       }
-      const cryView = document.getElementById('partitionCryptoView');
+      const cryView = $('partitionCryptoView');
       if (cryView && cryView.style.display !== 'none' && _STATE.crypto.loadedOnce && Date.now() - _STATE.crypto.lastFetchAt > 14000) {
         loadKlineData('crypto', false);
       }

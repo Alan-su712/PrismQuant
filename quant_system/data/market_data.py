@@ -13,7 +13,13 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["fetch_market_klines"]
+__all__ = ["fetch_market_klines", "resample_bars"]
+
+
+def resample_bars(bars, interval):
+    from quant_system.dashboard.kline_service import resample_bars as aggregate
+
+    return aggregate(bars, interval)
 
 
 def fetch_market_klines(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:

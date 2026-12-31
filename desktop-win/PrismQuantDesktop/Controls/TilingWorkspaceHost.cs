@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -83,6 +84,7 @@ public sealed class TilingWorkspaceHost : UserControl
     public const string PersistFileName = "workspaces_v2.json";
     private const double MinPaneWidth = 220;
     private const double MinPaneHeight = 140;
+    private const double SplitterSize = 5;
 
     private readonly WorkspaceLinkBroker _broker;
     private readonly Func<WorkspaceLayoutNode, IWorkspacePaneModule> _moduleFactory;
@@ -91,12 +93,14 @@ public sealed class TilingWorkspaceHost : UserControl
     private readonly Border _rootContainer = new();
     private readonly Dictionary<string, IWorkspacePaneModule> _liveModules = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, WorkspaceLayoutNode> _leafIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TextBlock> _headerSymbols = new(StringComparer.OrdinalIgnoreCase);
 
     private WorkspacePresetDocument _doc;
     private string? _maximizedPaneId;
     private bool _rebuilding;
 
     public string ActivePresetId => _doc.ActivePresetId;
+    public LinkGroup PrimaryGroup => _leafIndex.Values.Select(p => p.LinkGroup).FirstOrDefault(g => g != LinkGroup.None);
     public event Action<string>? PresetChanged;
 
     public TilingWorkspaceHost(
@@ -109,7 +113,13 @@ public sealed class TilingWorkspaceHost : UserControl
         _moduleCatalog = moduleCatalog;
         _doc = LoadOrCreatePresets();
 
-        Content = _rootContainer;
+        Content = new ScrollViewer
+        {
+            Content = _rootContainer,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        SizeChanged += (_, _) => SizeWorkspace();
         _broker.ChannelUpdated += OnChannelUpdated;
         _broker.CrosshairMoved += OnCrosshairMoved;
         RebuildVisualTree();
@@ -186,6 +196,8 @@ public sealed class TilingWorkspaceHost : UserControl
             }
         }
         catch { }
+        if (FirstRunDetector.LoadPreferences() is { Completed: true, Market: "crypto-exchange" })
+            defaults.ActivePresetId = "crypto_microstructure";
         return defaults;
     }
 
@@ -216,6 +228,21 @@ public sealed class TilingWorkspaceHost : UserControl
         }
     }
 
+    internal void RefreshSource(string market)
+    {
+        foreach (var (id, module) in _liveModules)
+        {
+            if (!_leafIndex.TryGetValue(id, out var leaf)) continue;
+            if (module.ModuleKind == "watchlist")
+            {
+                _ = module.RefreshAsync(true);
+                continue;
+            }
+            if (leaf.Market != market && module.ModuleKind != "heatmap") continue;
+            module.ApplyContext(leaf.Market, leaf.Symbol, leaf.Interval);
+        }
+    }
+
     public async Task RefreshAllPanesAsync(bool silent = false)
     {
         var mods = _liveModules.Values.ToList();
@@ -238,6 +265,13 @@ public sealed class TilingWorkspaceHost : UserControl
         return _doc.Layouts[_doc.ActivePresetId];
     }
 
+    private void SizeWorkspace()
+    {
+        if (_rootContainer.Child is not Control root) return;
+        _rootContainer.Width = Math.Max(root.MinWidth, Bounds.Width);
+        _rootContainer.Height = Math.Max(root.MinHeight, Bounds.Height);
+    }
+
     private void RebuildVisualTree()
     {
         if (_rebuilding) return;
@@ -245,6 +279,7 @@ public sealed class TilingWorkspaceHost : UserControl
         try
         {
             _leafIndex.Clear();
+            _headerSymbols.Clear();
             var rootNode = GetActiveRoot();
             var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             CollectLeaves(rootNode, activeIds);
@@ -266,6 +301,7 @@ public sealed class TilingWorkspaceHost : UserControl
                 bool isSolo = _leafIndex.Count <= 1;
                 _rootContainer.Child = BuildNodeControl(rootNode, isSolo);
             }
+            SizeWorkspace();
         }
         finally
         {
@@ -301,16 +337,18 @@ public sealed class TilingWorkspaceHost : UserControl
 
         if (node.Axis == SplitAxis.Horizontal)
         {
+            g.MinWidth = c1.MinWidth + SplitterSize + c2.MinWidth;
+            g.MinHeight = Math.Max(c1.MinHeight, c2.MinHeight);
             g.ColumnDefinitions = new ColumnDefinitions
             {
-                new ColumnDefinition(r1, GridUnitType.Star) { MinWidth = MinPaneWidth },
-                new ColumnDefinition(5, GridUnitType.Pixel),
-                new ColumnDefinition(r2, GridUnitType.Star) { MinWidth = MinPaneWidth },
+                new ColumnDefinition(r1, GridUnitType.Star) { MinWidth = c1.MinWidth },
+                new ColumnDefinition(SplitterSize, GridUnitType.Pixel),
+                new ColumnDefinition(r2, GridUnitType.Star) { MinWidth = c2.MinWidth },
             };
             var splitter = new GridSplitter
             {
                 ResizeDirection = GridResizeDirection.Columns,
-                Background = Brushes.Transparent,
+                Classes = { "bento-split" },
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch,
                 Cursor = new Cursor(StandardCursorType.SizeWestEast),
@@ -334,16 +372,18 @@ public sealed class TilingWorkspaceHost : UserControl
         }
         else
         {
+            g.MinWidth = Math.Max(c1.MinWidth, c2.MinWidth);
+            g.MinHeight = c1.MinHeight + SplitterSize + c2.MinHeight;
             g.RowDefinitions = new RowDefinitions
             {
-                new RowDefinition(r1, GridUnitType.Star) { MinHeight = MinPaneHeight },
-                new RowDefinition(5, GridUnitType.Pixel),
-                new RowDefinition(r2, GridUnitType.Star) { MinHeight = MinPaneHeight },
+                new RowDefinition(r1, GridUnitType.Star) { MinHeight = c1.MinHeight },
+                new RowDefinition(SplitterSize, GridUnitType.Pixel),
+                new RowDefinition(r2, GridUnitType.Star) { MinHeight = c2.MinHeight },
             };
             var splitter = new GridSplitter
             {
                 ResizeDirection = GridResizeDirection.Rows,
-                Background = Brushes.Transparent,
+                Classes = { "bento-split-h" },
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 VerticalAlignment = VerticalAlignment.Stretch,
                 Cursor = new Cursor(StandardCursorType.SizeNorthSouth),
@@ -399,11 +439,9 @@ public sealed class TilingWorkspaceHost : UserControl
 
         var frame = new Border
         {
-            CornerRadius = new CornerRadius(9),
-            ClipToBounds = true,
-            BorderThickness = new Thickness(1),
-            [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderSubtleBrush"),
-            [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceCardBrush"),
+            MinWidth = leaf.ModuleKind switch { "kline" => 300, "heatmap" => 350, _ => MinPaneWidth },
+            MinHeight = leaf.ModuleKind switch { "kline" => 230, "heatmap" => 350, "options" => 224, _ => MinPaneHeight },
+            Classes = { "bento-pane" },
         };
 
         var rootGrid = new Grid { RowDefinitions = new RowDefinitions("28,*") };
@@ -411,11 +449,11 @@ public sealed class TilingWorkspaceHost : UserControl
         // ─── 28px 紧凑专业面板标题栏（FlowSurface / Quantower 风格） ─────
         var header = new Border
         {
-            Height = 28,
-            Padding = new Thickness(7, 0, 5, 0),
+            Height = UiScale.DenseRow,
+            Padding = new Thickness(UiScale.Inset, 0, UiScale.Unit, 0),
             BorderThickness = new Thickness(0, 0, 0, 1),
-            [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderSubtleBrush"),
-            [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceBgAltBrush"),
+            [!Border.BorderBrushProperty] = UiFactory.DynRes("BorderGroupBrush"),
+            [!Border.BackgroundProperty] = UiFactory.DynRes("SurfaceBarBrush"),
         };
 
         var hGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto") };
@@ -423,8 +461,8 @@ public sealed class TilingWorkspaceHost : UserControl
         // 1) 色标联动圆点按钮（点一下在 独立 -> A蓝 -> B绿 -> C琥珀 -> D紫 之间循环）
         var linkBtn = new Button
         {
-            Padding = new Thickness(6, 2),
-            CornerRadius = new CornerRadius(5),
+            Padding = UiScale.CompactPadding,
+            CornerRadius = UiScale.Medium,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -432,7 +470,7 @@ public sealed class TilingWorkspaceHost : UserControl
             Content = new StackPanel
             {
                 Orientation = Orientation.Horizontal,
-                Spacing = 4,
+                Spacing = UiScale.Unit,
                 VerticalAlignment = VerticalAlignment.Center,
                 Children =
                 {
@@ -446,7 +484,7 @@ public sealed class TilingWorkspaceHost : UserControl
                     new TextBlock
                     {
                         Text = WorkspaceLinkBroker.GroupShortLabel(leaf.LinkGroup),
-                        FontSize = 10,
+                        FontSize = UiScale.Micro,
                         FontWeight = FontWeight.Bold,
                         Foreground = WorkspaceLinkBroker.GroupBrush(leaf.LinkGroup),
                         VerticalAlignment = VerticalAlignment.Center,
@@ -475,7 +513,7 @@ public sealed class TilingWorkspaceHost : UserControl
         // 2) 模块切换下拉（零弹窗闪屏紧凑 ComboBox）
         var modCombo = new ComboBox
         {
-            FontSize = 11,
+            FontSize = UiScale.Caption,
             MinHeight = 22,
             Height = 22,
             Padding = new Thickness(6, 0, 6, 0),
@@ -487,7 +525,7 @@ public sealed class TilingWorkspaceHost : UserControl
         int selIdx = 0;
         for (int i = 0; i < _moduleCatalog.Count; i++)
         {
-            modCombo.Items.Add(new ComboBoxItem { Content = _moduleCatalog[i].Label, Tag = _moduleCatalog[i].Key, FontSize = 11.5 });
+            modCombo.Items.Add(new ComboBoxItem { Content = _moduleCatalog[i].Label, Tag = _moduleCatalog[i].Key, FontSize = UiScale.Caption });
             if (string.Equals(_moduleCatalog[i].Key, leaf.ModuleKind, StringComparison.OrdinalIgnoreCase)) selIdx = i;
         }
         modCombo.SelectedIndex = selIdx;
@@ -504,32 +542,54 @@ public sealed class TilingWorkspaceHost : UserControl
         Grid.SetColumn(modCombo, 1);
         hGrid.Children.Add(modCombo);
 
-        // 3) 当前标的与周期等宽微标
+        // 周期在图表工具栏中显示，其他模块只跟随标的。
         var symTxt = new TextBlock
         {
-            Text = $"{leaf.Symbol} · {leaf.Interval}",
-            FontSize = 10.5,
+            Text = leaf.Symbol,
+            FontSize = UiScale.Micro,
             Classes = { "mono", "muted" },
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
+        _headerSymbols[leaf.PaneId] = symTxt;
         Grid.SetColumn(symTxt, 2);
         hGrid.Children.Add(symTxt);
 
         // 4) 面板微操按钮：横拆 / 纵拆 / 最大化 / 关闭
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
-        actions.Children.Add(MakeTinyActionBtn("◫", "左右拆分面板", () => SplitLeaf(leaf.PaneId, SplitAxis.Horizontal)));
-        actions.Children.Add(MakeTinyActionBtn("⬒", "上下拆分面板", () => SplitLeaf(leaf.PaneId, SplitAxis.Vertical)));
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = UiScale.Fine, VerticalAlignment = VerticalAlignment.Center };
+        void SplitColumns() => SplitLeaf(leaf.PaneId, SplitAxis.Horizontal);
+        void SplitRows() => SplitLeaf(leaf.PaneId, SplitAxis.Vertical);
+        var columns = MakeTinyActionBtn("◫", "左右拆分面板", SplitColumns);
+        var rows = MakeTinyActionBtn("⬒", "上下拆分面板", SplitRows);
+        var close = MakeTinyActionBtn("×", "关闭此面板", () => CloseLeaf(leaf.PaneId));
+        var more = MakeTinyActionBtn("⋯", "面板操作");
+        more.Click += (_, _) =>
+        {
+            var items = new List<ActionMenuItem>
+            {
+                new("左右拆分面板", SplitColumns),
+                new("上下拆分面板", SplitRows),
+            };
+            if (!isSolo) items.Add(new("关闭此面板", () => CloseLeaf(leaf.PaneId), IsDanger: true));
+            UiFactory.ShowActionFlyout(more, items);
+        };
+        actions.Children.Add(columns);
+        actions.Children.Add(rows);
         bool isMax = string.Equals(_maximizedPaneId, leaf.PaneId, StringComparison.OrdinalIgnoreCase);
         actions.Children.Add(MakeTinyActionBtn(isMax ? "❐" : "□", isMax ? "还原分屏布局" : "最大化聚焦此面板", () =>
         {
             _maximizedPaneId = isMax ? null : leaf.PaneId;
             RebuildVisualTree();
         }));
-        if (!isSolo)
+        if (!isSolo) actions.Children.Add(close);
+        actions.Children.Add(more);
+        header.SizeChanged += (_, e) =>
         {
-            actions.Children.Add(MakeTinyActionBtn("×", "关闭此面板", () => CloseLeaf(leaf.PaneId)));
-        }
+            bool compact = e.NewSize.Width < 326;
+            columns.IsVisible = rows.IsVisible = close.IsVisible = !compact;
+            more.IsVisible = compact;
+            symTxt.IsVisible = e.NewSize.Width >= 248;
+        };
         Grid.SetColumn(actions, 3);
         hGrid.Children.Add(actions);
 
@@ -545,25 +605,25 @@ public sealed class TilingWorkspaceHost : UserControl
         return frame;
     }
 
-    private static Button MakeTinyActionBtn(string glyph, string tip, Action onClick)
+    private static Button MakeTinyActionBtn(string glyph, string tip, Action? onClick = null)
     {
         var btn = new Button
         {
             Content = glyph,
-            FontSize = 11,
+            FontSize = UiScale.Caption,
             Width = 22,
             Height = 20,
             Padding = new Thickness(0),
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = UiScale.Medium,
             HorizontalContentAlignment = HorizontalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             Cursor = new Cursor(StandardCursorType.Hand),
             [!Button.ForegroundProperty] = UiFactory.DynRes("TextMutedBrush"),
         };
         ToolTip.SetTip(btn, tip);
-        btn.Click += (_, _) => onClick();
+        if (onClick != null) btn.Click += (_, _) => onClick();
         return btn;
     }
 
@@ -634,9 +694,10 @@ public sealed class TilingWorkspaceHost : UserControl
             {
                 var leaf = kv.Value;
                 if (leaf.LinkGroup != state.Group) continue;
-                if (string.Equals(leaf.PaneId, state.SourcePaneId, StringComparison.OrdinalIgnoreCase)) continue;
                 leaf.Market = state.Market;
                 leaf.Symbol = state.Symbol;
+                if (_headerSymbols.TryGetValue(leaf.PaneId, out var label)) label.Text = state.Symbol;
+                if (string.Equals(leaf.PaneId, state.SourcePaneId, StringComparison.OrdinalIgnoreCase)) continue;
                 if (_liveModules.TryGetValue(leaf.PaneId, out var mod))
                 {
                     mod.ApplyContext(leaf.Market, leaf.Symbol, leaf.Interval);
@@ -647,17 +708,20 @@ public sealed class TilingWorkspaceHost : UserControl
 
     private void OnCrosshairMoved(LinkedCrosshairEvent ev)
     {
-        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        // 同一界面线程内保持移动和移出事件的顺序，避免延迟的清空覆盖新读数。
+        if (!Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
         {
-            foreach (var kv in _leafIndex)
-            {
-                var leaf = kv.Value;
-                if (leaf.LinkGroup != ev.Group) continue;
-                if (string.Equals(leaf.PaneId, ev.SourcePaneId, StringComparison.OrdinalIgnoreCase)) continue;
-                if (_liveModules.TryGetValue(leaf.PaneId, out var mod))
-                    mod.OnCrosshairTime(ev.TimestampSec);
-            }
-        });
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => OnCrosshairMoved(ev));
+            return;
+        }
+        foreach (var kv in _leafIndex)
+        {
+            var leaf = kv.Value;
+            if (leaf.LinkGroup != ev.Group || !string.Equals(leaf.Symbol, ev.Symbol, StringComparison.OrdinalIgnoreCase)) continue;
+            if (string.Equals(leaf.PaneId, ev.SourcePaneId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (_liveModules.TryGetValue(leaf.PaneId, out var mod))
+                mod.OnCrosshairTime(ev.TimestampSec);
+        }
     }
 
     public void DisposeAll()
@@ -669,5 +733,6 @@ public sealed class TilingWorkspaceHost : UserControl
             try { mod.Dispose(); } catch { }
         }
         _liveModules.Clear();
+        _headerSymbols.Clear();
     }
 }

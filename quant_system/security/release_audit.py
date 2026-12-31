@@ -55,6 +55,12 @@ BLOCK_EXTENSIONS: dict[str, str] = {
 BLOCK_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(^|/)\.runtime/"), "私有运行时目录（账本/状态/密钥）"),
     (re.compile(r"(^|/)\.prismquant/"), "私有 Agent/插件配置目录"),
+    (re.compile(r"(^|/)(?:ai_dispatcher_state|ai_evolution_(?:ledger|trial_floor)|asymmetric_evolution_(?:ledger|[0-9a-f]{16})"
+                r"|saved_factor_runs|live_candidates|shadow_(?:arena_state|paper_state|paper_ledger|state_generation|review_steps))\.json$"),
+     "私有进化状态与试验账本"),
+    (re.compile(r"(^|/)(?:ledger|alpha_x_(?:live_)?state|carry_shadow_ledger|futures_live_ledger"
+                r"|(?:tradfi|crypto|futures)_paper_ledger|prediction_paper_ledger(?:_[^/]*)?)\.json$"),
+     "私有账户与持仓账本"),
     (re.compile(r"(^|/)(?<!views/)(research/(?!falsification_ledger\.json$)|reports/|daily_logs/|models/|checkpoints/|holdout/|data_clean/)"), "私有科研目录"),
     (re.compile(r"(?:model|strategy|factor)[_.-]?fingerprint|training[_.-]?(?:data|record|log)|(?:^|[/_.-])(?:trials?(?!_summary\.json$)|trial_counter|parameter_grid|evolution_lineage|alpha_ablation|generation_value|generation_diagnosis|earned_(?:single|memory|evolution))(?:[\d_.-].*)?\.(?:json|txt|md|yaml|yml)$"), "科研明细或指纹"),
     (re.compile(r"(^|/)dist/"), "构建产物目录"),
@@ -105,6 +111,14 @@ def private_content(path: str, data: bytes) -> bool:
         return not approved(path, data)
     if data.startswith((b"PK\x03\x04", b"\x1f\x8b", b"\x80\x04", b"\x80\x05")):
         return True
+    # 终端导出的宽字符文本不能当成普通二进制文件跳过。
+    if data.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff")):
+        encoding = "utf-32" if data.startswith((b"\xff\xfe\0\0", b"\0\0\xfe\xff")) else "utf-16"
+        try:
+            data = data.decode(encoding).encode("utf-8")
+        except UnicodeError:
+            return True
+    data = data.removeprefix(b"\xef\xbb\xbf")
     if b"\0" in data[:4096]:
         return False
     if re.search(rb"(?im)^trial_id,batch_id,|^version https://git-lfs.github.com/spec/", data):
@@ -115,10 +129,20 @@ def private_content(path: str, data: bytes) -> bool:
         return True
     if re.search(rb'(?im)^\s*(?:strategy_fingerprint|model_fingerprint|training_records?|parameter_grid|parent_trial_id)\s*=\s*["\x27][a-z0-9_-]{12,}', data):
         return True
-    if Path(path).suffix.lower() in {".py", ".js", ".rs", ".cs", ".ps1"}:
+    if Path(path).suffix.lower() in {".py", ".js", ".rs", ".cs", ".ps1"} and not data.lstrip().startswith((b"{", b"[")):
         return False
+    # 以实际保存的成组字段识别改名后的收据，不因文档单独提到某个术语而拦截。
+    fields = {m[1].lower() for m in re.finditer(rb'"([a-zA-Z0-9_]{1,48})"\s*:', data)}
+    if any(group <= fields for group in (
+        {b"cumulative_trials", b"effective_trials", b"evidence"},
+        {b"deployment_id", b"state_generation", b"step_count"},
+        {b"positions", b"open_orders", b"cash"},
+        {b"positions", b"pending_orders", b"pending_intents"},
+        {b"shadow_5m_open", b"shadow_5m_settled"},
+    )) or re.search(rb'"shadow-(?:fac-)?[0-9a-f]{8}"\s*:\s*[0-9]', data):
+        return True
     return bool(re.search(
-        rb"""(?i)(?:^|[\s,{|])["']?(?:(?:model|strategy|code|factor)[_-]?fingerprint|formula|factor_formula|parameter_grid|param_grid|best_params|parent_trial_id|trial_id|parent_genome|mutation_depth|training_records?|training_log|feature_weights|train_loss|panel_sha256|registry_sha256)["']?\s*[:=]\s*(?!\s*(?:null|""|''))[\w"'[{.-]""",
+        rb"""(?i)(?:^|[\s,{|])["']?(?:(?:model|strategy|code|factor)[_-]?fingerprint|formula|factor_formula|parameter_grid|param_grid|best_params|parent_trial_id|trial_id|parent_genome|mutation_depth|training_records?|training_log|feature_weights|train_loss|panel_sha256|registry_sha256|pending_llm_experiments?|last_data_snapshot_ids)["']?\s*[:=]\s*(?!\s*(?:null|""|''))[\w"'[{.-]""",
         data,
     ))
 

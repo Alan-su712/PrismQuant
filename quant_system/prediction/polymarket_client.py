@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import math
 import threading
 import time
 import urllib.parse
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
 from quant_system.broker.base import BrokerError
 from quant_system.venues.base import TransportFn, decode_transport_result, make_json_transport, to_float
 
+_PAGE_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="prediction-page")
 DEFAULT_POLYMARKET_GAMMA_URL = "https://gamma-api.polymarket.com"
 DEFAULT_POLYMARKET_CLOB_URL = "https://clob.polymarket.com"
 PREDICTION_LIVE_SINGLE_ORDER_CAP_USD = 50.0
@@ -45,6 +48,146 @@ def _parse_json_list(raw: Any) -> list[Any]:
     return []
 
 
+def _market_identity(market: dict, event: dict | None = None) -> dict[str, str] | None:
+    """保留真实父事件和条件编号。歧义不猜测，缺失不以市场号填充。"""
+    nested = market.get("events") or []
+    if not isinstance(nested, list) or any(not isinstance(e, dict) for e in nested):
+        return None
+    ids = [(event or {}).get("id"), market.get("eventId"), market.get("event_id"), *(e.get("id") for e in nested)]
+    condition = market.get("conditionId")
+    if any(x is not None and type(x) not in (int, str) for x in [*ids, condition]):
+        return None
+    parents = {str(x).strip() for x in ids if x and str(x).strip()}
+    if len(parents) > 1:
+        return None
+    return {"event_id": next(iter(parents), ""), "condition_id": str(condition or "").strip()}
+
+
+def _resolution_identity(data: dict, received: datetime) -> dict[str, str] | None:
+    """保留官方回包中的双边代币和时点。显式字段有误时不能降级成缺省。"""
+    from quant_system.engine.paper_validation import evidence_time
+
+    identity = _market_identity(data)
+    if identity is None:
+        return None
+    if "condition_id" in data and (
+        type(data["condition_id"]) not in (int, str) or str(data["condition_id"]).strip() != identity["condition_id"]
+    ):
+        return None
+    if "clobTokenIds" in data:
+        tokens = _parse_json_list(data["clobTokenIds"])
+        if len(tokens) != 2 or any(type(t) not in (str, int) or not str(t).strip() for t in tokens):
+            return None
+        yes, no = (str(t).strip() for t in tokens)
+        if yes == no:
+            return None
+        identity.update(clob_token_yes=yes, clob_token_no=no)
+    for key, field in (("eventStartTime", "event_start_utc"), ("endDate", "end_date"), ("closedTime", "closed_utc")):
+        if key not in data:
+            continue
+        # 关盘时间还会采用空格分隔的带时区格式，如 2024-03-02 02:15:30+00。
+        raw = str(data[key]).strip().replace(" ", "T", 1)
+        if raw[-3:-2] in ("+", "-") and raw[-2:].isdigit():
+            raw += ":00"
+        stamp = evidence_time(raw).astimezone(timezone.utc)
+        if stamp > received:
+            return None
+        identity[field] = stamp.isoformat()
+    return identity
+
+
+def visible_book(book: dict | None, token: str, condition: str, now: datetime) -> dict | None:
+    if now.utcoffset() is None:
+        return None
+    return _visible_at(book, token, condition, now.timestamp())
+
+
+def visible_book_now(book: dict | None, token: str, condition: str) -> dict | None:
+    # 实时预览与收包使用同一精度，避免转换为微秒后把刚收到的帧判为未来。
+    return _visible_at(book, token, condition, time.time())
+
+
+def _visible_at(book: dict | None, token: str, condition: str, cutoff: float) -> dict | None:
+    """无法归属、未来或过期的盘口不能参与决策。缺证明的旧样本只供诊断。"""
+    from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+
+    if not isinstance(book, dict) or not token:
+        return None
+    if (book.get("token_id", token) != token or book.get("asset_id", token) != token
+            or (book.get("market") and condition and book["market"] != condition)):
+        return None
+    stamp, received = book.get("book_ts"), book.get("book_received_ts")
+    if "timestamp" in book:
+        raw = str(book["timestamp"])
+        if (not raw.isascii() or not raw.isdecimal() or len(raw) not in (10, 13)
+                or stamp != int(raw) / (1000 if len(raw) == 13 else 1)):
+            return None
+    fetched = book.get("fetched_at_ts", received)
+    if (received is not None and fetched != received
+            or any(t is not None and (type(t) not in (int, float) or not 0 <= cutoff-t <= DEFAULT_MAX_BOOK_AGE_SEC)
+                   for t in (stamp, received, fetched))
+            or stamp is not None and received is not None and stamp > received):
+        return None
+    verified = (book.get("book_verified") is True and book.get("token_id") == token
+                and bool(condition) and book.get("market") == condition
+                and stamp is not None and received is not None and 0 < stamp <= received)
+    return {**book, "book_verified": verified}
+
+
+def book_evidence(book: dict | None) -> dict:
+    if not book or book.get("book_verified") is not True:
+        return {"book_verified": False, "book_received_ts": None, "book_ts": None}
+    return {k: book[k] for k in ("book_verified", "book_received_ts", "book_ts")}
+
+
+def _book_levels(levels: Any, *, reverse: bool) -> list[tuple[float, float]]:
+    """按原始精度校验档位。相同价格只能出现一次，禁止靠四舍五入补齐深度。"""
+    if not isinstance(levels, (list, tuple)):
+        raise ValueError("盘口档位格式错误")
+    out = {}
+    for level in levels:
+        if isinstance(level, dict):
+            raw = level.get("price"), level.get("size")
+        elif isinstance(level, (list, tuple)) and len(level) == 2:
+            raw = level
+        else:
+            raise ValueError("盘口档位缺失")
+        try:
+            price, size = (float(v) for v in raw)
+            if (not 0.001 <= price <= 0.999 or not 0 < size < math.inf or price in out
+                    or any(Decimal(str(v)) != Decimal(str(float(v))) for v in raw)):
+                raise ValueError("盘口价格或数量无效")
+        except (TypeError, OverflowError, InvalidOperation) as exc:
+            raise ValueError("盘口数值无效") from exc
+        out[price] = size
+    return sorted(out.items(), reverse=reverse)
+
+
+def snapshot_book(book: dict | None) -> dict | None:
+    """只保留定价、复核所需的原始档位与来源，不从另一方向或显示值补盘口。"""
+    if not book or book.get("book_source", "CLOB_L2") != "CLOB_L2":
+        return None
+    try:
+        bids = _book_levels(book.get("bids", []), reverse=True)
+        asks = _book_levels(book.get("asks", []), reverse=False)
+    except ValueError:
+        return None
+    bid = bids[0][0] if bids else 0.0
+    ask = asks[0][0] if asks else 1.0
+    if (not (bids or asks) or bid >= ask or book.get("best_bid", bid) != bid
+            or book.get("best_ask", ask) != ask):
+        return None
+    return {
+        **{k: book[k] for k in ("token_id", "market", "book_received_ts", "book_ts", "book_source") if k in book},
+        "book_verified": book.get("book_verified") is True,
+        "best_bid": bid, "best_ask": ask,
+        "bids": [{"price": p, "size": s} for p, s in bids[:10]],
+        "asks": [{"price": p, "size": s} for p, s in asks[:10]],
+        "bid_depth_usd": sum(p * s for p, s in bids[:5]),
+        "ask_depth_usd": sum(p * s for p, s in asks[:5]),
+    }
+
+
 def simulate_clob_fill(
     book: dict[str, Any] | None,
     *,
@@ -57,8 +200,8 @@ def simulate_clob_fill(
     - BUY（建仓吃 asks）：按卖盘由低到高逐档消耗 stake_usd，算出实际成交均价与获得份额。
     - SELL（盘中提前平仓砸 bids）：按买盘由高到低逐档卖出 shares，算出实际卖回均价与到账现金。
     """
-    side_u = str(side or "BUY").strip().upper()
-    if not isinstance(book, dict):
+    side_u = str(side).strip().upper()
+    if not isinstance(book, dict) or side_u not in ("BUY", "SELL"):
         return {"ok": False, "book_source": "NONE", "depth_ok": False, "depth_usd": 0.0, "slippage_bps": 0.0}
 
     try:
@@ -66,30 +209,16 @@ def simulate_clob_fill(
         shares_f = float(shares if shares is not None else 0.0)
     except (TypeError, ValueError):
         return {"ok": False, "book_source": "NON_FINITE_INPUT", "depth_ok": False, "depth_usd": 0.0, "slippage_bps": 0.0}
-    if not (math.isfinite(stake_f) and math.isfinite(shares_f)) or stake_f < 0.0 or shares_f < 0.0:
+    if (not (math.isfinite(stake_f) and math.isfinite(shares_f)) or stake_f < 0.0 or shares_f < 0.0
+            or isinstance(stake_usd, bool) or isinstance(shares, bool)
+            or (stake_f if side_u == "BUY" else shares_f) <= 0):
         return {"ok": False, "book_source": "NON_FINITE_INPUT", "depth_ok": False, "depth_usd": 0.0, "slippage_bps": 0.0}
 
-    raw_bids = book.get("bids") or []
-    raw_asks = book.get("asks") or []
-
-    def _norm_levels(levels: list[Any], reverse: bool) -> list[tuple[float, float]]:
-        out: list[tuple[float, float]] = []
-        for lv in levels:
-            if isinstance(lv, dict):
-                px = to_float(lv.get("price"), -1.0)
-                sz = to_float(lv.get("size"), 0.0)
-            elif isinstance(lv, (list, tuple)) and len(lv) >= 2:
-                px = to_float(lv[0], -1.0)
-                sz = to_float(lv[1], 0.0)
-            else:
-                continue
-            if math.isfinite(px) and math.isfinite(sz) and 0.005 <= px <= 0.995 and sz > 0.0:
-                out.append((px, sz))
-        out.sort(key=lambda x: x[0], reverse=reverse)
-        return out
-
-    bids = _norm_levels(raw_bids, reverse=True)
-    asks = _norm_levels(raw_asks, reverse=False)
+    try:
+        bids = _book_levels(book.get("bids", []), reverse=True)
+        asks = _book_levels(book.get("asks", []), reverse=False)
+    except ValueError:
+        return {"ok": False, "book_source": "INVALID_LEVELS", "depth_ok": False, "depth_usd": 0.0, "slippage_bps": 0.0}
     best_bid = bids[0][0] if bids else to_float(book.get("best_bid"), 0.0)
     best_ask = asks[0][0] if asks else to_float(book.get("best_ask"), 1.0)
     if (
@@ -113,7 +242,7 @@ def simulate_clob_fill(
         }
 
     if side_u == "BUY":
-        target_usd = max(1.0, stake_f if stake_f > 0.0 else 25.0)
+        target_usd = Decimal(str(stake_f))
         if not asks:
             return {
                 "ok": False,
@@ -131,16 +260,14 @@ def simulate_clob_fill(
         top5_usd = sum(px * sz for px, sz in asks[:5])
         rem_usd = target_usd
         got_shares = 0.0
-        spent_usd = 0.0
         for px, sz in asks:
-            lv_usd = px * sz
+            lv_usd = Decimal(str(px)) * Decimal(str(sz))
             take_usd = min(rem_usd, lv_usd)
-            take_sh = take_usd / px
-            got_shares += take_sh
-            spent_usd += take_usd
+            got_shares += float(take_usd) / px
             rem_usd -= take_usd
-            if rem_usd <= 1e-6:
+            if not rem_usd:
                 break
+        spent_usd = float(target_usd - rem_usd)
         vwap = (spent_usd / got_shares) if got_shares > 0 else best_ask
         vwap = max(0.01, min(0.99, vwap))
         slip_bps = max(0.0, (vwap - best_ask) / max(0.01, best_ask) * 10_000.0)
@@ -154,12 +281,12 @@ def simulate_clob_fill(
             "filled_shares": round(got_shares, 4),
             "depth_usd": round(top5_usd, 2),
             "slippage_bps": round(slip_bps, 1),
-            "depth_ok": bool(spent_usd >= target_usd * 0.95),
+            "depth_ok": not rem_usd,
             "book_source": "CLOB_L2",
         }
 
     # SELL（盘中提前平仓砸 bids）
-    target_sh = max(0.01, shares_f)
+    target_sh = Decimal(str(shares_f))
     if not bids:
         return {
             "ok": False,
@@ -176,15 +303,14 @@ def simulate_clob_fill(
         }
     top5_usd = sum(px * sz for px, sz in bids[:5])
     rem_sh = target_sh
-    sold_sh = 0.0
     proceeds = 0.0
     for px, sz in bids:
-        take_sh = min(rem_sh, sz)
-        sold_sh += take_sh
-        proceeds += take_sh * px
+        take_sh = min(rem_sh, Decimal(str(sz)))
+        proceeds += float(take_sh) * px
         rem_sh -= take_sh
-        if rem_sh <= 1e-6:
+        if not rem_sh:
             break
+    sold_sh = float(target_sh - rem_sh)
     vwap = (proceeds / sold_sh) if sold_sh > 0 else best_bid
     vwap = max(0.01, min(0.99, vwap))
     slip_bps = max(0.0, (best_bid - vwap) / max(0.01, best_bid) * 10_000.0)
@@ -198,9 +324,20 @@ def simulate_clob_fill(
         "proceeds_usd": round(proceeds, 2),
         "depth_usd": round(top5_usd, 2),
         "slippage_bps": round(slip_bps, 1),
-        "depth_ok": bool(sold_sh >= target_sh * 0.95),
+        "depth_ok": not rem_sh,
         "book_source": "CLOB_L2",
     }
+
+
+class _GammaReceipt(dict[str, Any]):
+    """仅在默认数据通道收包时创建。普通字典、序列化副本和被改写的回执均不可结算。"""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        super().__init__(data)
+        self._received = json.dumps(data, sort_keys=True)
+
+    def unchanged(self) -> bool:
+        return self._received == json.dumps(self, sort_keys=True)
 
 
 class PolymarketClient:
@@ -227,8 +364,11 @@ class PolymarketClient:
         self._allow_env_key_for_test: bool = bool(allow_env_key_for_test)
         self.timeout = max(1.0, float(timeout))
         self._has_custom_transport = transport is not None
+        self.book_rejection = ""
+        self.wait_for_depth = None
         self._instance_short_cache: dict[str, tuple[int, dict[str, Any]]] = {}
         self._transport = transport or make_json_transport(venue_label="Polymarket", max_bytes=12 * 1024 * 1024)
+        self._default_transport = None if self._has_custom_transport else self._transport
 
     @classmethod
     def from_runtime(
@@ -280,6 +420,9 @@ class PolymarketClient:
         from concurrent.futures import ThreadPoolExecutor
         from quant_system.prediction.crypto_short_pricer import COIN_TO_BINANCE_SYMBOL
 
+        if now is not None and now.utcoffset() is None:
+            return []
+        official = self.gamma_url == DEFAULT_POLYMARKET_GAMMA_URL and self._transport is self._default_transport
         ref_now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
         now_sec = int(ref_now.timestamp())
         q_low = str(query or "").strip().lower()
@@ -299,14 +442,14 @@ class PolymarketClient:
                     targets.append((c, int(step), win_ts, slug))
 
         def _cache_get(slug_k: str) -> dict[str, Any] | None:
-            if self._has_custom_transport:
+            if not official:
                 ent = self._instance_short_cache.get(slug_k)
-                if ent is not None and ent[0] > now_sec:
+                if ent is not None and ent[0] > now_sec and ent[1]["observed_ts"] <= ref_now.timestamp():
                     return dict(ent[1])
                 return None
             with _SHORT_WIN_CACHE_LOCK:
                 ent = _SHORT_WIN_CACHE.get((self.gamma_url, slug_k))
-                if ent is not None and ent[0] > now_sec:
+                if ent is not None and ent[0] > now_sec and ent[1]["observed_ts"] <= ref_now.timestamp():
                     return dict(ent[1])
                 # 顺手清理过期的旧窗口条目
                 if len(_SHORT_WIN_CACHE) > 96:
@@ -315,7 +458,7 @@ class PolymarketClient:
             return None
 
         def _cache_put(slug_k: str, expire_ts: int, item: dict[str, Any]) -> None:
-            if self._has_custom_transport:
+            if not official or self._transport is not self._default_transport:
                 self._instance_short_cache[slug_k] = (expire_ts, dict(item))
                 return
             with _SHORT_WIN_CACHE_LOCK:
@@ -325,7 +468,9 @@ class PolymarketClient:
             coin_c, step_s, win_ts, slug = spec
             cached = _cache_get(slug)
             if cached is not None:
-                sec_left = max(1.0, float(win_ts + step_s - now_sec))
+                sec_left = win_ts + step_s - ref_now.timestamp()
+                if sec_left <= 3:
+                    return None
                 cached["seconds_to_expiry"] = int(round(sec_left))
                 cached["days_to_expiry"] = round(max(0.001, sec_left / 86_400.0), 4)
                 return cached
@@ -338,23 +483,27 @@ class PolymarketClient:
                     min(self.timeout, 6.0),
                 )
                 evs = decode_transport_result(raw, "Polymarket Crypto 5m/15m")
+                observed = ref_now if now is not None and self._has_custom_transport else datetime.now(timezone.utc)
+                if now is not None and observed > ref_now:
+                    return None
             except Exception:  # noqa: BLE001
                 return None
             if not isinstance(evs, list) or not evs:
                 return None
             ev = evs[0] if isinstance(evs[0], dict) else None
-            if not ev or ev.get("closed"):
+            if len(evs) != 1 or not ev or ev.get("closed") or ev.get("slug") != slug:
                 return None
             sub = ev.get("markets") if isinstance(ev.get("markets"), list) else []
-            if not sub or not isinstance(sub[0], dict):
+            if len(sub) != 1 or not isinstance(sub[0], dict):
                 return None
             mk = sub[0]
-            if mk.get("closed") or mk.get("archived"):
+            identity = _market_identity(mk, ev)
+            if identity is None or mk.get("closed") or mk.get("archived"):
                 return None
             outcomes = [str(x).strip() for x in _parse_json_list(mk.get("outcomes"))]
             prices = [to_float(x, -1.0) for x in _parse_json_list(mk.get("outcomePrices"))]
             clob_ids = [str(x) for x in _parse_json_list(mk.get("clobTokenIds"))]
-            if len(outcomes) < 2 or len(prices) < 2:
+            if [x.lower() for x in outcomes] != ["up", "down"] or len(prices) != 2:
                 return None
             p_yes = prices[0]
             p_no = prices[1]
@@ -363,12 +512,15 @@ class PolymarketClient:
 
             start_str = str(mk.get("eventStartTime") or datetime.fromtimestamp(win_ts, tz=timezone.utc).isoformat(timespec="seconds"))
             end_str = str(mk.get("endDate") or ev.get("endDate") or datetime.fromtimestamp(win_ts + step_s, tz=timezone.utc).isoformat(timespec="seconds"))
-            sec_left = float(max(1, (win_ts + step_s) - now_sec))
             try:
-                end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00")).astimezone(timezone.utc)
-                sec_left = max(1.0, (end_dt - ref_now).total_seconds())
-            except ValueError:
-                pass
+                start_dt = datetime.fromisoformat(start_str.replace("Z", "+00:00"))
+                end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                if (not start_dt.tzinfo or not end_dt.tzinfo
+                        or start_dt.timestamp() != win_ts or end_dt.timestamp() != win_ts + step_s):
+                    return None
+                sec_left = (end_dt - observed).total_seconds()
+            except (ValueError, OverflowError, OSError):
+                return None
             if sec_left <= 3.0:
                 return None
 
@@ -382,14 +534,17 @@ class PolymarketClient:
             tf_lbl = f"{step_s // 60}m"
             item = {
                 "market_id": str(mk.get("id") or mk.get("conditionId") or slug),
-                "condition_id": str(mk.get("conditionId") or slug),
+                **identity,
+                "observed_ts": observed.timestamp(),
+                "event_verified": bool(official and self._transport is self._default_transport
+                                       and mk.get("eventStartTime") and (mk.get("endDate") or ev.get("endDate"))),
                 "venue": "polymarket",
                 "event_title": str(ev.get("title") or title),
                 "question": title,
                 "slug": slug,
                 "category": f"Crypto {tf_lbl} Up/Down",
-                "end_date": end_str[:19],
-                "event_start_utc": start_str[:19],
+                "end_date": end_dt.astimezone(timezone.utc).isoformat(),
+                "event_start_utc": start_dt.astimezone(timezone.utc).isoformat(),
                 "days_to_expiry": round(max(0.001, sec_left / 86_400.0), 4),
                 "seconds_to_expiry": int(round(sec_left)),
                 "horizon_tag": "CRYPTO_SHORT",
@@ -473,19 +628,27 @@ class PolymarketClient:
             base_params["end_date_min"] = ref_now.isoformat().replace("+00:00", "Z")
             base_params["end_date_max"] = (ref_now + timedelta(days=float(max_days_to_expiry))).isoformat().replace("+00:00", "Z")
 
+        def page(start: int, count: int):
+            params = dict(base_params, limit=count)
+            if start:
+                params["offset"] = start
+            qs = urllib.parse.urlencode(params)
+            raw = self._transport("GET", f"{self.gamma_url}/events?{qs}", {}, None, self.timeout)
+            return decode_transport_result(raw, "Polymarket Gamma")
+
+        # 前两页并行读取，首屏缩页后按实际偏移重取，禁止跳页。
+        second = _PAGE_POOL.submit(page, page_size, page_size) if self._transport is self._default_transport else None
         events: list[dict[str, Any]] = []
         offset = 0
         for page_idx in range(max_pages):
             cur_limit = page_size
             page_events: list[Any] | None = None
             for attempt in range(2):
-                req_params = dict(base_params, limit=cur_limit)
-                if offset > 0:
-                    req_params["offset"] = offset
-                qs = urllib.parse.urlencode(req_params)
                 try:
-                    raw = self._transport("GET", f"{self.gamma_url}/events?{qs}", {}, None, self.timeout)
-                    decoded = decode_transport_result(raw, "Polymarket Gamma")
+                    if second is not None and page_idx == 1 and offset == page_size and cur_limit == page_size:
+                        decoded = second.result()
+                    else:
+                        decoded = page(offset, cur_limit)
                     if isinstance(decoded, list):
                         page_events = decoded
                     else:
@@ -540,12 +703,13 @@ class PolymarketClient:
                 if not isinstance(mk, dict) or mk.get("closed") or mk.get("archived"):
                     continue
                 mid = str(mk.get("id") or mk.get("conditionId") or "")
-                if not mid or mid in seen_ids:
+                identity = _market_identity(mk, ev)
+                if identity is None or not mid or mid in seen_ids:
                     continue
                 outcomes = [str(x).strip() for x in _parse_json_list(mk.get("outcomes"))]
                 prices = [to_float(x, -1.0) for x in _parse_json_list(mk.get("outcomePrices"))]
                 clob_ids = [str(x) for x in _parse_json_list(mk.get("clobTokenIds"))]
-                if len(outcomes) < 2 or len(prices) < 2:
+                if len(outcomes) != 2 or len(prices) != 2 or outcomes[0].lower() == outcomes[1].lower():
                     continue
                 p_yes = prices[0]
                 p_no = prices[1]
@@ -561,10 +725,13 @@ class PolymarketClient:
                 days_to_expiry = 30.0
                 if end_str:
                     try:
-                        end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00")).astimezone(timezone.utc)
+                        end_dt = datetime.fromisoformat(end_str.replace("Z", "+00:00"))
+                        if not end_dt.tzinfo or end_dt <= ref_now:
+                            continue
+                        end_str = end_dt.astimezone(timezone.utc).isoformat()
                         days_to_expiry = max(0.2, (end_dt - ref_now).total_seconds() / 86400.0)
                     except ValueError:
-                        pass
+                        continue
 
                 best_bid = to_float(mk.get("bestBid"), max(0.01, p_yes - 0.01))
                 best_ask = to_float(mk.get("bestAsk"), min(0.99, p_yes + 0.01))
@@ -579,13 +746,13 @@ class PolymarketClient:
                 is_near = (max_days_to_expiry is None) or (days_to_expiry <= float(max_days_to_expiry))
                 ev_candidates.append({
                     "market_id": mid,
-                    "condition_id": str(mk.get("conditionId") or mid),
+                    **identity,
                     "venue": "polymarket",
                     "event_title": ev_title,
                     "question": q_text,
                     "slug": str(mk.get("slug") or ev_slug),
                     "category": ", ".join(ev_tags[:2]),
-                    "end_date": end_str[:19],
+                    "end_date": end_str,
                     "days_to_expiry": round(days_to_expiry, 1),
                     "horizon_tag": "NEAR_TERM" if is_near else "LONG_TERM",
                     "is_multi_outcome": is_multi_outcome,
@@ -628,28 +795,27 @@ class PolymarketClient:
             return near_markets[:target_n]
         return (near_markets + far_markets)[:target_n]
 
-    @staticmethod
-    def _normalize_clob_book(tid: str, book: Any) -> dict[str, Any]:
+    def _normalize_clob_book(self, tid: str, book: Any) -> dict[str, Any]:
         if not isinstance(book, dict):
             return {}
-        raw_bids = book.get("bids") or []
-        raw_asks = book.get("asks") or []
-        bids: list[dict[str, float]] = []
-        asks: list[dict[str, float]] = []
-        for lv in raw_bids:
-            if isinstance(lv, dict):
-                px = to_float(lv.get("price"), -1.0)
-                sz = to_float(lv.get("size"), 0.0)
-                if math.isfinite(px) and math.isfinite(sz) and 0.005 <= px <= 0.995 and sz > 0.0:
-                    bids.append({"price": round(px, 4), "size": round(sz, 4)})
-        for lv in raw_asks:
-            if isinstance(lv, dict):
-                px = to_float(lv.get("price"), -1.0)
-                sz = to_float(lv.get("size"), 0.0)
-                if math.isfinite(px) and math.isfinite(sz) and 0.005 <= px <= 0.995 and sz > 0.0:
-                    asks.append({"price": round(px, 4), "size": round(sz, 4)})
-        bids.sort(key=lambda x: x["price"], reverse=True)
-        asks.sort(key=lambda x: x["price"])
+        if any(str(book[key]).strip() != tid for key in ("asset_id", "token_id") if key in book):
+            return {}
+        received = time.time()
+        stamp = None
+        if "timestamp" in book:
+            raw = str(book["timestamp"])
+            if not raw.isascii() or not raw.isdecimal() or len(raw) not in (10, 13):
+                return {}
+            stamp = int(raw) / (1000 if len(raw) == 13 else 1)
+            from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+
+            if not 0 <= received-stamp <= DEFAULT_MAX_BOOK_AGE_SEC:
+                return {}
+        try:
+            bids = [{"price": p, "size": s} for p, s in _book_levels(book.get("bids", []), reverse=True)]
+            asks = [{"price": p, "size": s} for p, s in _book_levels(book.get("asks", []), reverse=False)]
+        except ValueError:
+            return {}
         if not bids and not asks:
             return {}
         best_bid = bids[0]["price"] if bids else 0.0
@@ -664,14 +830,22 @@ class PolymarketClient:
             "token_id": tid,
             "bids": bids[:10],
             "asks": asks[:10],
-            "best_bid": round(best_bid, 4),
-            "best_ask": round(best_ask, 4),
-            "midpoint": round(mid, 4),
-            "spread": round(spread, 4),
+            "best_bid": best_bid,
+            "best_ask": best_ask,
+            "midpoint": mid,
+            "spread": spread,
             "tick_size": tick_size,
-            "fetched_at_ts": round(time.time(), 3),
-            "bid_depth_usd": round(sum(x["price"] * x["size"] for x in bids[:5]), 2),
-            "ask_depth_usd": round(sum(x["price"] * x["size"] for x in asks[:5]), 2),
+            "fetched_at_ts": received,
+            "book_received_ts": received,
+            "book_ts": stamp,
+            "market": str(book.get("market") or "").strip(),
+            "book_verified": (
+                self.clob_url == DEFAULT_POLYMARKET_CLOB_URL and not self._has_custom_transport
+                and self._transport is self._default_transport
+                and stamp is not None and book.get("asset_id") == tid and bool(book.get("market"))
+            ),
+            "bid_depth_usd": sum(x["price"] * x["size"] for x in bids[:5]),
+            "ask_depth_usd": sum(x["price"] * x["size"] for x in asks[:5]),
             "book_source": "CLOB_L2",
         }
 
@@ -680,15 +854,71 @@ class PolymarketClient:
         tid = str(token_id or "").strip()
         if not tid:
             return {}
+        self.book_rejection = ""
+        budget = float(timeout if timeout is not None else min(4.0, self.timeout))
+        deadline = time.monotonic() + budget
         raw = self._transport(
             "GET",
             f"{self.clob_url}/book?{urllib.parse.urlencode({'token_id': tid})}",
             {},
             None,
-            float(timeout if timeout is not None else min(4.0, self.timeout)),
+            budget,
         )
         book = decode_transport_result(raw, "Polymarket CLOB")
-        return self._normalize_clob_book(tid, book)
+        # 手动取价只重读同一合约。交易所时间略超前时错开复查，不改写时间戳。
+        if budget >= 6 and time.monotonic() > deadline:
+            return {}
+        if budget >= 6 and isinstance(book, dict) and book.get("asset_id") == tid and book.get("market"):
+            from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+
+            condition = book["market"]
+            for attempt in range(3):
+                if book.get("token_id", tid) != tid:
+                    return {}
+                stamp = str(book.get("timestamp"))
+                if not (len(stamp) in (10, 13) and stamp.isascii() and stamp.isdecimal()):
+                    break
+                age = time.time() - int(stamp) / (1000 if len(stamp) == 13 else 1)
+                if 0 <= age <= DEFAULT_MAX_BOOK_AGE_SEC:
+                    break
+                self.book_rejection = "BOOK_FUTURE" if age < 0 else "BOOK_STALE"
+                # 仅对同一合约的交易所快照作有界复查。
+                if attempt and (not book.get("hash") or age < -1.5):
+                    return {}
+                delay = min(-age + .05, 1.5) if -1.5 <= age < 0 else (0, 0.6, 1.2)[attempt]
+                if self.wait_for_depth and age > DEFAULT_MAX_BOOK_AGE_SEC:
+                    # 仅预览注册回调。返回空值让路由在取用时再次核实时效、渠道和方向。
+                    # 留出一次完整取价的时间。推送的增量只触发复查，不给快照续期。
+                    wait = max(0, (deadline - time.monotonic() - 1.25) / (3 - attempt)) if attempt else 0
+                    if self.wait_for_depth(tid, condition, wait):
+                        return {}
+                elif deadline - time.monotonic() < delay + 1:
+                    return {}
+                elif delay:
+                    time.sleep(delay)
+                remaining = deadline - time.monotonic()
+                if remaining < 1:
+                    return {}
+                raw = self._transport("POST", f"{self.clob_url}/books", {"Content-Type": "application/json"},
+                                      json.dumps([{"token_id": tid}]).encode("utf-8"), remaining)
+                rows = decode_transport_result(raw, "Polymarket CLOB")
+                if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)
+                        or rows[0].get("asset_id") != tid or rows[0].get("market") != condition
+                        or "timestamp" not in rows[0]):
+                    return {}
+                book = rows[0]
+                if time.monotonic() > deadline:
+                    return {}
+        result = self._normalize_clob_book(tid, book)
+        if result:
+            self.book_rejection = ""
+        elif isinstance(book, dict):
+            last = str(book.get("timestamp", ""))
+            if last.isascii() and last.isdecimal() and len(last) in (10, 13):
+                age = time.time() - int(last) / (1000 if len(last) == 13 else 1)
+                from quant_system.prediction.calibration_engine import DEFAULT_MAX_BOOK_AGE_SEC
+                self.book_rejection = "BOOK_FUTURE" if age < 0 else "BOOK_STALE" if age > DEFAULT_MAX_BOOK_AGE_SEC else ""
+        return result
 
     def fetch_clob_books_batch(
         self,
@@ -718,12 +948,17 @@ class PolymarketClient:
                 )
                 books_list = decode_transport_result(raw, "Polymarket CLOB Batch")
                 if isinstance(books_list, list):
-                    for idx, bk in enumerate(books_list):
+                    seen = set()
+                    for bk in books_list:
                         if not isinstance(bk, dict):
                             continue
-                        tid = str(bk.get("asset_id") or bk.get("token_id") or (uniq[idx] if idx < len(uniq) else "")).strip()
-                        if not tid:
+                        tid = str(bk.get("asset_id") or bk.get("token_id") or "").strip()
+                        if tid not in uniq:
                             continue
+                        if tid in seen:
+                            out.pop(tid, None)
+                            continue
+                        seen.add(tid)
                         norm = self._normalize_clob_book(tid, bk)
                         if norm:
                             out[tid] = norm
@@ -777,39 +1012,50 @@ class PolymarketClient:
                 None,
                 float(timeout or min(self.timeout, 6.0)),
             )
-            data = decode_transport_result(raw, f"Polymarket Gamma Market {mid}")
-            if not isinstance(data, dict):
+            # 终局只能由精确的端点或各半价格证明。原始正文和内嵌数组均避免先转浮点。
+            data = json.loads(raw, parse_float=Decimal) if isinstance(raw, (str, bytes, bytearray)) else raw
+            received = datetime.now(timezone.utc)
+            if (not isinstance(data, dict) or type(data.get("id")) not in (str, int)
+                    or str(data.get("id") or "").strip() != mid):
                 return None
-            prices = [to_float(x, -1.0) for x in _parse_json_list(data.get("outcomePrices"))]
-            closed = bool(data.get("closed"))
-            resolved = False
-            is_void = False
-            payout_yes: float | None = None
-            outcome_yes_won: bool | None = None
-            if closed and len(prices) >= 2:
-                if prices[0] >= 0.99 and prices[1] <= 0.01:
-                    resolved = True
-                    outcome_yes_won = True
-                    payout_yes = 1.0
-                elif prices[0] <= 0.01 and prices[1] >= 0.99:
-                    resolved = True
-                    outcome_yes_won = False
-                    payout_yes = 0.0
-                elif abs(prices[0] - 0.5) <= 0.01 and abs(prices[1] - 0.5) <= 0.01:
-                    resolved = True
-                    is_void = True
-                    payout_yes = 0.5
-            return {
-                "market_id": mid,
+            identity = _resolution_identity(data, received)
+            outcomes = [str(x).strip() for x in _parse_json_list(data.get("outcomes"))]
+            amounts = data.get("outcomePrices")
+            if isinstance(amounts, str):
+                amounts = json.loads(amounts, parse_float=Decimal)
+            # 上游若已解码成浮点数，无法区分原值与舍入后的 0、0.5、1。
+            if not isinstance(amounts, list) or len(amounts) != 2 or any(type(x) not in (str, int, Decimal) for x in amounts):
+                return None
+            prices = [Decimal(x) for x in amounts]
+            if (identity is None or [x.lower() for x in outcomes] not in (["yes", "no"], ["up", "down"])
+                    or any(not p.is_finite() or not 0 <= p <= 1 for p in prices)):
+                return None
+            # 关盘和接近端点的价格均不能代替终局裁决。状态冲突时保留待决。
+            states = [str(data[k]).strip().lower() for k in ("umaResolutionStatus", "resolutionStatus") if data.get(k)]
+            closed = data.get("closed") is True
+            resolved = (closed and bool(states) and all(state == "resolved" for state in states)
+                        and data.get("resolved", True) is True and data.get("acceptingOrders", False) is False
+                        and prices in ([1, 0], [0, 1], [Decimal("0.5"), Decimal("0.5")]))
+            payout = float(prices[0]) if resolved else None
+            result = {
+                "market_id": mid, **identity,
+                "received_utc": received.isoformat(timespec="microseconds"),
                 "closed": closed,
                 "resolved": resolved,
-                "is_void": is_void,
-                "payout_yes": payout_yes,
-                "outcome_yes_won": outcome_yes_won,
-                "outcome_prices": prices,
+                "is_void": payout == 0.5,
+                "payout_yes": payout,
+                "outcome_yes_won": payout == 1.0 if payout in (0.0, 1.0) else None,
+                "outcome_prices": [float(p) for p in prices],
+                "outcome_yes": outcomes[0],
+                "outcome_no": outcomes[1],
                 "resolution_source": str(data.get("resolutionSource") or ""),
                 "question": str(data.get("question") or ""),
             }
+            if (resolved and identity["event_id"] and identity["condition_id"]
+                    and self.gamma_url == DEFAULT_POLYMARKET_GAMMA_URL
+                    and self._transport is self._default_transport):
+                return _GammaReceipt(result)
+            return result
         except Exception:  # noqa: BLE001
             return None
 

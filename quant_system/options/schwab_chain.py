@@ -1,13 +1,19 @@
 """嘉信只读实时期权链采集器、波动率曲面特征提取与限定风险垂直信用价差扫描器。
 
-严格只读（仅调用 get_option_chain，绝不下任何单、绝不读敏感账号）。
-每日免费快照保存至 .runtime/quant_system/options_snapshots/YYYY-MM-DD/<SYMBOL>.parquet。
+只读期权链及已完成的标的日线，不读取账户或下单。行情权限以券商实际返回为准。
+期权快照保存在运行目录下的 options_snapshots，重采不覆盖原件。
 """
 
 from __future__ import annotations
 
+import hashlib
+import io
 import math
+import os
 import re
+import stat
+import tempfile
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -15,6 +21,12 @@ from typing import Any
 
 import pandas as pd
 
+from quant_system.calendar import session_bounds, to_et
+from quant_system.options.opra import (
+    MAX_AGE_MS, close_window, complete_surface, eligible_snapshot, gamma_regime_for, is_realtime_quote,
+    observation_key, quote_milliseconds, research_rows, valid_quotes,
+)
+from quant_system.research_os.availability import capture_key, iso_day, snapshot_available_ts
 from quant_system.io_utils import atomic_write_json, safe_read_json
 from quant_system.paths import RUNTIME
 
@@ -55,48 +67,72 @@ class SpreadCandidate:
 
 
 def _f(val, default: float = float("nan")) -> float:
+    if isinstance(val, bool):
+        return default
     try:
         x = float(val)
         return x if math.isfinite(x) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _count(value: Any) -> int:
+    count = _f(value)
+    return int(count) if count.is_integer() and 0 <= count <= 2**53 else -1
 
 
 def parse_schwab_chain(payload: dict, captured_utc: str | None = None) -> pd.DataFrame:
     """将 Schwab get_option_chain JSON 解析为结构化合约表。"""
-    ts = captured_utc or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    ts = captured_utc or datetime.now(timezone.utc).isoformat()
+    underlying = payload.get("underlying") or {}
+    if not isinstance(underlying, dict):
+        return pd.DataFrame()
     sym = str(payload.get("symbol") or "").upper()
     spot = _f(payload.get("underlyingPrice"))
     rows: list[dict] = []
+    spot_ms = quote_milliseconds(underlying)
+    realtime = (payload.get("isDelayed") is False and is_realtime_quote(ts, payload, underlying)
+                and underlying.get("symbol") == sym and payload.get("status", "SUCCESS") == "SUCCESS")
 
     for put_call, map_key in (("CALL", "callExpDateMap"), ("PUT", "putExpDateMap")):
         exp_map = payload.get(map_key) or {}
         if not isinstance(exp_map, dict):
             continue
         for exp_key, strike_map in exp_map.items():
-            exp_date = str(exp_key).split(":")[0]
+            exp_date, _, exp_days = str(exp_key).partition(":")
             if not isinstance(strike_map, dict):
                 continue
             for strike_key, contracts in strike_map.items():
                 if not isinstance(contracts, list):
                     continue
                 for c in contracts:
+                    if not isinstance(c, dict):
+                        continue
                     bid = _f(c.get("bid"), 0.0)
                     ask = _f(c.get("ask"), 0.0)
                     mid = 0.5 * (bid + ask) if (bid >= 0 and ask > 0) else _f(c.get("mark"), 0.0)
                     iv_raw = _f(c.get("volatility"))
-                    # Schwab reports volatility in % (e.g. 22.5 -> 0.225); normalize when > 3.0
-                    iv = iv_raw / 100.0 if (math.isfinite(iv_raw) and iv_raw > 3.0) else iv_raw
+                    # 嘉信此字段按百分数传输，低波动率也要按同一单位换算。
+                    iv = iv_raw / 100.0
                     if not (math.isfinite(iv) and 0.01 <= iv <= 5.0):
                         iv = float("nan")
                     rows.append({
                         "captured_utc": ts,
+                        "quote_ms": quote_milliseconds(c),
+                        "spot_quote_ms": spot_ms,
+                        "realtime": realtime and is_realtime_quote(ts, payload, c),
+                        "standard": (c.get("putCall") == put_call and c.get("nonStandard") is False
+                                     and "quoteTimeInLong" in c and c.get("mini", False) is False
+                                     and str(c.get("expirationDate", exp_date)).split("T")[0] == exp_date
+                                     and exp_days == str(_count(c.get("daysToExpiration")))
+                                     and _f(c.get("multiplier")) == 100
+                                     and _f(c.get("strikePrice")) == _f(strike_key)),
                         "underlying": sym,
                         "underlying_price": spot,
                         "contract_symbol": str(c.get("symbol") or ""),
                         "put_call": put_call,
                         "expiration": exp_date,
-                        "dte": int(c.get("daysToExpiration") or 0),
+                        "dte": _count(c.get("daysToExpiration")),
                         "strike": _f(c.get("strikePrice", strike_key)),
                         "bid": bid,
                         "ask": ask,
@@ -107,8 +143,8 @@ def parse_schwab_chain(payload: dict, captured_utc: str | None = None) -> pd.Dat
                         "gamma": _f(c.get("gamma")),
                         "theta": _f(c.get("theta")),
                         "vega": _f(c.get("vega")),
-                        "volume": int(c.get("totalVolume") or 0),
-                        "open_interest": int(c.get("openInterest") or 0),
+                        "volume": _count(c.get("totalVolume")),
+                        "open_interest": _count(c.get("openInterest")),
                         "in_the_money": bool(c.get("inTheMoney")),
                     })
 
@@ -124,19 +160,25 @@ def _nearest_atm_iv(df: pd.DataFrame, target_dte: int, min_dte: int, max_dte: in
     spot = float(slice_d["underlying_price"].iloc[0])
     if not (math.isfinite(spot) and spot > 0):
         return None
-    idx = (slice_d["strike"] - spot).abs().nsmallest(4).index
-    val = float(slice_d.loc[idx, "iv"].median())
+    # 与完整性检查使用同一平值范围。两侧各取最近两档，不能由档数多的一边主导。
+    near = slice_d[(slice_d["strike"] / spot).between(0.95, 1.05)]
+    if near.empty:
+        return None
+    near = near.assign(distance=(near["strike"] - spot).abs()).sort_values(["distance", "strike"])
+    legs = near.groupby("put_call").head(2)
+    val = float(legs.groupby("put_call")["iv"].median().mean())
     return val if math.isfinite(val) else None
 
 
 def summarize_surface(df: pd.DataFrame) -> SurfaceSummary:
     """计算实时隐含波动率曲面摘要：30D/90D ATM IV、期限结构比、25-Delta 偏度、Put/Call 成交比。"""
+    df = valid_quotes(df)
     if df.empty:
         return SurfaceSummary("", "", float("nan"), None, None, None, None, None, 0)
     sym = str(df["underlying"].iloc[0])
     ts = str(df["captured_utc"].iloc[0])
     spot = float(df["underlying_price"].iloc[0])
-    iv30 = _nearest_atm_iv(df, target_dte=30, min_dte=15, max_dte=50)
+    iv30 = _nearest_atm_iv(df, target_dte=30, min_dte=20, max_dte=45)
     iv90 = _nearest_atm_iv(df, target_dte=90, min_dte=60, max_dte=140)
     term = (iv30 / iv90) if (iv30 and iv90 and iv90 > 0) else None
 
@@ -153,8 +195,8 @@ def summarize_surface(df: pd.DataFrame) -> SurfaceSummary:
             if math.isfinite(p25) and math.isfinite(c25):
                 skew_25d = p25 - c25
 
-    put_vol = int(df.loc[df["put_call"] == "PUT", "volume"].sum())
-    call_vol = int(df.loc[df["put_call"] == "CALL", "volume"].sum())
+    put_vol = int(df.loc[df["put_call"] == "PUT", "volume"].clip(lower=0).sum())
+    call_vol = int(df.loc[df["put_call"] == "CALL", "volume"].clip(lower=0).sum())
     pc_ratio = float(put_vol / call_vol) if call_vol > 0 else None
     return SurfaceSummary(
         symbol=sym, captured_utc=ts, underlying_price=spot,
@@ -171,6 +213,8 @@ def compute_chain_gex_and_tail(df: pd.DataFrame) -> dict[str, Any]:
     - Zero-Gamma Flip：按行权价升序累计净 GEX 的最近过零线性插值点；
     - 30D 左尾概率 (跌幅 >= 10%)：基于 30D ATM IV 与 25D Skew 校准的对数正态风险中性尾概率估计。
     """
+    if df is not None:
+        df = valid_quotes(df)
     if df is None or df.empty:
         return {
             "spot": 0.0,
@@ -202,8 +246,8 @@ def compute_chain_gex_and_tail(df: pd.DataFrame) -> dict[str, Any]:
             },
         }
 
-    put_oi = int(df.loc[df["put_call"] == "PUT", "open_interest"].fillna(0).sum())
-    call_oi = int(df.loc[df["put_call"] == "CALL", "open_interest"].fillna(0).sum())
+    put_oi = int(df.loc[df["put_call"] == "PUT", "open_interest"].fillna(0).clip(lower=0).sum())
+    call_oi = int(df.loc[df["put_call"] == "CALL", "open_interest"].fillna(0).clip(lower=0).sum())
     put_call_oi_ratio = round(float(put_oi) / float(call_oi), 4) if call_oi > 0 else None
 
     valid = df[
@@ -228,12 +272,7 @@ def compute_chain_gex_and_tail(df: pd.DataFrame) -> dict[str, Any]:
 
     if not valid.empty:
         total_net_gex_m = float(valid["_gex_m"].sum())
-        if total_net_gex_m >= 1.0:
-            gamma_regime = "POSITIVE_GAMMA"
-        elif total_net_gex_m <= -1.0:
-            gamma_regime = "NEGATIVE_GAMMA"
-        else:
-            gamma_regime = "TRANSITION_ZONE"
+        gamma_regime = gamma_regime_for(total_net_gex_m)
 
         by_strike = valid.groupby("strike", sort=True)["_gex_m"].sum()
         strikes = [float(k) for k in by_strike.index.tolist()]
@@ -294,6 +333,7 @@ def scan_put_credit_spreads(
     max_collateral_usd: float = 1000.0,
 ) -> list[SpreadCandidate]:
     """扫描限定最大亏损的垂直看跌信用价差候选单（严格零融资，校验最大亏损 <= max_collateral_usd）。"""
+    df = valid_quotes(df)
     if df.empty:
         return []
     sym = str(df["underlying"].iloc[0])
@@ -363,6 +403,7 @@ def scan_leaps_calls(
     target_delta: float = 0.80,
 ) -> list[LeapsCandidate]:
     """扫描深度实值 LEAPS 看涨期权替代合约（0.70–0.90 Delta，纯现金最大亏损锁死、零融资）。"""
+    df = valid_quotes(df)
     if df.empty:
         return []
     sym = str(df["underlying"].iloc[0])
@@ -408,100 +449,403 @@ def scan_leaps_calls(
     return sorted(out, key=lambda c: (abs(c.dte - 180), c.ann_extrinsic_cost_pct))
 
 
+class _PageError(ValueError):
+    """只传本地固定文案和状态码，禁止保留券商原文。"""
+
+
+def _too_big(resp) -> bool:
+    if getattr(resp, "status_code", None) != 502:
+        return False
+    try:
+        return resp.json()["fault"]["detail"]["errorcode"] == "protocol.http.TooBigBody"
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def _paged_chain(client, symbol, in_window) -> tuple[pd.DataFrame, datetime]:
+    """仅在网关明确报超限时按到期日拆分，远期先到，最后一页的收件时间决定可用时间。"""
+    def check_clock():
+        stamp = datetime.now(timezone.utc)
+        if not in_window(stamp):
+            raise _PageError("分段已离开收盘窗口")
+        return stamp
+
+    check_clock()
+    resp = client.get_option_expiration_chain(symbol)
+    if resp.status_code != 200:
+        raise _PageError(f"到期日 HTTP {int(resp.status_code)}")
+    calendar = resp.json()
+    dates = sorted({date.fromisoformat(item["expirationDate"]) for item in calendar["expirationList"]})
+    if calendar.get("symbol", symbol) != symbol or len(dates) < 2:
+        raise _PageError("到期日清单无效")
+    middle = len(dates) // 2
+    pending = [dates[:middle], dates[middle:]]
+    pages = []
+    while pending:
+        if len(pages) + len(pending) > 8:
+            raise _PageError("超出分段请求上限")
+        group = pending.pop()
+        check_clock()
+        resp = client.get_option_chain(symbol, strike_range=client.Options.StrikeRange.ALL,
+                                       include_underlying_quote=True, from_date=group[0], to_date=group[-1])
+        if len(group) > 1 and _too_big(resp):
+            middle = len(group) // 2
+            pending.extend([group[:middle], group[middle:]])
+            continue
+        if resp.status_code != 200:
+            raise _PageError(f"分段 HTTP {int(resp.status_code)}")
+        data = resp.json()
+        received = check_clock()
+        if (data.get("symbol") != symbol or data.get("status") != "SUCCESS"
+                or data.get("isDelayed") is not False or data["underlying"]["symbol"] != symbol
+                or not is_realtime_quote(received.isoformat(), data, data["underlying"])):
+            raise _PageError("分段标的或状态无效")
+        part = parse_schwab_chain(data, received.isoformat())
+        if (part.empty or type(data.get("numberOfContracts")) is not int or len(part) != data["numberOfContracts"]
+                or any(set(part.loc[part.put_call == side, "expiration"]) != {d.isoformat() for d in group}
+                       for side in ("PUT", "CALL"))):
+            raise _PageError("分段合约不全")
+        part["page_received_utc"] = received.isoformat()
+        if pages and part.page_received_utc.iloc[0] <= pages[-1].page_received_utc.iloc[0]:
+            raise _PageError("分段收件时间倒退")
+        pages.append(part)
+    frame = pd.concat(pages, ignore_index=True)
+    if frame.contract_symbol.str.replace(" ", "", regex=False).duplicated().any():
+        raise _PageError("分段合约重复")
+    frame["page_total_rows"] = len(frame)
+    frame["captured_utc"] = received.isoformat()
+    return frame, received
+
+
+def _page_reference(frame: pd.DataFrame, stamp: datetime) -> pd.DataFrame:
+    """原件保留每页的现价和收件时钟。计算敞口时统一按末页现价重估。"""
+    times = frame["page_received_utc"].drop_duplicates().tolist()
+    if (not 2 <= len(times) <= 8 or times[-1] != stamp.isoformat()
+            or not frame.page_received_utc.is_monotonic_increasing or not frame.index.is_unique
+            or not frame["page_total_rows"].eq(len(frame)).all()
+            or frame.contract_symbol.str.replace(" ", "", regex=False).duplicated().any()):
+        raise _PageError("分段收件不完整")
+    view = frame.copy()
+    for ts, rows in frame.groupby("page_received_utc", sort=False, dropna=False):
+        received = datetime.fromisoformat(ts)
+        if (not close_window(received) or not 0 <= (stamp - received).total_seconds() * 1000 <= MAX_AGE_MS
+                or not 0 < rows.underlying_price.iloc[0] < math.inf
+                or rows.underlying_price.nunique(dropna=False) != 1 or rows.spot_quote_ms.nunique(dropna=False) != 1
+                or not (stamp.timestamp() * 1000 - MAX_AGE_MS <= rows.spot_quote_ms.iloc[0] <= received.timestamp() * 1000)):
+            raise _PageError("分段现价或时钟无效")
+        view.loc[rows.index, "realtime"] = rows.realtime.map(lambda x: x is True) & rows.quote_ms.le(received.timestamp() * 1000)
+    last = frame.loc[frame.page_received_utc == times[-1]].iloc[0]
+    view["underlying_price"] = last.underlying_price
+    view["spot_quote_ms"] = last.spot_quote_ms
+    return view
+
+
+def _snapshot_record(frame: pd.DataFrame, symbol: str, day: str, source: str, now: datetime) -> dict[str, Any]:
+    """原始快照保留，研究记录要求所有入选合约都能证明身份和时间。"""
+    error = {"symbol": symbol, "quality": "unverified", "error": "快照身份或时间无效"}
+    if frame.empty or not {"captured_utc", "underlying", "underlying_price"}.issubset(frame):
+        return error
+    if "page_received_utc" in frame or "page_total_rows" in frame:
+        try:
+            frame = _page_reference(frame, datetime.fromisoformat(frame["captured_utc"].iloc[0]))
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError):
+            return error
+    if (not frame["underlying"].eq(symbol).all() or frame["underlying_price"].nunique(dropna=False) != 1
+            or frame["captured_utc"].nunique(dropna=False) != 1):
+        return error
+    clocks = [k for k in ("captured_utc", "as_of_date", "received_ts", "available_date", "available_ts") if k in frame]
+    bounds = [snapshot_available_ts(row) for row in frame[clocks].drop_duplicates().to_dict("records")]
+    if not bounds or None in bounds or max(bounds) > math.ceil(now.timestamp()):
+        return error
+    stamp = datetime.fromisoformat(str(frame["captured_utc"].iloc[0]).replace("Z", "+00:00"))
+    if stamp > now or to_et(stamp).date().isoformat() != day:
+        return error
+    quotes = valid_quotes(frame)
+    if quotes.empty:
+        return {**error, "error": "无有效双边报价"}
+    verified = research_rows(quotes, symbol, stamp, max(bounds))
+    use = verified if not verified.empty else quotes
+    surf = summarize_surface(use)
+    gex = compute_chain_gex_and_tail(use)
+    spreads = scan_put_credit_spreads(use, max_collateral_usd=1000.0)
+    record = {
+        **asdict(surf), **gex, "symbol": symbol, "as_of_date": day,
+        "data_source": source, "available_ts": max(bounds), "quality": "preview",
+        "left_tail_prob": gex["rnd"]["left_tail_prob"],
+        "raw_count": len(frame), "rejected_count": len(frame) - len(use),
+        "top_spread": asdict(spreads[0]) if spreads else None,
+    }
+    bounds_et = session_bounds(to_et(stamp).date())
+    if (complete_surface(verified) and bounds_et and max(bounds) <= bounds_et[1].timestamp()
+            and surf.term_ratio_30_90 is not None and surf.skew_25d is not None
+            and gex["gex_contract_count"] > 0):
+        record["opra_proof"] = {
+            "version": 1, "realtime": True, "observed": observation_key(frame),
+            "min_quote_ms": int(use["quote_ms"].min()), "max_quote_ms": int(use["quote_ms"].max()),
+            "spot_quote_ms": int(use["spot_quote_ms"].iloc[0]), "contracts": len(use),
+        }
+        if eligible_snapshot(record, symbol, day, datetime.fromtimestamp(math.ceil(now.timestamp()), timezone.utc)):
+            record["quality"] = "verified"
+            if "page_received_utc" in frame:
+                record["opra_proof"]["page_receipts"] = frame.page_received_utc.unique().tolist()
+        else:
+            record.pop("opra_proof")
+    return record
+
+
+def _attach_archive(rec: dict, frame: pd.DataFrame, name: str, digest: str) -> None:
+    """限档及没有请求范围的旧档只可预览，不能占用收盘研究名额。"""
+    if not rec.get("opra_proof"):
+        return
+    if (frame.empty or "full_chain_requested" not in frame
+            or not frame["full_chain_requested"].map(lambda value: value is True).all()):
+        rec.pop("opra_proof")
+        rec["quality"] = "preview"
+        return
+    rec["opra_proof"].update(full_chain_requested=True, archive_file=name, archive_digest=digest)
+
+
+def _archive_frame(frame: pd.DataFrame, directory: Path, symbol: str, stamp: datetime) -> tuple[str, str]:
+    """完整写好再发布，同一日重复采集也不覆盖任何旧快照。"""
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{symbol}.parquet"
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as stream:
+        tmp = Path(stream.name)
+    try:
+        frame.to_parquet(tmp, index=False)
+        try:
+            os.link(tmp, target)
+        except FileExistsError:
+            extra = directory / "captures" / stamp.strftime("%H%M%S%f")
+            extra.mkdir(parents=True, exist_ok=True)
+            target = extra / target.name
+            os.link(tmp, target)
+        return target.relative_to(directory).as_posix(), hashlib.sha256(tmp.read_bytes()).hexdigest()
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _bind_archive(db_path: Path, day: str, digests: dict[str, str]) -> set[str]:
+    """首次入库绑定原件内容。改写时间或报价后，不能借另一个时间键重新取得证明。"""
+    from quant_system.research_os.data_warehouse import warehouse_connection
+
+    if not digests:
+        return set()
+    with warehouse_connection(db_path) as con:
+        con.executemany("INSERT OR IGNORE INTO opra_archive_files VALUES (?, ?, ?)",
+                        [(day, name, digest) for name, digest in digests.items()])
+        saved = dict(con.execute("SELECT file_name, digest FROM opra_archive_files WHERE as_of_date=?",
+                                 [day]).fetchall())
+    return {name for name, digest in digests.items() if saved.get(name) != digest}
+
+
 def collect_live_option_snapshots(
     symbols: list[str] | tuple[str, ...] = DEFAULT_OPTION_WATCHLIST,
-    strike_count: int = 24,
+    strike_count: int | None = 24,
     snapshot_dir: Path = OPTIONS_SNAPSHOT_DIR,
     *,
     persist_warehouse: bool = True,
     warehouse_db_path: Path | None = None,
 ) -> list[dict]:
-    """只读拉取嘉信实时期权链快照，落盘 Parquet + summary.json（含 GEX/Flip/25D Skew/左尾概率）并可选沉淀至 DuckDB。"""
+    """嘉信只读采集。盘外和缺少时点凭据的快照只供诊断。"""
     from quant_system.broker import schwab_oauth
 
-    client = schwab_oauth.client()
-    day_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    day_str = to_et(datetime.now(timezone.utc)).date().isoformat()
     out_dir = snapshot_dir / day_str
-    out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.json"
-    existing_summary = safe_read_json(summary_path, default={})
-    summary_map: dict[str, dict[str, Any]] = dict(existing_summary) if isinstance(existing_summary, dict) else {}
-
     summaries: list[dict] = []
-    warehouse_rows: list[dict[str, Any]] = []
-    for sym in symbols:
-        s = str(sym).strip().upper()
+    paged = {}
+    warehouse_rows: list[dict] = []
+    digests = {}
+    counts = {}
+    daily_candidates = []
+    if persist_warehouse:
+        from quant_system.research_os.data_warehouse import (
+            DEFAULT_WAREHOUSE_PATH, opra_warehouse_nowait, upsert_options_surface_snapshot,
+        )
+        from quant_system.research_os.opra_defense import SYMBOLS, sync_daily
+
+        db_target = warehouse_db_path if warehouse_db_path is not None else DEFAULT_WAREHOUSE_PATH
+
+    def in_window(stamp):
+        return close_window(stamp) and to_et(stamp).date().isoformat() == day_str
+
+    for s in dict.fromkeys(str(sym).strip().upper() for sym in symbols):
+        if not re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,15}", s):
+            summaries.append({"symbol": s, "error": "标的无效"})
+            continue
         resp = None
         for attempt in range(2):
+            if strike_count is None and not in_window(datetime.now(timezone.utc)):
+                summaries.append({"symbol": s, "error": "已离开收盘采集窗口"})
+                break
             try:
                 client = schwab_oauth.client()
-                resp = client.get_option_chain(s, strike_count=strike_count)
+                # 自动收盘批次需要两侧的目标合约。固定档数可能在达到目标前就截断。
+                scope = ({"strike_range": client.Options.StrikeRange.ALL} if strike_count is None
+                         else {"strike_count": strike_count})
+                if strike_count is None and persist_warehouse and s in SYMBOLS and s not in counts:
+                    # 每个标的先收一次日线，期权重试不重发日线。争用或失败时仍保留期权原件。
+                    counts[s] = 0
+                    try:
+                        with opra_warehouse_nowait():
+                            now = datetime.now(timezone.utc)
+                            if not in_window(now):
+                                summaries.append({"symbol": s, "error": "已离开收盘采集窗口"})
+                                break
+                            counts[s] = sync_daily(client, [s], now, db_target).get(s, 0)
+                    except Exception:
+                        pass
+                try:
+                    if strike_count is None and not in_window(datetime.now(timezone.utc)):
+                        summaries.append({"symbol": s, "error": "已离开收盘采集窗口"})
+                        break
+                    resp = client.get_option_chain(s, **scope, include_underlying_quote=True)
+                except TypeError as err:
+                    if "include_underlying_quote" not in str(err):
+                        raise
+                    if strike_count is None and not in_window(datetime.now(timezone.utc)):
+                        summaries.append({"symbol": s, "error": "已离开收盘采集窗口"})
+                        break
+                    resp = client.get_option_chain(s, **scope)
                 break
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:
                 if attempt == 0:
                     schwab_oauth.reset_client()
                     continue
-                summaries.append({"symbol": s, "error": f"{type(err).__name__}"})
-                resp = None
+                summaries.append({"symbol": s, "error": type(err).__name__})
         if resp is None:
             continue
-        if int(getattr(resp, "status_code", 0)) != 200:
-            summaries.append({"symbol": s, "error": f"HTTP {getattr(resp, 'status_code', '?')}"})
+        if strike_count is None and _too_big(resp):
+            paged[s] = 0
+            try:
+                frame, received = _paged_chain(client, s, in_window)
+                paged[s] = int(frame.page_received_utc.nunique())
+            except Exception as err:
+                reason = str(err) if isinstance(err, _PageError) else type(err).__name__
+                summaries.append({"symbol": s, "error": f"超限后分段失败 {reason}"})
+                continue
+        elif int(getattr(resp, "status_code", 0)) != 200:
+            summaries.append({"symbol": s, "error": f"HTTP {int(getattr(resp, 'status_code', 0))}"})
             continue
-        df = parse_schwab_chain(resp.json())
-        if not df.empty:
-            df.to_parquet(out_dir / f"{s}.parquet", index=False)
-        surf = summarize_surface(df)
-        gex_tail = compute_chain_gex_and_tail(df)
-        cands = scan_put_credit_spreads(df, max_collateral_usd=1000.0)
-        rec: dict[str, Any] = {
-            **asdict(surf),
-            **gex_tail,
-            "symbol": s,
-            "as_of_date": day_str,
-            "data_source": "schwab_opra_live" if not df.empty else "unavailable",
-            "top_spread": asdict(cands[0]) if cands else None,
-        }
+        try:
+            if s not in paged:
+                payload = resp.json()
+                received = datetime.now(timezone.utc)
+                if (not isinstance(payload, dict) or payload.get("symbol") != s
+                        or to_et(received).date().isoformat() != day_str):
+                    summaries.append({"symbol": s, "error": "返回标的或交易日期不符"})
+                    continue
+                frame = parse_schwab_chain(payload, received.isoformat())
+            name = digest = ""
+            if not frame.empty:
+                frame["full_chain_requested"] = strike_count is None
+                name, digest = _archive_frame(frame, out_dir, s, received)
+                digests[name] = digest
+            rec = _snapshot_record(frame, s, day_str, "schwab_opra_live", received)
+            if persist_warehouse and rec.get("opra_proof") and s in SYMBOLS:
+                daily_candidates.append(s)
+            _attach_archive(rec, frame, name, digest)
+        except (ValueError, TypeError, KeyError, OSError, OverflowError) as err:
+            rec = {"symbol": s, "error": type(err).__name__}
         summaries.append(rec)
-        if not df.empty:
-            summary_map[s] = rec
+        if not rec.get("error"):
             warehouse_rows.append(rec)
 
-    if summary_map:
-        atomic_write_json(summary_path, summary_map)
+    if warehouse_rows:
+        summary = safe_read_json(summary_path, default={})
+        summary = summary if isinstance(summary, dict) else {}
+        for rec in warehouse_rows:
+            prev = summary.get(rec["symbol"])
+            if isinstance(prev, dict) and prev.get("opra_proof") and not rec.get("opra_proof"):
+                continue
+            summary[rec["symbol"]] = rec
+        atomic_write_json(summary_path, summary)
 
     if persist_warehouse and warehouse_rows:
         try:
-            from quant_system.research_os.data_warehouse import DEFAULT_WAREHOUSE_PATH, upsert_options_surface_snapshot
-
-            db_target = warehouse_db_path if warehouse_db_path is not None else DEFAULT_WAREHOUSE_PATH
-            upsert_options_surface_snapshot(warehouse_rows, as_of_date=day_str, db_path=db_target)
-        except Exception:  # noqa: BLE001
-            # 仓库写入降级绝不阻断期权链采集主流程
-            pass
-
+            with opra_warehouse_nowait() if strike_count is None else nullcontext():
+                if _bind_archive(db_target, day_str, digests):
+                    raise ValueError("同名原件已改变")
+                n = upsert_options_surface_snapshot(warehouse_rows, as_of_date=day_str, db_path=db_target)
+            if n != len(warehouse_rows):
+                raise ValueError("落库条数不符")
+        except Exception as err:
+            for rec in warehouse_rows:
+                rec["error"] = f"落库失败 {type(err).__name__}"
+        else:
+            # 保留手动预览后同步独立日线的行为，日线本身不能给限档期权授信。
+            if daily_candidates:
+                if strike_count is not None:
+                    try:
+                        counts = sync_daily(client, daily_candidates, datetime.now(timezone.utc), db_target)
+                    except Exception:
+                        counts = {}
+                for rec in warehouse_rows:
+                    if rec["symbol"] in daily_candidates:
+                        rec["daily_bars"] = counts.get(rec["symbol"], 0)
+    if strike_count is None and summaries:
+        # 只留收盘状态和本地错误类别。原始报价、账户和上游报错正文都不写入诊断。
+        rows = [{"symbol": r["symbol"], "quality": r.get("quality"), "error": r.get("error"),
+                 "pages": paged.get(r["symbol"]), "raw_count": r.get("raw_count")}
+                for r in summaries if re.fullmatch(r"[A-Z0-9][A-Z0-9.\-]{0,15}", r["symbol"])]
+        try:
+            filename = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ.json")
+            atomic_write_json(out_dir / "collection" / filename, rows)
+        except OSError:
+            for rec in summaries:
+                rec["diagnostic_error"] = "采集诊断写入失败"
     return summaries
+
+
+def _reconcile_archive(db_path: Path, day: str, rejected: set, records: list[dict], prior_keys: set) -> None:
+    """核对扫描前已有的凭据，包括其后消失的文件，不影响扫描期间新到的报价。"""
+    from quant_system.research_os.data_warehouse import _invalidate_research_caches, warehouse_connection
+
+    intact = set()
+    for rec in records:
+        key = (rec["symbol"], capture_key(rec["captured_utc"]))
+        if key in rejected:
+            rec.pop("opra_proof", None)
+            rec["quality"] = "preview"
+        else:
+            intact.add(key)
+    revoked = [(day, s, k) for s, k in prior_keys if (s, k) not in intact]
+    if revoked:
+        from quant_system.research_os.opra_defense import freeze_before_change
+
+        with warehouse_connection(db_path) as con:
+            freeze_before_change(con)
+            con.executemany("""
+                UPDATE options_surface_snapshots SET opra_proof = NULL, available_ts = NULL
+                WHERE as_of_date = ? AND symbol = ? AND capture_key = ?
+            """, revoked)
+        _invalidate_research_caches(db_path)
+
+
+def _archive_children(folder: Path):
+    # 通配符枚举会吞掉目录权限错误。确认不存在时才能按缺失处理。
+    try:
+        return sorted(folder.iterdir())
+    except FileNotFoundError:
+        return []
 
 
 def backfill_options_snapshots_to_warehouse(
     snapshot_dir: Path = OPTIONS_SNAPSHOT_DIR,
     warehouse_db_path: Path | None = None,
     force_recompute: bool = False,
+    *,
+    incremental: bool = False,
+    session_day: str | None = None,
 ) -> dict[str, Any]:
     """幂等离线扫描历史 OPRA .parquet 快照并补全 summary.json 与 DuckDB options_surface_snapshots。
 
     严格 PIT 守卫：仅处理匹配 ``^\\d{4}-\\d{2}-\\d{2}$`` 的合法日历目录，且拒绝写入大于当前 UTC 日期的未来目录。
     """
     root = Path(snapshot_dir)
-    if not root.is_dir():
-        return {
-            "ok": True,
-            "days_scanned": 0,
-            "days_backfilled": 0,
-            "rows_upserted": 0,
-            "latest_date": None,
-            "future_days_rejected": 0,
-        }
+    if session_day is not None and (not isinstance(session_day, str) or iso_day(session_day) != session_day):
+        raise ValueError("期权归档日期无效")
 
     from quant_system.research_os.data_warehouse import (
         DEFAULT_WAREHOUSE_PATH,
@@ -509,91 +853,141 @@ def backfill_options_snapshots_to_warehouse(
     )
 
     db_target = warehouse_db_path if warehouse_db_path is not None else DEFAULT_WAREHOUSE_PATH
-    today_utc: date = datetime.now(timezone.utc).date()
+    days_backfilled = 0
+    rows_upserted = 0
+    latest_date: str | None = None
+    rejected_files = 0
+    stored = {}
+    prior_keys: dict[str, set] = {}
+    if db_target.is_file():
+        from quant_system.research_os.data_warehouse import warehouse_connection
+
+        with warehouse_connection(db_target) as con:
+            # 扫描前冻结既有证明，包含尚未到可用秒的记录，不撤销扫描期间新采集的截面。
+            for day, sym, key in con.execute("""
+                SELECT as_of_date, symbol, capture_key FROM options_surface_snapshots
+                WHERE opra_proof IS NOT NULL AND (? IS NULL OR as_of_date=?)
+            """, [session_day, session_day]).fetchall():
+                prior_keys.setdefault(day, set()).add((sym, key))
+            if incremental and not force_recompute:
+                stored = dict(con.execute("""
+                    SELECT m.as_of_date, m.digest FROM opra_archive_manifest m
+                    JOIN options_surface_snapshots s USING (as_of_date)
+                    WHERE (? IS NULL OR m.as_of_date=?) AND EXISTS (
+                        SELECT 1 FROM opra_archive_files f WHERE f.as_of_date=m.as_of_date
+                    )
+                    GROUP BY m.as_of_date, m.digest, m.snapshots HAVING count(*) = m.snapshots
+                """, [session_day, session_day]).fetchall())
+
+    # 取得待核凭据后再读时钟、枚举目录，避免误撤排队期间刚收到的首份原件。
+    now = datetime.now(timezone.utc)
+    today_et = to_et(now).date()
 
     day_dirs: list[tuple[str, Path]] = []
     future_days_rejected = 0
-    for child in sorted(root.iterdir(), key=lambda p: p.name):
-        if not child.is_dir():
-            continue
+    candidates = [root / session_day] if session_day else _archive_children(root)
+    for child in candidates:
         day_str = child.name
         if not _SNAPSHOT_DATE_DIR_RE.match(day_str):
             continue
         try:
+            if not stat.S_ISDIR(child.stat().st_mode):
+                continue
             dir_date = datetime.strptime(day_str, "%Y-%m-%d").date()
-        except ValueError:
+        except (FileNotFoundError, ValueError):
             continue
-        if dir_date > today_utc:
+        if dir_date > today_et:
             future_days_rejected += 1
             continue
         day_dirs.append((day_str, child))
 
     days_scanned = len(day_dirs)
-    days_backfilled = 0
-    rows_upserted = 0
-    latest_date: str | None = None
+    for missing in prior_keys.keys() - {day for day, _ in day_dirs}:
+        if missing <= today_et.isoformat():
+            _reconcile_archive(db_target, missing, set(), [], prior_keys[missing])
 
     for day_str, day_dir in day_dirs:
         summary_path = day_dir / "summary.json"
-        raw_existing = safe_read_json(summary_path, default={})
-        summary_map: dict[str, dict[str, Any]] = (
-            {
-                str(k).strip().upper(): dict(v)
-                for k, v in raw_existing.items()
-                if str(k).strip() and isinstance(v, dict)
-            }
-            if isinstance(raw_existing, dict)
-            else {}
-        )
-        summary_dirty = False
-
-        for pq_path in sorted(day_dir.glob("*.parquet"), key=lambda p: p.name):
-            sym = pq_path.stem.strip().upper()
-            if not sym:
-                continue
-            if (not force_recompute) and (sym in summary_map) and not summary_map[sym].get("error"):
-                continue
+        paths = [p for p in day_dir.iterdir() if p.suffix.lower() == ".parquet"]
+        paths.sort()
+        for batch in _archive_children(day_dir / "captures"):
+            if stat.S_ISDIR(batch.stat().st_mode):
+                paths.extend(sorted(p for p in batch.iterdir() if p.suffix.lower() == ".parquet"))
+        digest = hashlib.sha256()
+        digests = {}
+        for path in paths:
+            name = path.relative_to(day_dir).as_posix()
+            # 读盘失败让本轮退出。不得把未读到的原件判作删除或篡改。
+            checksum = hashlib.sha256(path.read_bytes())
+            digests[name] = checksum.hexdigest()
+            digest.update(name.encode())
+            digest.update(checksum.digest())
+        if summary_path.is_file() and stored.get(day_str) == digest.hexdigest():
+            continue
+        changed = _bind_archive(db_target, day_str, digests)
+        previous = safe_read_json(summary_path, default={})
+        previous = previous if isinstance(previous, dict) else {}
+        summary = {}
+        day_rows = []
+        rejected = set()
+        for path in paths:
+            sym = path.stem.strip().upper()
+            key = None
+            data = path.read_bytes()
             try:
-                df = pd.read_parquet(pq_path)
-            except Exception:  # noqa: BLE001
+                name = path.relative_to(day_dir).as_posix()
+                if name in changed or hashlib.sha256(data).hexdigest() != digests.get(name):
+                    raise ValueError("归档内容已改变")
+                frame = pd.read_parquet(io.BytesIO(data))
+                if "captured_utc" in frame and frame["captured_utc"].nunique(dropna=False) == 1:
+                    key = capture_key(frame["captured_utc"].iloc[0])
+                rec = _snapshot_record(frame, sym, day_str, "schwab_opra_parquet_backfill", now)
+                _attach_archive(rec, frame, name, digests[name])
+            except (ValueError, TypeError, KeyError, OSError, OverflowError, AttributeError):
+                rec = {"error": "原件无法复核"}
+            if rec.get("error"):
+                rejected_files += 1
+                rejected.add((sym, key))
                 continue
-            if df is None or df.empty:
+            # 摘要不能自行证明行情真实或把接收时间提前，只保留原始来源标记。
+            prior = previous.get(sym)
+            if (not force_recompute and isinstance(prior, dict) and prior.get("captured_utc") == rec["captured_utc"]
+                    and prior.get("data_source") == "schwab_opra_live"):
+                rec["data_source"] = "schwab_opra_live"
+            day_rows.append(rec)
+            current = summary.get(sym)
+            if current is None or (bool(rec.get("opra_proof")), rec["available_ts"]) > (
+                bool(current.get("opra_proof")), current["available_ts"]
+            ):
+                summary[sym] = rec
+        _reconcile_archive(db_target, day_str, rejected, day_rows, prior_keys.get(day_str, set()))
+        # 旧摘要缺少原始合约，保留查询和可用时间，但绝不赋予研究资格。
+        archived = {path.stem.upper() for path in paths}
+        for sym, rec in previous.items():
+            if sym in archived or not isinstance(rec, dict) or rec.get("error") or not rec.get("captured_utc"):
                 continue
-            surf = summarize_surface(df)
-            gex_tail = compute_chain_gex_and_tail(df)
-            cands = scan_put_credit_spreads(df, max_collateral_usd=1000.0)
-            rec: dict[str, Any] = {
-                **asdict(surf),
-                **gex_tail,
-                "symbol": sym,
-                "captured_utc": surf.captured_utc or f"{day_str}T20:00:00+00:00",
-                "as_of_date": day_str,
-                "data_source": "schwab_opra_parquet_backfill",
-                "top_spread": asdict(cands[0]) if cands else None,
-            }
-            summary_map[sym] = rec
-            summary_dirty = True
-
-        if summary_dirty and summary_map:
-            atomic_write_json(summary_path, summary_map)
-
-        day_rows: list[dict[str, Any]] = []
-        for sym, rec in sorted(summary_map.items()):
-            if not isinstance(rec, dict) or rec.get("error"):
+            recorded = iso_day(rec.get("as_of_date", day_str))
+            if not recorded or rec.get("symbol", sym) != sym or rec.get("data_source") == "unavailable":
                 continue
-            if str(rec.get("data_source") or "") == "unavailable":
-                continue
-            row = dict(rec)
-            row["symbol"] = str(row.get("symbol") or sym).strip().upper()
-            row["as_of_date"] = day_str
-            if not row.get("captured_utc"):
-                row["captured_utc"] = f"{day_str}T20:00:00+00:00"
-            day_rows.append(row)
-
+            row = {**rec, "symbol": sym, "as_of_date": max(recorded, day_str)}
+            row.pop("opra_proof", None)
+            available = snapshot_available_ts(row)
+            if available and available <= now.timestamp():
+                day_rows.append(row)
         if not day_rows:
             continue
+        if summary and (force_recompute or not previous):
+            atomic_write_json(summary_path, summary)
+        elif summary.keys() - previous.keys():
+            atomic_write_json(summary_path, {**summary, **previous})
 
         n_up = int(upsert_options_surface_snapshot(day_rows, as_of_date=day_str, db_path=db_target))
+        if paths and not rejected and incremental and n_up == len(paths):
+            from quant_system.research_os.data_warehouse import warehouse_connection
+
+            with warehouse_connection(db_target) as con:
+                con.execute("INSERT OR REPLACE INTO opra_archive_manifest VALUES (?, ?, ?)",
+                            [day_str, digest.hexdigest(), n_up])
         if n_up > 0:
             rows_upserted += n_up
             days_backfilled += 1
@@ -601,6 +995,7 @@ def backfill_options_snapshots_to_warehouse(
 
     return {
         "ok": True,
+        "rejected_files": rejected_files,
         "days_scanned": days_scanned,
         "days_backfilled": days_backfilled,
         "rows_upserted": rows_upserted,

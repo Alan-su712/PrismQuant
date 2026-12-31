@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using PrismQuantDesktop.Services;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -22,20 +24,10 @@ public sealed class SkiaMatrixHeatmap : Control
     private static SKTypeface UiSemiBold = SKTypeface.FromFamilyName("Microsoft YaHei UI", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright) ?? SKTypeface.Default;
     private static event Action? GlobalFontChanged;
 
-    public static void SetGlobalFont(string familyName, string? regularTtfPath, string? boldTtfPath)
+    internal static void SetGlobalFont(SKTypeface? reg, SKTypeface? bold)
     {
-        try
-        {
-            SKTypeface? reg = (!string.IsNullOrEmpty(regularTtfPath) && System.IO.File.Exists(regularTtfPath))
-                ? SKTypeface.FromFile(regularTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.Normal, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            SKTypeface? bold = (!string.IsNullOrEmpty(boldTtfPath) && System.IO.File.Exists(boldTtfPath))
-                ? SKTypeface.FromFile(boldTtfPath)
-                : SKTypeface.FromFamilyName(familyName, SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
-            if (reg != null) UiRegular = reg;
-            if (bold != null) UiSemiBold = bold;
-        }
-        catch { }
+        if (reg != null) UiRegular = reg;
+        if (bold != null) UiSemiBold = bold;
         GlobalFontChanged?.Invoke();
     }
 
@@ -48,6 +40,7 @@ public sealed class SkiaMatrixHeatmap : Control
 
     public bool CorrelationMode { get; set; } = true;
     public bool ShowPercent { get; set; }
+    internal bool NumberedAxes { get; init; }
     public string EmptyText { get; set; } = "暂无矩阵数据";
     public bool IsLightTheme { get => _isLight; set { _isLight = value; InvalidateVisual(); } }
 
@@ -65,8 +58,35 @@ public sealed class SkiaMatrixHeatmap : Control
 
     private void OnFontChanged() => Dispatcher.UIThread.Post(InvalidateVisual);
 
+    public bool SetCorrelation(JsonElement matrix)
+    {
+        var names = matrix.GetArr("labels").Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() ?? "" : "").ToArray();
+        var rows = matrix.GetArr("values");
+        bool Clear()
+        {
+            SetMatrix([], [], new double[0, 0]);
+            return false;
+        }
+        if (names.Length < 2 || names.Any(string.IsNullOrWhiteSpace) || names.Length != rows.Count ||
+            rows.Any(r => r.ValueKind != JsonValueKind.Array || r.GetArrayLength() != names.Length)) return Clear();
+        var values = new double[names.Length, names.Length];
+        for (int i = 0; i < names.Length; i++)
+        {
+            int j = 0;
+            foreach (var cell in rows[i].EnumerateArray())
+            {
+                if (cell.ValueKind != JsonValueKind.Number || !cell.TryGetDouble(out var x) || x is < -1 or > 1) return Clear();
+                values[i, j++] = x;
+            }
+        }
+        SetMatrix(names, names, values);
+        return true;
+    }
+
     public void SetMatrix(string[] rowLabels, string[] colLabels, double[,] values)
     {
+        _hoverRow = _hoverCol = -1;
+        ToolTip.SetTip(this, null);
         _rowLabels = rowLabels ?? [];
         _colLabels = colLabels ?? [];
         _values = values ?? new double[0, 0];
@@ -84,6 +104,14 @@ public sealed class SkiaMatrixHeatmap : Control
         if (r != _hoverRow || c != _hoverCol)
         {
             _hoverRow = r; _hoverCol = c;
+            string? tip = null;
+            if (r >= 0 && r < _rowLabels.Length && c >= 0 && c < _colLabels.Length)
+            {
+                double value = _values[r, c];
+                string display = !double.IsFinite(value) ? "—" : value.ToString(ShowPercent ? "P2" : "0.0000", CultureInfo.InvariantCulture);
+                tip = $"{_rowLabels[r]}  ×  {_colLabels[c]}\n{display}";
+            }
+            ToolTip.SetTip(this, tip);
             InvalidateVisual();
         }
     }
@@ -91,6 +119,7 @@ public sealed class SkiaMatrixHeatmap : Control
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
+        ToolTip.SetTip(this, null);
         if (_hoverRow != -1 || _hoverCol != -1) { _hoverRow = -1; _hoverCol = -1; InvalidateVisual(); }
     }
 
@@ -102,17 +131,17 @@ public sealed class SkiaMatrixHeatmap : Control
         int cols = _values.GetLength(1);
         float w = (float)Bounds.Width;
         float h = (float)Bounds.Height;
-        _gridLeft = Math.Clamp(w * 0.20f, 54f, 92f);
+        _gridLeft = NumberedAxes ? 34f : Math.Clamp(w * 0.20f, 54f, 92f);
         _gridTop = 24f;
-        _cellW = cols > 0 ? Math.Max(14f, (w - _gridLeft - 8f) / cols) : 0;
-        _cellH = rows > 0 ? Math.Max(14f, (h - _gridTop - 8f) / rows) : 0;
-        context.Custom(new MatrixDrawOp(new Rect(0, 0, w, h), _rowLabels, _colLabels, _values, _gridLeft, _gridTop, _cellW, _cellH, _hoverRow, _hoverCol, CorrelationMode, ShowPercent, EmptyText, _isLight));
+        _cellW = cols > 0 ? Math.Max(0f, (w - _gridLeft - 8f) / cols) : 0;
+        _cellH = rows > 0 ? Math.Max(0f, (h - _gridTop - 8f) / rows) : 0;
+        context.Custom(new MatrixDrawOp(new Rect(0, 0, w, h), _rowLabels, _colLabels, _values, _gridLeft, _gridTop, _cellW, _cellH, _hoverRow, _hoverCol, CorrelationMode, ShowPercent, EmptyText, _isLight, NumberedAxes));
     }
 
     private sealed class MatrixDrawOp(
         Rect bounds, string[] rLbl, string[] cLbl, double[,] vals,
         float gx, float gy, float cw, float ch,
-        int hRow, int hCol, bool corrMode, bool showPct, string emptyText, bool isLight) : ICustomDrawOperation
+        int hRow, int hCol, bool corrMode, bool showPct, string emptyText, bool isLight, bool numbered) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public void Dispose() { }
@@ -140,7 +169,7 @@ public sealed class SkiaMatrixHeatmap : Control
             if (rows == 0 || cols == 0)
             {
                 lblPaint.TextAlign = SKTextAlign.Center;
-                c.DrawText(emptyText, w * 0.5f, h * 0.5f + 4f, lblPaint);
+                c.DrawText(LocaleService.Tr(emptyText), w * 0.5f, h * 0.5f + 4f, lblPaint);
                 return;
             }
 
@@ -148,19 +177,19 @@ public sealed class SkiaMatrixHeatmap : Control
             lblPaint.TextAlign = SKTextAlign.Center;
             for (int j = 0; j < cols; j++)
             {
-                string t = j < cLbl.Length ? cLbl[j] : $"C{j + 1}";
+                string t = numbered ? (j + 1).ToString("00") : j < cLbl.Length ? cLbl[j] : $"C{j + 1}";
                 lblPaint.Color = j == hCol ? txtP : txtM;
-                c.DrawText(Trunc(t, lblPaint, cw - 4f), gx + j * cw + cw * 0.5f, gy - 7f, lblPaint);
+                c.DrawText(Trunc(LocaleService.Tr(t), lblPaint, cw - 4f), gx + j * cw + cw * 0.5f, gy - 7f, lblPaint);
             }
 
             // 行头与矩阵格
             float gap = 3f;
             for (int i = 0; i < rows; i++)
             {
-                string rt = i < rLbl.Length ? rLbl[i] : $"R{i + 1}";
+                string rt = numbered ? (i + 1).ToString("00") : i < rLbl.Length ? rLbl[i] : $"R{i + 1}";
                 lblPaint.TextAlign = SKTextAlign.Right;
                 lblPaint.Color = i == hRow ? txtP : txtM;
-                c.DrawText(Trunc(rt, lblPaint, gx - 8f), gx - 6f, gy + i * ch + ch * 0.5f + 3.8f, lblPaint);
+                if (ch >= 13) c.DrawText(Trunc(LocaleService.Tr(rt), lblPaint, gx - 8f), gx - 6f, gy + i * ch + ch * 0.5f + 3.8f, lblPaint);
 
                 for (int j = 0; j < cols; j++)
                 {
@@ -185,9 +214,10 @@ public sealed class SkiaMatrixHeatmap : Control
 
                     string txt = !double.IsFinite(v) ? "--"
                         : showPct ? $"{v * 100.0:F1}%"
-                        : v.ToString("0.00", CultureInfo.InvariantCulture);
-                    valPaint.Color = isLight && Math.Abs(v) < 0.35 ? txtP : SKColors.White;
-                    c.DrawText(txt, rect.MidX, rect.MidY + 3.8f, valPaint);
+                        : Math.Abs(v) < .005 ? "0.00" : v.ToString("0.00", CultureInfo.InvariantCulture);
+                    valPaint.Color = isLight && Math.Abs(v) < 0.72 ? txtP : SKColors.White;
+                    if (ch >= 16 && valPaint.MeasureText(txt) + 3 <= rect.Width)
+                        c.DrawText(txt, rect.MidX, rect.MidY + 3.8f, valPaint);
                 }
             }
         }
@@ -211,9 +241,10 @@ public sealed class SkiaMatrixHeatmap : Control
 
         private static string Trunc(string s, SKPaint p, float maxW)
         {
-            if (maxW <= 10f || p.MeasureText(s) <= maxW) return s;
-            while (s.Length > 1 && p.MeasureText(s + "…") > maxW) s = s[..^1];
-            return s + "…";
+            if (maxW <= 0) return "";
+            if (p.MeasureText(s) <= maxW) return s;
+            while (s.Length > 0 && p.MeasureText(s + "…") > maxW) s = s[..^1];
+            return s.Length == 0 ? "" : s + "…";
         }
     }
 }

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from tests.quant_system.prediction_evidence import official_evidence, short_proof
 from quant_system.dashboard.autopilot_orchestrator import AutopilotOrchestrator
 from quant_system.dashboard.server import create_server
 from quant_system.prediction.auto_runner import (
@@ -150,6 +151,11 @@ def test_online_bayesian_temperature_calibration_reduces_overconfidence() -> Non
             "market_brier": round((0.75 - y) ** 2, 4),
             "pnl_usd": 12.0 if won else -30.0,
         })
+    assert not fit_online_temperature_and_pooling({"settled": settled})["fitted"]
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    for i, row in enumerate(settled):
+        row.update(official_evidence(i, start + timedelta(minutes=i), pillar="LEGACY_5M", won=row["outcome_won"], price=.76))
+        row["mid_market_prob_side"] = 0.75
     fit = fit_online_temperature_and_pooling({"settled": settled})
     assert fit["fitted"] is True
     assert fit["calibrated_brier"] < fit["raw_brier"]
@@ -197,6 +203,40 @@ def test_hawkes_loss_streak_cooldown_and_half_size_probe_recovery() -> None:
     assert g_ok["probe_scale_mult"] == 1.0
 
 
+def _entry_depth(row, when, monkeypatch):
+    from quant_system.prediction import prediction_ledger
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return when.astimezone(tz)
+
+    monkeypatch.setattr(prediction_ledger, "datetime", Clock)
+    start = datetime.fromisoformat(row["end_date"].replace("Z", "+00:00")) - timedelta(seconds=row["short_interval_sec"])
+    proof = dict(book_verified=True, book_ts=when.timestamp()-1, book_received_ts=when.timestamp())
+    ask, bid = row["entry_price_prob"], row["clob_best_bid_yes"]
+    row.update(**short_proof(when), **proof, event_id="event-" + row["market_id"],
+               event_start_utc=start.isoformat(), clob_token_no="no-" + row["market_id"], clob_best_ask_yes=ask)
+    row["clob_book_yes"] = {
+        **proof, "token_id": row["clob_token_yes"], "market": row["condition_id"],
+        "book_source": "CLOB_L2", "best_bid": bid, "best_ask": ask,
+        "asks": [{"price": ask, "size": 500}], "bids": [{"price": bid, "size": 500}],
+    }
+
+
+def _exit_depth(row, when):
+    """模拟同一合约在本拍收齐的买盘。买一较薄时须计算第二档滑点。"""
+    px = row["clob_best_bid_yes"]
+    top = min(100.0, row["clob_bid_depth_yes_usd"] / px)
+    row["clob_book_yes"] = {
+        "token_id": row["clob_token_yes"], "market": row["condition_id"], "book_verified": True,
+        "book_ts": when.timestamp() - 1, "book_received_ts": when.timestamp(),
+        "book_source": "CLOB_L2", "best_bid": px, "best_ask": px + 0.01,
+        "asks": [{"price": px + .01, "size": 200.}],
+        "bids": [{"price": px, "size": top}, {"price": px - 0.01, "size": 100.0}],
+    }
+
+
 def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, monkeypatch) -> None:
     """同到期窗同方向最多开 1 笔龙头仓（杜绝同秒 3-5 连爆），且反转穿透开盘线时盘中 EV 止损截断亏损。"""
     cfg_path = tmp_path / "cfg.json"
@@ -216,13 +256,14 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
     ledger_path = tmp_path / "pred_ledger.json"
     scan_path = tmp_path / "pred_scan.json"
     status_path = tmp_path / "pred_auto_status.json"
-    t_now = datetime(2026, 12, 1, 14, 0, 0, tzinfo=timezone.utc)
+    t_now = datetime(2026, 12, 1, 14, 2, 30, tzinfo=timezone.utc)
     end_5m = (t_now + timedelta(seconds=150)).isoformat(timespec="seconds")
-    end_15m = (t_now + timedelta(seconds=550)).isoformat(timespec="seconds")
+    end_15m = (t_now + timedelta(seconds=750)).isoformat(timespec="seconds")
 
     def _mk_row(mid: str, sym: str, end_iso: str, edge: float, z: float, iv: int = 300) -> dict[str, Any]:
         return {
             "market_id": mid,
+            "venue": "polymarket", "condition_id": "cond-" + mid, "clob_token_yes": "yes-" + mid,
             "question_zh": f"【{iv//60}分钟涨跌】{sym}",
             "is_crypto_short": True,
             "window_started": True,
@@ -230,7 +271,7 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
             "short_interval_sec": iv,
             "event_start_utc": (t_now - timedelta(seconds=150)).isoformat(timespec="seconds"),
             "end_date": end_iso,
-            "seconds_to_expiry": 150 if iv == 300 else 550,
+            "seconds_to_expiry": 150 if iv == 300 else 750,
             "action": "BET_YES",
             "book_source": "CLOB_L2",
             "clob_depth_ok": True,
@@ -245,7 +286,7 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
             "net_edge_pct": edge,
             "z_price": z,
             "suggested_stake_usd": 40.0,
-            "clob_best_bid_yes": 0.70,
+            "clob_best_bid_yes": 0.68,
             "clob_bid_depth_yes_usd": 400.0,
             "jury_verdict": {"passed": True, "min_edge_required_pct": 1.5},
         }
@@ -257,6 +298,8 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
         _mk_row("m-sol-5m", "SOLUSDT", end_5m, 7.5, 1.00, 300),
         _mk_row("m-xrp-15m", "XRPUSDT", end_15m, 7.0, 1.05, 900),
     ]
+    for rec in mock_rows_step1:
+        _entry_depth(rec, t_now, monkeypatch)
     current_scan = {"rows": mock_rows_step1, "clob_l2_count": 4, "auto_settled": [], "clob_health": {"ok": True, "status": "CLOB_ONLINE"}}
 
     import quant_system.prediction.auto_runner as ar_mod
@@ -291,6 +334,7 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
     mild_dip["clob_best_bid_yes"] = 0.50
     mild_dip["clob_bid_depth_yes_usd"] = 250.0
     mild_dip["seconds_to_expiry"] = 95
+    _exit_depth(mild_dip, t_now + timedelta(seconds=55))
     current_scan["rows"] = [mild_dip]
     res2_mild = runner.run_once(now=t_now + timedelta(seconds=55))
     assert len(res2_mild["early_exits"]) == 0
@@ -301,6 +345,7 @@ def test_beta_cluster_cap_and_mid_ev_stop_loss_in_auto_runner(tmp_path: Path, mo
     mid_rev["calibrated_prob_yes"] = 0.36
     mid_rev["clob_best_bid_yes"] = 0.40
     mid_rev["seconds_to_expiry"] = 75
+    _exit_depth(mid_rev, t_now + timedelta(seconds=75))
     current_scan["rows"] = [mid_rev]
     res3 = runner.run_once(now=t_now + timedelta(seconds=75))
     exits = res3["early_exits"]
@@ -393,7 +438,13 @@ def test_compute_cross_asset_breadth_detects_consensus() -> None:
         "SOLUSDT": {"spot_price": 73.5, "klines": [{"close": 73.0}, {"close": 73.2}]},
         "XRPUSDT": {"spot_price": 0.95, "klines": [{"close": 0.96}, {"close": 0.955}]},
     }
-    br = compute_cross_asset_breadth(ctx)
+    now = datetime(2024, 1, 1, 0, 5, tzinfo=timezone.utc)
+    for item in ctx.values():
+        for i, bar in enumerate(item["klines"]):
+            start = int(now.timestamp() * 1000) - (2 - i) * 60000
+            bar.update(open_ms=start, close_ms=start + 59999,
+                       open=bar["close"], high=bar["close"], low=bar["close"])
+    br = compute_cross_asset_breadth(ctx, now=now)
     assert br["symbols_count"] == 4
     assert br["up_1m_count"] == 3
     assert br["down_1m_count"] == 1
@@ -403,7 +454,7 @@ def test_compute_cross_asset_breadth_detects_consensus() -> None:
 
 def test_no_recursive_double_calibration_and_as_of_utc_blocks_early_exit_lookahead(tmp_path: Path) -> None:
     """验证（1）在线校准读 raw_model_prob_side 与 mid_market_prob_side 绝不二次压缩；（2）as_of_utc 严格封杀提前平仓未来穿越。"""
-    t0 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
+    t0 = datetime(2024, 12, 1, 10, 0, 0, tzinfo=timezone.utc)
     settled: list[dict[str, Any]] = []
     # 前 20 笔已到期记录：raw 极度高估 (0.90)，但 calibrated 已被压缩到 0.78，mid 0.75，实际 75% 胜
     for i in range(20):
@@ -411,10 +462,10 @@ def test_no_recursive_double_calibration_and_as_of_utc_blocks_early_exit_lookahe
         y = 1.0 if won else 0.0
         t_avail = (t0 + timedelta(minutes=i)).isoformat(timespec="seconds")
         settled.append({
+            **official_evidence(i, t0 + timedelta(minutes=i), pillar="LEGACY_5M", won=won, price=.77),
             "raw_model_prob_side": 0.90,
             "calibrated_prob_side": 0.78,
             "mid_market_prob_side": 0.75,
-            "entry_prob": 0.77,
             "expiry_outcome_won": won,
             "outcome_won": won,
             "model_brier": round((0.78 - y) ** 2, 4),
@@ -565,13 +616,14 @@ def test_calendar_monotonicity_blocks_european_close_above_and_allows_barrier_to
         persist=False,
     )
     assert res_touch["monotonicity_count"] == 1
-    assert res_touch["executable_count"] == 1
+    assert res_touch["executable_count"] == 0
 
     # 3) 验证套利篮子到期后无官方结果绝不盲结记盈（仅标 PENDING_OFFICIAL_RESOLUTION），传入官方核验兑付后才释放现金
     lg = PredictionPaperLedger(ledger_path=tmp_path / "arb_lg.json", initial_capital=1000.0)
     op = res_touch["opportunities"][0]
+    assert op["observe_only"] and op["hypothetical_roi_pct"] > 0 and op["guaranteed_roi_pct"] is None
     t_open = datetime(2026, 3, 1, 0, 0, tzinfo=timezone.utc)
-    placed = lg.place_paper_arb_basket(
+    denied = lg.place_paper_arb_basket(
         arb_id=op["arb_id"],
         arb_type=op["arb_type"],
         title=op["title"],
@@ -579,6 +631,15 @@ def test_calendar_monotonicity_blocks_european_close_above_and_allows_barrier_to
         bundle_units=50.0,
         guaranteed_payout_per_unit=1.0,
         now=t_open,
+    )
+    assert not denied["ok"] and lg.state["cash_usd"] == 1000
+    from tests.quant_system.arb_evidence import synthetic_legs, synthetic_verdicts
+
+    legs = synthetic_legs(dict.fromkeys("abc", .30), "2026-06-30T23:59:00Z")
+    placed = lg.place_paper_arb_basket(
+        arb_id="same-expiry", arb_type="COMPLETE_SET_YES", title="合成完备集",
+        legs=legs,
+        bundle_units=50, guaranteed_payout_per_unit=1, now=t_open,
     )
     assert placed["ok"] is True
     cash_after_open = lg.state["cash_usd"]
@@ -591,7 +652,7 @@ def test_calendar_monotonicity_blocks_european_close_above_and_allows_barrier_to
 
     settled_list = lg.settle_expired_arb_baskets(
         now=t_settle,
-        official_payouts={op["arb_id"]: 50.0},
+        official_payouts={"same-expiry": synthetic_verdicts(legs, t_settle)},
     )
     assert len(settled_list) == 1
     assert lg.state["arb_baskets"] == []
@@ -753,7 +814,7 @@ def test_hard_tail_stop_and_odds_sizing_prevent_blowup_and_false_cooldown(
     tmp_path: Path, monkeypatch
 ) -> None:
     """高价低赔率单自动缩仓 + 闪崩无条件防归零硬止损，杜绝 -100% 归零及单笔误触熔断。"""
-    t_now = datetime(2026, 12, 1, 21, 46, 0, tzinfo=timezone.utc)
+    t_now = datetime(2026, 12, 1, 21, 46, 50, tzinfo=timezone.utc)
     end_5m = "2026-12-01T21:50:00Z"
     cfg_path = tmp_path / "rt.json"
     scan_path = tmp_path / "scan.json"
@@ -775,6 +836,7 @@ def test_hard_tail_stop_and_odds_sizing_prevent_blowup_and_false_cooldown(
 
     high_odds_row = {
         "market_id": "m-sol-5m-tail",
+        "venue": "polymarket", "condition_id": "cond-sol", "clob_token_yes": "yes-sol",
         "underlying_symbol": "SOLUSDT",
         "question_zh": "【5分钟涨跌】Solana 收盘高于开盘？",
         "is_crypto_short": True,
@@ -816,6 +878,7 @@ def test_hard_tail_stop_and_odds_sizing_prevent_blowup_and_false_cooldown(
     )
 
     # 1) 76¢ 昂贵负期望单必须被 sniper_85 (<=74¢) 走廊直接过滤，不再追高送人头
+    _entry_depth(high_odds_row, t_now, monkeypatch)
     res_skip = runner.run_once(now=t_now)
     assert len(res_skip["entries"]) == 0, "sniper_85 必须拒买 >=75¢ 低赔率追高单"
 
@@ -824,6 +887,7 @@ def test_hard_tail_stop_and_odds_sizing_prevent_blowup_and_false_cooldown(
     high_odds_row["market_prob_yes"] = 0.73
     high_odds_row["market_prob_no"] = 0.27
     high_odds_row["clob_best_bid_yes"] = 0.72
+    _entry_depth(high_odds_row, t_now, monkeypatch)
     res1 = runner.run_once(now=t_now)
     assert len(res1["entries"]) == 1
     assert abs(res1["entries"][0]["stake_usd"] - 39.0) < 0.05
@@ -834,6 +898,7 @@ def test_hard_tail_stop_and_odds_sizing_prevent_blowup_and_false_cooldown(
     shake_row["calibrated_prob_yes"] = 0.48
     shake_row["clob_best_bid_yes"] = 0.46
     shake_row["seconds_to_expiry"] = 155
+    _exit_depth(shake_row, t_now + timedelta(seconds=35))
     current_scan["rows"] = [shake_row]
     res_shake = runner.run_once(now=t_now + timedelta(seconds=35))
     assert len(res_shake["early_exits"]) == 0, "46¢ 正常震荡中枢绝不该被过早洗盘砍仓"
@@ -846,6 +911,7 @@ def test_hard_tail_stop_and_odds_sizing_prevent_blowup_and_false_cooldown(
     crash_row["clob_best_bid_yes"] = 0.34
     crash_row["clob_bid_depth_yes_usd"] = 5.0
     crash_row["seconds_to_expiry"] = 8
+    _exit_depth(crash_row, t_now + timedelta(seconds=182))
     current_scan["rows"] = [crash_row]
     res2 = runner.run_once(now=t_now + timedelta(seconds=182))
     assert len(res2["early_exits"]) == 1

@@ -862,8 +862,9 @@ def diebold_mariano_paired_test(
         "hac_se": round(hac_se, 8),
         "hac_long_run_var": round(lrv, 10),
         "t_stat": round(float(t_stat), 6),
-        "p_value": round(float(p_one), 8),
-        "p_value_two_sided": round(float(p_two), 8),
+        # 下游按试验次数收紧门槛，显示精度不能改变裁决。
+        "p_value": float(p_one),
+        "p_value_two_sided": float(p_two),
         "model_outperforms_at_5pct": bool(t_stat > 0.0 and p_one < 0.05),
     }
 

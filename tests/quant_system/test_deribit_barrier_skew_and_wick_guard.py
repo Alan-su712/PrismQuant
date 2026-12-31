@@ -309,6 +309,9 @@ def test_execute_entries_defense_in_depth_blocks_near_touch_no_and_caps_stake(tm
             },
         ]
     }
+    from tests.quant_system.test_prediction_deribit_execution import add_synthetic_books
+
+    add_synthetic_books(fake_scan, now)
     placed = execute_deribit_surface_paper_entries(
         fake_scan,
         ledger,

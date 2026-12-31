@@ -1,0 +1,15 @@
+{
+  "api": 1,
+  "kind": "desktop_indicator",
+  "id": "example.trend",
+  "name": "趋势观察",
+  "version": "1.0.0",
+  "author": "PrismQuant",
+  "description": "比较短期均价、区间涨跌和距最高收盘价的幅度。",
+  "permissions": ["market:read"],
+  "metrics": [
+    { "op": "mean", "window": 3 },
+    { "op": "change", "window": 5 },
+    { "op": "from_high", "window": 5 }
+  ]
+}
