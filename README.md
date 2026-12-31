@@ -59,13 +59,23 @@ Reports are read-only. Simulated fills do not establish live profitability. Priv
 
 ## Desktop gallery · v0.42.0 Preview
 
-Images from the offline acceptance run. Account values are fixtures. Empty quotes indicate disconnected feeds. Click to enlarge.
+Captured from the running Windows app. Quotes are snapshots and may be delayed. Click an image for full resolution.
 
-| Overview | Risk exposure |
-|---|---|
-| [![dark-home](docs/assets/v042/dark-home.png)](docs/assets/v042/dark-home.png) | [![light-risk](docs/assets/v042/light-risk.png)](docs/assets/v042/light-risk.png) |
-| Terminal and options | First run |
-| [![dark-terminal](docs/assets/v042/dark-terminal.png)](docs/assets/v042/dark-terminal.png) | [![light-setup-en-review](docs/assets/v042/light-setup-en-review.png)](docs/assets/v042/light-setup-en-review.png) |
+### NVDA · Candles, options chain and time and sales
+
+[![NVDA · Candles, options chain and time and sales](docs/assets/v042/options.png)](docs/assets/v042/options.png)
+
+### Sector heatmap · Industry moves and SPY quotes
+
+[![Sector heatmap · Industry moves and SPY quotes](docs/assets/v042/equities.png)](docs/assets/v042/equities.png)
+
+### BTC/USDT · Market depth and recent trades
+
+[![BTC/USDT · Market depth and recent trades](docs/assets/v042/orderflow.png)](docs/assets/v042/orderflow.png)
+
+### Linked charts · Daily, hourly and intraday views
+
+[![Linked charts · Daily, hourly and intraday views](docs/assets/v042/timeframes.png)](docs/assets/v042/timeframes.png)
 
 ## From a hypothesis to a simulated fill
 

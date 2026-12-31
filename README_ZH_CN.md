@@ -57,13 +57,23 @@ pquant dashboard --port 8770
 
 ## 桌面实拍 · v0.42.0 Preview
 
-本版离线验收截图。账户与行情来自测试样例，空白行情表示没有接入数据。点击图片看原图。
+本机 Windows 桌面端行情窗口实拍。仅展示截取时的行情，价格可能延迟。点击图片可查看原图。
 
-| 账户总览 | 风险分布 |
-|---|---|
-| [![dark-home](docs/assets/v042/dark-home.png)](docs/assets/v042/dark-home.png) | [![light-risk](docs/assets/v042/light-risk.png)](docs/assets/v042/light-risk.png) |
-| 交易终端与期权链 | 首次启动 |
-| [![dark-terminal](docs/assets/v042/dark-terminal.png)](docs/assets/v042/dark-terminal.png) | [![light-setup-en-review](docs/assets/v042/light-setup-en-review.png)](docs/assets/v042/light-setup-en-review.png) |
+### 美股与期权 · 英伟达走势、期权链与分时成交
+
+[![美股与期权 · 英伟达走势、期权链与分时成交](docs/assets/v042/options.png)](docs/assets/v042/options.png)
+
+### 板块热力 · 行业涨跌、标普指数基金走势与报价
+
+[![板块热力 · 行业涨跌、标普指数基金走势与报价](docs/assets/v042/equities.png)](docs/assets/v042/equities.png)
+
+### 加密订单流 · 比特币盘口深度与逐笔成交
+
+[![加密订单流 · 比特币盘口深度与逐笔成交](docs/assets/v042/orderflow.png)](docs/assets/v042/orderflow.png)
+
+### 多周期联动 · 同一标的的日线、小时线与分钟线
+
+[![多周期联动 · 同一标的的日线、小时线与分钟线](docs/assets/v042/timeframes.png)](docs/assets/v042/timeframes.png)
 
 ## 从想法到模拟成交
 
