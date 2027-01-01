@@ -41,7 +41,7 @@ def test_read_book_returns_only_confirmed_market_and_fresh_depth(market, source,
     for index in range(2):
         market.bid = .38 if index else .39
         code, out = read_book(market, side)
-        assert code == 200 and out["ok"]
+        assert code == 200 and out["ok"], out.get("code")
         assert set(out) == {"ok", "market_id", "side", "condition_id", "book"}
         assert (out["market_id"], out["side"], out["condition_id"]) == ("31", side, "c31")
         book = out["book"]
@@ -284,6 +284,17 @@ def test_future_snapshot_never_ages_into_confirmation(monkeypatch):
                     bids=[[.4, 2]], asks=[[.6, 1]])
 
     assert not PolymarketClient(transport=transport).fetch_clob_book("sample", timeout=6)
+
+
+def test_fresh_fixture_never_rounds_receipt_into_the_future(monkeypatch, market):
+    import time
+
+    # 该时刻不能无损地转成整微秒。刚收到的盘口仍需通过严格的时间检查。
+    received = 1798567900.1234567
+    monkeypatch.setattr(time, "time", lambda: received)
+    market.scan.rename(market.options)
+    code, out = read_book(market, "NO")
+    assert code == 200 and out["book"]["book_received_ts"] == 1798567900.123, out.get("code")
 
 
 def test_preview_clock_does_not_round_before_receipt(monkeypatch):
@@ -539,12 +550,17 @@ def test_replayed_change_and_matching_top_preserve_receipt(monkeypatch):
     assert not feed.selected_depth("a", "m") and feed._resync == {"a"}
 
 
-def test_stale_preview_waits_for_resync_after_empty_wakeup(monkeypatch, market):
+@pytest.mark.parametrize("start", [None, 4095.994])
+def test_stale_preview_waits_for_resync_after_empty_wakeup(monkeypatch, market, start):
+    import time
     from types import SimpleNamespace
     from quant_system.prediction import dual_ws_feed, polymarket_client
     from tests.quant_system.prediction_evidence import paper_book
 
     waits = []
+    if start is not None:
+        # 模拟连续两次读到同一刻度，截止时刻刚好跨过浮点精度边界。
+        monkeypatch.setattr(time, "monotonic", lambda: start + len(waits) * .25)
 
     def wake(token, condition, remaining):
         waits.append(remaining)
@@ -558,5 +574,7 @@ def test_stale_preview_waits_for_resync_after_empty_wakeup(monkeypatch, market):
     monkeypatch.setattr(polymarket_client, "PolymarketClient", lambda: SimpleNamespace(
         book_rejection="BOOK_STALE", fetch_clob_book=lambda *a, **kw: {}))
     code, body = read_book(market)
-    assert code == 200 and body["book"]["token_id"] == "31" and len(waits) == 2
+    assert code == 200 and body["book"]["token_id"] == "31" and len(waits) == 2, (body.get("code"), waits)
+    if start is not None:
+        assert waits == pytest.approx([8.5, 8.25], abs=1e-12)
     assert not market.ledger.exists()

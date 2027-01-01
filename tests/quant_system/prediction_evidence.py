@@ -1,10 +1,12 @@
 """离线合成到期记录，盘口在开仓前一秒可见，到期十二秒后正式入账。"""
 
+import time
 from datetime import datetime, timedelta, timezone
 
 
 def paper_book(token, condition, bid, ask, size=100.):
-    stamp = datetime.now(timezone.utc).timestamp()
+    # 合成盘口模拟毫秒级收件，向下截断，避免微秒换算把测试报价移到决策之后。
+    stamp = int(time.time() * 1000) / 1000
     return {
         "token_id": token, "market": condition, "book_source": "CLOB_L2",
         "book_verified": True, "book_ts": stamp, "book_received_ts": stamp,

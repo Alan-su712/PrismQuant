@@ -533,6 +533,9 @@ internal static partial class TerminalCheck
                 string displayVersion = version.Replace("-preview", " Preview", StringComparison.OrdinalIgnoreCase);
                 Check(labels.Any(t => t.Text == $"Lumen OS 2.0 · v{displayVersion}"),
                     prefix + "系统名、版本号或预览标记的显示格式不符");
+                if (LocaleService.IsEnglish)
+                    Check(LocaleService.Tr("© 2031 PRISM Studio 版权所有") == "© 2031 PRISM Studio. All rights reserved.",
+                        prefix + "英文版权说明没有保留动态年份");
                 var copyright = labels.SingleOrDefault(t => t.Text == LocaleService.Tr($"© {DateTime.Now.Year} PRISM Studio 版权所有"));
                 Check(copyright?.TranslatePoint(default, login) is { } credit && before is { } button &&
                     credit.Y >= button.Y + submit.Bounds.Height && credit.Y + copyright.Bounds.Height <= login.ClientSize.Height &&

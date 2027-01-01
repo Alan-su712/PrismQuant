@@ -772,7 +772,7 @@ public static class LocaleService
     }
 
     private static readonly (string Template, Regex Pattern)[] CountLabels =
-        new[] { "本页 {0} 项未保存", "不含心跳  ·  共 {0} 条", "假设通过数 / 总数  ·  共 {0} 次试验", "样本外 {0} 期", "样本库  {0} 行", "样本库  {0} 组", "每 {0} 根", "{0} 倍", "{0} 期", "{0} 基点", "第 {0} 轮", "{0} 个标的", "有效试验 {0} 次", "还需 {0} 期达到最低样本要求。请在有新行情时推进一期。" }
+        new[] { "© {0} PRISM Studio 版权所有", "本页 {0} 项未保存", "不含心跳  ·  共 {0} 条", "假设通过数 / 总数  ·  共 {0} 次试验", "样本外 {0} 期", "样本库  {0} 行", "样本库  {0} 组", "每 {0} 根", "{0} 倍", "{0} 期", "{0} 基点", "第 {0} 轮", "{0} 个标的", "有效试验 {0} 次", "还需 {0} 期达到最低样本要求。请在有新行情时推进一期。" }
         .Select(label => (label, new Regex("^" + Regex.Escape(label).Replace(@"\{0}", @"([0-9,.-]+)") + "$"))).ToArray();
 
     public static string TranslateString(string zh)

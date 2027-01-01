@@ -69,15 +69,23 @@ internal static partial class TerminalCheck
             var content = Get<ContentControl>(shell, "_viewHost");
             var search = Get<TextBox>(shell, "_topSearchBox");
             var top = Get<Border>(shell, "_topBarBorder");
+            double originalMinWidth = shell.MinWidth;
             foreach (int width in new[] { 1160, 1500 })
             {
+                // 虚拟桌面的工作区可能小于测试窗口。先保证原生窗口容得下目标宽度，再等布局完成。
+                shell.MinWidth = width;
                 shell.Width = width;
                 Pump(150);
+                // 扩展标题栏会把部分非客户区计入可用宽度，按实际可用宽度检查内容区。
+                bool Resized() => shell.ClientSize.Width >= width
+                    && Math.Abs(top.Bounds.Width - shell.ClientSize.Width) <= 2;
+                for (int attempt = 0; attempt < 100 && !Resized(); attempt++) Pump(20);
+                Check(Resized(), $"目标宽度 {width}，客户区 {shell.ClientSize.Width}，顶栏 {top.Bounds.Width}，缩放 {shell.RenderScaling}");
                 var list = rail.GetVisualDescendants().OfType<ScrollViewer>().First();
                 Check(list.Viewport.Height > 0 && list.Extent.Height <= list.Viewport.Height + 1,
                     $"{width} 导航末尾的研究、风控或日志入口需要滚动");
-                Check(rail.Bounds.Width is >= 56 and <= 72 && content.Bounds.Width >= width - 94,
-                    $"{width} 未按宽度调整侧栏与内容区");
+                Check(rail.Bounds.Width is >= 56 and <= 72 && content.Bounds.Width >= Math.Max(width, shell.ClientSize.Width) - 94,
+                    $"{width} 未按宽度调整侧栏与内容区，侧栏 {rail.Bounds.Width}，内容 {content.Bounds.Width}");
                 var brand = top.GetVisualDescendants().OfType<StackPanel>().Single(p => p.Name == "WindowBrand");
                 double brandX = brand.TranslatePoint(new Point(brand.Bounds.Width / 2, 0), top)!.Value.X;
                 Check(Math.Abs(brandX - top.Bounds.Width / 2) <= 1, $"{width} 标题图标与名称未按整窗居中");
@@ -116,6 +124,7 @@ internal static partial class TerminalCheck
             CheckHome(shell, home, offline);
             CheckTicker(shell, offline);
             CheckAccountStates(Get<WorkstationHost>(shell, "_host"), offline);
+            shell.MinWidth = originalMinWidth;
             shell.Width = 1160;
             CheckAnalysis(shell, content, offline);
             CheckDerivatives(shell, content, offline);

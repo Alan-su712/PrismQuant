@@ -637,11 +637,12 @@ def _handle_prediction_book(handler, qs) -> None:
             client.wait_for_depth = feed.wait_for_depth
             raw = feed.selected_depth(token, condition)
             if not raw:
-                deadline = time.monotonic() + 8.5
+                started = time.monotonic()
                 raw = client.fetch_clob_book(token, timeout=8.5)
                 # 接口在途也可能已推进序号。只用同一方向较新的完整盘口，静默时用完剩余预览预算。
                 if not raw and getattr(client, "book_rejection", "") == "BOOK_STALE" and all(x.isdecimal() for x in pair):
-                    while (remaining := deadline - time.monotonic()) > 0:
+                    # 先计算已用时间，避免截止时间跨精度边界时剩余额度超过原预算。
+                    while (remaining := 8.5 - (time.monotonic() - started)) > 0:
                         if feed.wait_for_depth(token, condition, remaining):
                             break
                 if raw and (latest := feed.selected_depth(token, condition)) and latest["book_ts"] > (raw.get("book_ts") or 0):
