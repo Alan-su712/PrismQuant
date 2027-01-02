@@ -48,7 +48,7 @@
   <rect x="240" y="209" width="720" height="2" rx="1" fill="url(#spectrumRuleLight)"/>
 
   <!-- Main centered lockup: Official Prism Squircle Logo + ExtraBold PrismQuant Wordmark -->
-  <g transform="translate(174, 34)">
+  <g transform="translate(135, 17)">
     <!-- Official PrismQuant Squircle Badge (126x126) -->
     <g filter="url(#iconShadowLight)">
       <g transform="translate(0, 10) scale(3.94)">
@@ -62,16 +62,16 @@
     </g>
 
     <!-- ExtraBold Wordmark: PrismQuant (optical stroke ensures consistent heavy weight on Windows/macOS/iOS) -->
-    <text x="156" y="109" fill="#090F1A" stroke="#090F1A" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke fill" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="102" font-weight="800" letter-spacing="-2.6">PrismQuant</text>
+    <text x="156" y="109" fill="#090F1A" stroke="#090F1A" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke fill" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="102" font-weight="800" letter-spacing="-2.6" textLength="584" lengthAdjust="spacingAndGlyphs">PrismQuant</text>
 
     <!-- Lumen OS 2.0 sleek pill badge -->
-    <g transform="translate(716, 40)">
-      <rect x="0" y="0" width="136" height="32" rx="16" fill="url(#pillBgLight)" stroke="#93C5FD" stroke-width="1.2"/>
+    <g transform="translate(778, 55)">
+      <rect x="0" y="0" width="152" height="32" rx="16" fill="url(#pillBgLight)" stroke="#93C5FD" stroke-width="1.2"/>
       <circle cx="18" cy="16" r="4" fill="#2563EB"/>
-      <text x="30" y="21" fill="#1D4ED8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="0.2">Lumen OS 2.0</text>
+      <text x="30" y="21" fill="#1D4ED8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="0.2" textLength="103" lengthAdjust="spacingAndGlyphs">Lumen OS 2.0</text>
     </g>
 
     <!-- Crisp tagline aligned underneath -->
-    <text x="159" y="151" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="600" letter-spacing="0.15">Evidence-First, Local-First Quantitative Research &amp; Execution OS</text>
+    <text x="159" y="170" textLength="766" lengthAdjust="spacingAndGlyphs" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="23" font-weight="600" letter-spacing="0.15">Evidence-First, Local-First Quantitative Research &amp; Execution OS</text>
   </g>
 </svg>

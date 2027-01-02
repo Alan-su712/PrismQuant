@@ -559,8 +559,9 @@ def render_evidence_svg_card(payload: dict[str, Any]) -> str:
             f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{col}" fill-opacity="0.88" stroke="#0b1120" stroke-width="1.2"/>'
         )
         if hid in {"H19", "H23", "H5"}:
+            dx, dy = {"H19": (-36, 2), "H23": (10, 4), "H5": (8, 12)}[hid]
             dots_svg.append(
-                f'<text x="{cx + 7:.1f}" y="{cy + 3:.1f}" fill="#e2e8f0" font-size="10" font-weight="600" font-family="ui-monospace,Consolas,monospace">{hid}</text>'
+                f'<text x="{cx + dx:.1f}" y="{cy + dy:.1f}" stroke="#0f172a" stroke-width="3" paint-order="stroke" fill="#e2e8f0" font-size="10" font-weight="600" font-family="ui-monospace,Consolas,monospace">{hid}</text>'
             )
 
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-label="PrismQuant 0/35 Evidence and Falsification Ledger">
@@ -597,14 +598,16 @@ def render_evidence_svg_card(payload: dict[str, Any]) -> str:
   <rect x="40" y="0" width="1120" height="3" rx="1.5" fill="url(#topAccent)" fill-opacity="0.9"/>
 
   <!-- Header -->
-  <g transform="translate(44, 30)">
-    <rect width="40" height="40" rx="11" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45"/>
-    <path d="M20 7L9 31H15.2L20 20.5V7Z" fill="#ffffff"/>
-    <path d="M21.8 7L28.8 21.8H21.8V7Z" fill="#94a3b8"/>
-    <path d="M20.8 24H30.2L34 31H17L20.8 24Z" fill="#38bdf8"/>
+  <g transform="translate(42, 28) scale(1.38)">
+    <path d="M16 1C27.75 1 31 4.25 31 16C31 27.75 27.75 31 16 31C4.25 31 1 27.75 1 16C1 4.25 4.25 1 16 1Z" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="0.85"/>
+    <g transform="translate(4.8, 5.2) scale(0.70)">
+      <path d="M15.2 3.2L3.8 24.8H9.8L15.2 14.6V3.2Z" fill="#0F172A"/>
+      <path d="M17.0 3.2L23.5 15.5H17.0V3.2Z" fill="#64748B"/>
+      <path d="M16.1 17.6H24.6L28.4 24.8H12.3L16.1 17.6Z" fill="#2563EB"/>
+    </g>
   </g>
-  <text x="98" y="48" fill="#38bdf8" font-size="12" font-weight="700" letter-spacing="1.8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">PRISMQUANT · LUMEN OS 1.0 · EVIDENCE &amp; FALSIFICATION LEDGER</text>
-  <text x="98" y="74" fill="#f8fafc" font-size="22" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">An Open-Source Quant OS That Publishes Its Own 0/35 Failed Hypotheses</text>
+  <text x="98" y="48" fill="#38bdf8" font-size="12" font-weight="700" letter-spacing="1.8" font-family="ui-monospace,SFMono-Regular,Consolas,monospace">PRISMQUANT · LUMEN OS 2.0 · FALSIFICATION LEDGER</text>
+  <text x="98" y="74" fill="#f8fafc" font-size="22" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">{passed_h} of {total_h} hypotheses passed all six tests</text>
 
   <!-- Right Status Pills -->
   <rect x="854" y="34" width="144" height="28" rx="14" fill="#0f172a" stroke="#f59e0b" stroke-opacity="0.55"/>
@@ -631,33 +634,33 @@ def render_evidence_svg_card(payload: dict[str, Any]) -> str:
 
     <!-- KPI 3 -->
     <rect x="608" y="102" width="268" height="114" rx="14" fill="#0f172a" fill-opacity="0.82" stroke="#334155" stroke-opacity="0.7"/>
-    <text x="628" y="128" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.8">DSR MULTIPLE-TEST COLLAPSE</text>
-    <text x="628" y="172" fill="#fbbf24" font-size="32" font-weight="800" font-family="ui-monospace,Consolas,monospace">{dsr_start:.1f}% &#8594; {dsr_end:.1f}%</text>
+    <text x="628" y="128" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.8">DSR AFTER MULTIPLE TESTS</text>
+    <text x="628" y="172" fill="#fbbf24" font-size="28" textLength="220" lengthAdjust="spacingAndGlyphs" font-weight="800" font-family="ui-monospace,Consolas,monospace">{dsr_start:.1f}% &#8594; {dsr_end:.1f}%</text>
     <text x="628" y="198" fill="#cbd5e1" font-size="12">SR 1.15 over N=1 vs. N=7,974 trials</text>
 
     <!-- KPI 4 -->
     <rect x="890" y="102" width="266" height="114" rx="14" fill="#0f172a" fill-opacity="0.82" stroke="#334155" stroke-opacity="0.7"/>
     <text x="910" y="128" fill="#94a3b8" font-size="11" font-weight="600" letter-spacing="0.8">VERIFIABLE SUPPLY CHAIN</text>
-    <text x="910" y="170" fill="#34d399" font-size="24" font-weight="800" font-family="ui-monospace,Consolas,monospace">RFC 8032 + HMAC</text>
+    <text x="910" y="170" fill="#34d399" font-size="24" textLength="202" lengthAdjust="spacingAndGlyphs" font-weight="800" font-family="ui-monospace,Consolas,monospace">RFC 8032 + HMAC</text>
     <text x="910" y="198" fill="#cbd5e1" font-size="11.5" font-family="ui-monospace,Consolas,monospace">Key: {html.escape(key_id[:24])}</text>
   </g>
 
   <!-- Left Panel: 6-Gate Falsification Funnel -->
   <rect x="44" y="236" width="550" height="346" rx="16" fill="#0f172a" fill-opacity="0.78" stroke="#334155" stroke-opacity="0.65"/>
-  <text x="64" y="266" fill="#f8fafc" font-size="15" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">6-Gate Falsification Funnel (H1&#8211;H35 · 2010&#8211;2024 · 5bps/side · t+1 close)</text>
-  <text x="64" y="286" fill="#94a3b8" font-size="11.5" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Every pre-registered hypothesis must pass all 6 statistical, cost &amp; OOS gates to survive.</text>
+  <text x="64" y="266" fill="#f8fafc" font-size="15" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Tests passed per hypothesis · H1&#8211;H35</text>
+  <text x="64" y="286" fill="#94a3b8" font-size="11.5" font-family="system-ui,-apple-system,Segoe UI,sans-serif">2010&#8211;2024 · 5 bps per side · Execution at the next close</text>
   {"".join(funnel_svg)}
   {"".join(fam_svg)}
 
   <!-- Right Panel: Sharpe vs Max Drawdown Scatter -->
   <rect x="610" y="236" width="546" height="346" rx="16" fill="#0f172a" fill-opacity="0.78" stroke="#334155" stroke-opacity="0.65"/>
-  <text x="630" y="266" fill="#f8fafc" font-size="15" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">All 35 Hypotheses: Sharpe Ratio vs. Max Drawdown vs. Benchmarks</text>
-  <text x="630" y="286" fill="#94a3b8" font-size="11.5" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Even top raw candidates (H19: 0.867, H23: 0.815) failed full multiple-testing &amp; OOS gates.</text>
+  <text x="630" y="266" fill="#f8fafc" font-size="15" font-weight="700" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Sharpe ratio vs. maximum drawdown</text>
+  <text x="630" y="286" fill="#94a3b8" font-size="11.5" font-family="system-ui,-apple-system,Segoe UI,sans-serif">H19 (0.867) and H23 (0.815) fell short of the full test criteria.</text>
   {"".join(grid_svg)}
   {bench_svg}
   {"".join(dots_svg)}
   <text x="900" y="538" text-anchor="middle" fill="#64748b" font-size="11" font-family="system-ui,-apple-system,Segoe UI,sans-serif">Max Drawdown (%) — less negative is to the right</text>
-  <text x="630" y="564" fill="#94a3b8" font-size="11" font-family="ui-monospace,Consolas,monospace">Source: docs/research/falsification_ledger.json · docs/CLAIMS.md · zero cherry-picking</text>
+  <text x="630" y="564" fill="#94a3b8" font-size="11" font-family="ui-monospace,Consolas,monospace">Source: docs/research/falsification_ledger.json · docs/CLAIMS.md</text>
 
   <!-- Footer Command Bar -->
   <rect x="44" y="594" width="1112" height="30" rx="8" fill="#111827" stroke="#1e293b"/>
